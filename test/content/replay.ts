@@ -1,0 +1,95 @@
+import { FactEnvelope, FactReference, PredecessorCollection, computeHash } from "jinaga";
+import { ContentVector, FactId, VectorFact, VectorStep, isSaveStep } from "./vectors";
+
+/**
+ * Replaying a content vector's saves onto a store.
+ *
+ * A vector names its facts by small integers, and gives each one a type and
+ * its predecessors by role. jinaga identifies a fact by the hash of its fields
+ * and predecessors, so two facts of a type with no fields and no predecessors
+ * would collide — a vector's three users, or its two groups, would be one
+ * fact. The `id` field carries the vector's own identity into the fact and
+ * keeps the hashes distinct. A `Jinaga.User` also gets a `publicKey`, the field
+ * every user fact in this system carries.
+ *
+ * The `vector` field keeps one vector's facts apart from another's. Two
+ * vectors describe their own store, and most of them name a group `1` and a
+ * document `10`; without the name in the fields those are one fact, and a
+ * `Deleted` one vector saves would answer another vector's read. A store that
+ * outlives a single vector — the Postgres store of `npm run integration`, which
+ * holds what every earlier test saved — needs that separation. A fact is
+ * immutable, so there is no other way to take one back.
+ *
+ * Only a batch marked `fresh` and `closed` is stored: the oracle answers both
+ * for the store as it stands before the batch, and a batch that is not both is
+ * not stored at all (`vectors/README.md`, "content"). So the replayed store
+ * holds exactly the facts the model's store holds at each step.
+ */
+export class VectorReplay {
+    private readonly references = new Map<FactId, FactReference>();
+
+    /** @param name The vector's name, which keeps its facts apart from another vector's. */
+    constructor(private readonly name: string) { }
+
+    /** The fact this vector id names, once a stored batch has carried it. */
+    reference(id: FactId): FactReference | undefined {
+        return this.references.get(id);
+    }
+
+    /**
+     * The envelopes of a batch, recording each fact's reference.
+     *
+     * Throws when a fact names a predecessor no stored batch has carried.
+     * A `closed` batch cannot do that, so only a caller replaying a batch the
+     * vector does not store reaches it.
+     */
+    envelopes(facts: VectorFact[]): FactEnvelope[] {
+        return facts.map(fact => {
+            const predecessors: PredecessorCollection = {};
+            for (const predecessor of fact.predecessors) {
+                const reference = this.references.get(predecessor.id);
+                if (reference === undefined) {
+                    throw new Error(`Fact ${fact.id} names predecessor ${predecessor.id}, which is not in the store.`);
+                }
+                const role = predecessors[predecessor.role];
+                predecessors[predecessor.role] = Array.isArray(role) ? [...role, reference] : [reference];
+            }
+            const fields = fact.type === "Jinaga.User"
+                ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
+                : { vector: this.name, id: fact.id };
+            const hash = computeHash(fields, predecessors);
+            this.references.set(fact.id, { type: fact.type, hash });
+            return { fact: { type: fact.type, hash, predecessors, fields }, signatures: [] };
+        });
+    }
+}
+
+/** A step of a vector, and the store as it stands when that step runs. */
+export interface ReplayedStep {
+    /** The step's index in the vector, so a failure names the step the vector names. */
+    index: number;
+    step: VectorStep;
+    replay: VectorReplay;
+}
+
+/**
+ * Replay `vector`'s saves onto `save`, calling `onStep` for every step that is
+ * not a save, with the store as it stands at that step.
+ */
+export async function replayVector(
+    vector: ContentVector,
+    save: (envelopes: FactEnvelope[]) => Promise<unknown>,
+    onStep: (replayed: ReplayedStep) => Promise<void>
+): Promise<void> {
+    const replay = new VectorReplay(vector.name);
+    for (let index = 0; index < vector.steps.length; index++) {
+        const step = vector.steps[index];
+        if (isSaveStep(step)) {
+            if (step.fresh && step.closed) {
+                await save(replay.envelopes(step.save));
+            }
+            continue;
+        }
+        await onStep({ index, step, replay });
+    }
+}

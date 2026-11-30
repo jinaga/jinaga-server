@@ -1,0 +1,183 @@
+import {
+    CompositeProjection,
+    FactReference,
+    Label,
+    Match,
+    PathCondition,
+    Projection,
+    Specification,
+    Storage,
+    factReferenceEquals
+} from "jinaga";
+import { pinLabel, reorderInverse } from "jinaga/dist/specification/inverse-candidates";
+
+// The replicator's check that a read's proof yields the content fact (RR-4),
+// ported from jinaga-spec's `Proof.confirms` (`JinagaSpec/Content.lean`;
+// reference port `ports/typescript/content-proof.ts`) at jinaga-spec
+// c71a0686555e49437b8e2fab110070e16574b52e.
+//
+// For each specification and child specification of the proof, with every
+// given held, and each label it projects: bind the label to the content fact
+// and ask whether a solution exists. A label that is a given is bound already,
+// so the given must be the fact, and any solution of the matches will do. A
+// label that is an unknown is pinned to the fact (`l = __f`, keeping its
+// match's own conditions) and the matches are reordered to start at the pin, so
+// the read walks from the content fact to the givens rather than from the
+// givens to every result.
+//
+// jinaga-spec proves this equal to `Proof.yields` — whether some result of the
+// specification names the fact — on every bound proof (`confirms_eq_yields`).
+// A caller establishes boundedness first (RR-1); `confirms`, like Lean's
+// `Specification`, does not read conditions on a given.
+//
+// The reference port evaluates against an in-memory graph. This one evaluates
+// through `Storage.read`, so `MemoryStore` and `PostgresStore` answer with the
+// same code, and on Postgres the pinned specification goes through
+// `specification-sql.ts`.
+
+/** `l = __f`: the pinned label is the new fact itself. */
+const pinCondition: PathCondition = {
+    type: "path",
+    rolesLeft: [],
+    labelRight: pinLabel,
+    rolesRight: []
+};
+
+/**
+ * A specification and its child specifications at every depth, each as a
+ * specification of its own: the same givens, and the parent's matches followed
+ * by its own (`Specification.descendants`).
+ */
+export function descendants(specification: Specification): Specification[] {
+    const components = specification.projection.type === "composite"
+        ? (specification.projection as CompositeProjection).components
+        : [];
+    return [
+        specification,
+        ...components.flatMap(component => component.type !== "specification" ? [] :
+            descendants({
+                given: specification.given,
+                matches: [...specification.matches, ...component.matches],
+                projection: component.projection
+            }))
+    ];
+}
+
+/**
+ * The labels the projection names directly. A child specification projects its
+ * own labels, and `descendants` reaches it as a specification of its own, so it
+ * contributes none here.
+ */
+export function projectedLabels(projection: Projection): string[] {
+    return projection.type === "composite"
+        ? projection.components.flatMap(c => c.type === "specification" ? [] : [c.label])
+        : [projection.label];
+}
+
+/** `matches`, with the match whose unknown is `l` pinned to the new fact; it keeps its own conditions. */
+function pinUnknown(l: string, matches: Match[]): Match[] {
+    return matches.map(match => match.unknown.name === l
+        ? { unknown: match.unknown, conditions: [pinCondition, ...match.conditions] }
+        : match);
+}
+
+/** `d`, with the unknown `u` pinned to the new fact, given as `pinLabel`, and projected. */
+function pinResult(d: Specification, u: Label): Specification {
+    return {
+        given: [...d.given, { label: { name: pinLabel, type: u.type }, conditions: [] }],
+        matches: pinUnknown(u.name, d.matches),
+        projection: { type: "fact", label: u.name }
+    };
+}
+
+/**
+ * The specification a read runs to ask whether some solution of `d` binds the
+ * unknown `u` to the new fact: `u` pinned to the fact, and the matches
+ * reordered to start at the pin so the read walks up from it.
+ *
+ * Its givens are `d`'s followed by `pinLabel`, so it is read from
+ * `[...givens, key]`. The pin label starts with the prefix the parser reserves,
+ * so no declared label collides with it, and for the same reason this
+ * specification is not one to pass through the parser or
+ * `validateSpecification`.
+ */
+export function pinnedSpecification(d: Specification, u: Label): Specification {
+    return reorderInverse(pinResult(d, u));
+}
+
+/**
+ * Every given of `d` is bound to a fact the store holds, of the label's
+ * declared type (`Graph.has`).
+ *
+ * The reference port reads the type out of the graph. A `FactReference`
+ * carries its own type, so the type is compared here and `whichExist` answers
+ * for the hash. A proof with fewer givens than the specification declares
+ * leaves a label unbound, and that is false rather than an error, so a caller
+ * that has not run the RR-1 check gets no exception out of this.
+ */
+async function givensHeld(storage: Storage, d: Specification, givens: FactReference[]): Promise<boolean> {
+    if (d.given.length > givens.length) {
+        return false;
+    }
+    const references = d.given.map((g, i) => ({ label: g.label, reference: givens[i] }));
+    if (references.some(({ label, reference }) => reference.type !== label.type)) {
+        return false;
+    }
+    if (references.length === 0) {
+        return true;
+    }
+    const existing = await storage.whichExist(references.map(r => r.reference));
+    return references.every(({ reference }) => existing.some(factReferenceEquals(reference)));
+}
+
+/**
+ * Some solution of `d`'s matches, from the givens, binds the label `l` to
+ * `key` (`Specification.bindsResult`).
+ */
+async function bindsResult(
+    storage: Storage,
+    d: Specification,
+    givens: FactReference[],
+    key: FactReference,
+    l: string
+): Promise<boolean> {
+    const start = givens.slice(0, d.given.length);
+    const match = d.matches.find(m => m.unknown.name === l);
+    if (match !== undefined) {
+        const results = await storage.read([...start, key], pinnedSpecification(d, match.unknown));
+        return results.length > 0;
+    }
+    // The matches do not bind `l`, so it is bound as a given, positionally.
+    const index = d.given.findIndex(g => g.label.name === l);
+    if (index < 0 || !factReferenceEquals(start[index])(key)) {
+        return false;
+    }
+    const results = await storage.read(start, d);
+    return results.length > 0;
+}
+
+/**
+ * Some descendant of the proof's specification, with every given held, has a
+ * projected label that some solution binds to `key` (`Proof.confirms`).
+ *
+ * Equal to "running the specification with these givens yields `key`" on a
+ * bound proof, which RR-1 establishes before a read reaches here.
+ */
+export async function confirms(
+    storage: Storage,
+    specification: Specification,
+    givens: FactReference[],
+    key: FactReference
+): Promise<boolean> {
+    for (const d of descendants(specification)) {
+        if (!await givensHeld(storage, d, givens)) {
+            continue;
+        }
+        for (const l of projectedLabels(d.projection)) {
+            if (await bindsResult(storage, d, givens, key, l)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
