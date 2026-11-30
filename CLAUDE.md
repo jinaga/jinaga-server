@@ -70,7 +70,7 @@ Forks determine how facts propagate upstream:
 
 ## Database schema
 
-`setup.sql` initializes the schema. Key tables: `fact`, `fact_type`, `role`, `ancestor`, `signature`, `public_key`, `user`, `device`. Facts are immutable once written. The `ancestor` table tracks relationships between facts (predecessor/successor edges).
+`setup.sql` initializes the schema. Key tables: `fact`, `fact_type`, `role`, `ancestor`, `signature`, `public_key`, `user`, `device`, `content`. Facts are immutable once written. The `ancestor` table tracks relationships between facts (predecessor/successor edges).
 
 ## Testing
 
