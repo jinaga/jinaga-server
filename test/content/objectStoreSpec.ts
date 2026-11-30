@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "fs/promises";
+import { mkdtemp, readdir, rm, stat } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Readable } from "stream";
@@ -73,6 +73,34 @@ function expectStaged(result: { outcome: string }): Staged {
             `The object did not stage: the store answered ${result.outcome}.`);
     }
     return result as Staged;
+}
+
+// Every published object, found by walking the tree rather than by deriving
+// the path from the hash. Recomputing the derivation here would make the test
+// a second copy of it, and the two would agree however wrong both were.
+async function objectFiles(root: string): Promise<string[]> {
+    const found: string[] = [];
+    async function walk(directory: string): Promise<void> {
+        let entries;
+        try {
+            entries = await readdir(directory, { withFileTypes: true });
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                return;
+            }
+            throw error;
+        }
+        for (const entry of entries) {
+            const path = join(directory, entry.name);
+            if (entry.isDirectory()) {
+                await walk(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    await walk(join(root, "objects"));
+    return found.sort();
 }
 
 async function stagedFileNames(root: string): Promise<string[]> {
@@ -316,6 +344,25 @@ describe("file system object store", () => {
             // serve one object under two names.
             expect(await store.get(altered)).toBeUndefined();
             expect(await store.get(staged.hash)).toBeDefined();
+        });
+
+        it("should keep the first commit's object when the same hash is committed again", async () => {
+            const bytes = Buffer.from("the object", "utf8");
+            const first = await stage(store, bytes);
+            const second = await stage(store, bytes);
+            await store.commit(first.tempId, first.hash);
+            const [path] = await objectFiles(root);
+            const published = await stat(path);
+
+            await store.commit(second.tempId, second.hash);
+
+            // Publication is exclusive, so the object the first commit
+            // published is the one that remains: committing the same bytes
+            // again neither replaces that file nor adds a second one.
+            expect((await stat(path)).ino).toBe(published.ino);
+            expect(await objectFiles(root)).toEqual([path]);
+            expect(await stagedFileNames(root)).toEqual([]);
+            expect(await drain((await store.get(first.hash))!)).toEqual(bytes);
         });
 
         it("should give two uploads of the same bytes the same object", async () => {

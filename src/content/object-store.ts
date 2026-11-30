@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "crypto";
 import { once } from "events";
 import { createReadStream, createWriteStream, WriteStream } from "fs";
-import { mkdir, rename, stat, unlink } from "fs/promises";
+import { link, mkdir, stat, unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { Readable } from "stream";
 
@@ -160,10 +160,12 @@ export function validateMaxBytes(maxBytes: number): number {
 /**
  * An {@link ObjectStore} that keeps objects in a directory tree.
  *
- * Staged uploads live under `staging`, named by their temp id. A commit is an
- * atomic `rename` into a path under `objects` derived from the hash, which is
- * what makes an object invisible until the whole of it has arrived (RW-9): a
- * reader either finds the complete object at that path or finds nothing.
+ * Staged uploads live under `staging`, named by their temp id. A commit
+ * publishes the staged file atomically under `objects`, at a path derived
+ * from the hash, which is what makes an object invisible until the whole of
+ * it has arrived (RW-9): a reader either finds the complete object at that
+ * path or finds nothing. Publication is exclusive, so the first commit of an
+ * object is the one that stands; `commit` says why that matters.
  */
 export class FileSystemObjectStore implements ObjectStore {
     constructor(private readonly root: string) {
@@ -230,15 +232,25 @@ export class FileSystemObjectStore implements ObjectStore {
             await removeIfPresent(tempPath);
             throw error;
         }
-        // Check before flushing rather than after. A stream that has already
-        // failed may never call back from `end`, so asking it to would hang
-        // instead of reporting the failure that is already in hand.
-        if (writeError !== undefined) {
+        // Flush inside the same cleanup path as the loop above. `end` flushes
+        // whatever is still buffered, so it can fail on bytes none of the
+        // checks above ever saw, and an upload that reports a failure must
+        // not leave a staged file behind: the caller never receives a temp id
+        // for it, so nothing would ever discard it.
+        //
+        // The error in hand is checked before flushing rather than after. A
+        // stream that has already failed may never call back from `end`, so
+        // asking it to would hang instead of reporting the failure.
+        try {
+            if (writeError !== undefined) {
+                throw writeError;
+            }
+            await finishWrite(file);
+        } catch (error) {
             await abandonWrite(file);
             await removeIfPresent(tempPath);
-            throw writeError;
+            throw error;
         }
-        await finishWrite(file);
         return {
             outcome: "staged",
             tempId,
@@ -253,26 +265,35 @@ export class FileSystemObjectStore implements ObjectStore {
         // wrong. Say so rather than deriving a path from it.
         const temp = this.tempPath(tempId, "commit");
         const target = this.objectPath(hash, "commit");
-        if (await exists(target)) {
-            // The object is already readable, and its name is the digest of
-            // its bytes, so there is nothing a second commit could change.
-            await removeIfPresent(temp);
-            return;
-        }
         await mkdir(dirname(target), { recursive: true });
         try {
-            await rename(temp, target);
+            // Publish with `link` rather than `rename`. `rename` replaces an
+            // existing target and reports nothing, so it would overwrite an
+            // object another commit had already published — and an existence
+            // check beforehand cannot close that window, it only narrows it.
+            // `link` refuses with EEXIST instead, which is what makes a
+            // second commit the no-op this promises rather than a silent
+            // replacement. Both paths are under the store's own root, so they
+            // are always on one filesystem.
+            await link(temp, target);
         } catch (error) {
-            // A commit of the same hash from elsewhere can win the race
-            // between the check above and this rename, taking the temp file
-            // with it. The object is readable either way, which is all a
-            // commit promises.
-            if ((error as NodeJS.ErrnoException).code === "ENOENT" &&
-                await exists(target)) {
+            const code = (error as NodeJS.ErrnoException).code;
+            // EEXIST: this object is published already, by an earlier commit
+            // or by one that arrived while this one was working. ENOENT with
+            // the target present: the staged file is gone because this very
+            // object was committed before, which is a second commit of one
+            // `Staged`. Both are the no-op, and in both the object stands.
+            if (code === "EEXIST" ||
+                (code === "ENOENT" && await exists(target))) {
+                await removeIfPresent(temp);
                 return;
             }
             throw error;
         }
+        // The object is published under its hash. The staging name is the
+        // only thing left to drop, and dropping it cannot unpublish the
+        // object, because both names were the same file.
+        await removeIfPresent(temp);
     }
 
     async discard(tempId: string): Promise<void> {
