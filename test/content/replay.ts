@@ -45,22 +45,59 @@ export class VectorReplay {
      */
     envelopes(facts: VectorFact[]): FactEnvelope[] {
         return facts.map(fact => {
-            const predecessors: PredecessorCollection = {};
-            for (const predecessor of fact.predecessors) {
-                const reference = this.references.get(predecessor.id);
-                if (reference === undefined) {
-                    throw new Error(`Fact ${fact.id} names predecessor ${predecessor.id}, which is not in the store.`);
-                }
-                const role = predecessors[predecessor.role];
-                predecessors[predecessor.role] = Array.isArray(role) ? [...role, reference] : [reference];
+            const envelope = this.envelope(fact);
+            if (envelope === undefined) {
+                const missing = fact.predecessors.find(predecessor => !this.references.has(predecessor.id));
+                throw new Error(`Fact ${fact.id} names predecessor ${missing?.id}, which is not in the store.`);
             }
-            const fields = fact.type === "Jinaga.User"
-                ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
-                : { vector: this.name, id: fact.id };
-            const hash = computeHash(fields, predecessors);
-            this.references.set(fact.id, { type: fact.type, hash });
-            return { fact: { type: fact.type, hash, predecessors, fields }, signatures: [] };
+            return envelope;
         });
+    }
+
+    /**
+     * Record the references of facts without producing their envelopes, for a
+     * caller that needs to name a fact the store does not hold.
+     *
+     * A request names a content key, and a read names its givens, whether or
+     * not this replica holds those facts: `fact-missing` writes to a key that
+     * has not arrived, `batch-not-fresh` writes to one whose batch the store
+     * rejected, and `given-arrives` reads from a given that arrives later. A
+     * runner has to spell those references, and they have to be the same ones
+     * the fact carries once it is stored, or the read after it arrives would
+     * name a different fact.
+     *
+     * A fact's reference is determined by its declaration, so declaring it is
+     * all this takes. Unlike {@link envelopes}, a fact whose predecessors are
+     * not yet recorded is skipped rather than reported: a batch that is not
+     * `closed` names a predecessor that is not in the store, which is what
+     * makes it a batch the store rejects, and a later batch declares it.
+     */
+    declare(facts: VectorFact[]): void {
+        for (const fact of facts) {
+            this.envelope(fact);
+        }
+    }
+
+    /**
+     * The envelope of one fact, recording its reference, or `undefined` when
+     * it names a predecessor no recorded declaration has carried.
+     */
+    private envelope(fact: VectorFact): FactEnvelope | undefined {
+        const predecessors: PredecessorCollection = {};
+        for (const predecessor of fact.predecessors) {
+            const reference = this.references.get(predecessor.id);
+            if (reference === undefined) {
+                return undefined;
+            }
+            const role = predecessors[predecessor.role];
+            predecessors[predecessor.role] = Array.isArray(role) ? [...role, reference] : [reference];
+        }
+        const fields = fact.type === "Jinaga.User"
+            ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
+            : { vector: this.name, id: fact.id };
+        const hash = computeHash(fields, predecessors);
+        this.references.set(fact.id, { type: fact.type, hash });
+        return { fact: { type: fact.type, hash, predecessors, fields }, signatures: [] };
     }
 }
 
