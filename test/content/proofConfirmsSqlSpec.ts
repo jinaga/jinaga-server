@@ -1,4 +1,4 @@
-import { Specification, dehydrateReference, getAllFactTypes, getAllRoles } from "jinaga";
+import { Specification, dehydrateReference, getAllFactTypes, getAllRoles, pinLabel } from "jinaga";
 import { descendants, pinnedSpecification, projectedLabels } from "../../src/content/proof-confirms";
 import { addFactType, addRole, emptyFactTypeMap, emptyRoleMap, getFactTypeId } from "../../src/postgres/maps";
 import { resultSqlFromSpecification } from "../../src/postgres/specification-result-sql";
@@ -50,7 +50,7 @@ describe("the SQL of a confirmation read", () => {
         // One descendant, one projected label, and that label is the unknown
         // `d`, so the one read is pinned.
         expect(specifications.map(s => s.given.map(g => g.label.name)))
-            .toEqual([["g", "__f"]]);
+            .toEqual([["g", pinLabel]]);
     });
 });
 

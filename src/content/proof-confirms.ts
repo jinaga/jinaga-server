@@ -7,9 +7,10 @@ import {
     Projection,
     Specification,
     Storage,
-    factReferenceEquals
+    factReferenceEquals,
+    pinLabel
 } from "jinaga";
-import { pinLabel, reorderInverse } from "jinaga/dist/specification/inverse-candidates";
+import { reorderInverse } from "jinaga/dist/specification/inverse-candidates";
 
 // The replicator's check that a read's proof yields the content fact (RR-4),
 // ported from jinaga-spec's `Proof.confirms` (`JinagaSpec/Content.lean`;
