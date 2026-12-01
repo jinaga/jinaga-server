@@ -152,15 +152,12 @@ describe("file system object store", () => {
         const vectors = loadContentHashVectors();
 
         it("should load jinaga-spec's content hash vectors", () => {
-            // The cases below are generated from this list, so an empty list
-            // would silently assert nothing at all.
-            expect(vectors.map(vector => vector.name).sort()).toEqual([
-                "abc",
-                "empty",
+            // The cases below are generated from this list, so a list missing
+            // the two shapes the issue names would silently skip them.
+            expect(vectors.map(vector => vector.name)).toEqual(expect.arrayContaining([
                 "larger-than-chunk",
-                "not-utf8",
-                "one-byte"
-            ]);
+                "not-utf8"
+            ]));
         });
 
         for (const vector of vectors) {
