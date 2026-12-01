@@ -1,7 +1,10 @@
 const { createHash } = require('crypto');
 const { Pool } = require('pg');
 const { dehydrateFact } = require('jinaga');
-const { PostgresStore, PostgresContentIndex } = require('./jinaga-server');
+const { PostgresStore } = require('./jinaga-server');
+// The content index is not part of the package's public API (#276), so it is
+// reached by its compiled path, as content-confirms.test.js reaches `confirms`.
+const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-content-index');
 
 // Issue #276, ST-1. The Postgres content index answers the same questions the
 // memory one does in `test/content/contentIndexSpec.ts`, against the `content`
