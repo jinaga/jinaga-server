@@ -257,6 +257,39 @@ IF (SELECT to_regclass('public.bookmark') IS NULL) THEN
 END IF;
 
 --
+-- Content
+--
+-- One row per content key whose upload was verified. A content key is a
+-- content-bearing fact, so the row is identified by the fact and nothing else.
+--
+-- The only independent fact about a key is that its own upload was verified,
+-- and that is what a row records. Everything else about the object is
+-- determined elsewhere: the content hash by the content fact's own hash field,
+-- the object's location by that hash, the size by the object, and the media
+-- type by the fact's declared metadata. None of them is stored here, so with
+-- no content hash column no row can name a hash that differs from its fact's,
+-- and an object is reachable only through the key whose upload was verified.
+--
+-- date_stored serves the content metrics and determines no other column.
+--
+
+IF (SELECT to_regclass('public.content') IS NULL) THEN
+
+    CREATE TABLE public.content (
+        fact_id integer PRIMARY KEY,
+        CONSTRAINT fk_fact_id
+            FOREIGN KEY (fact_id)
+            REFERENCES fact (fact_id),
+        date_stored timestamp NOT NULL
+            DEFAULT (now() at time zone 'utc')
+    );
+
+
+    ALTER TABLE public.content OWNER TO postgres;
+
+END IF;
+
+--
 -- If the fact_type.name column is less than 200 characters, then increase it.
 --
 
