@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 
@@ -15,6 +15,11 @@ import { join, resolve } from "path";
 // break this test on their own.
 
 const repositoryRoot = resolve(__dirname, "..", "..");
+
+// setup.sh is a bash script, so these tests only run where bash does. This is
+// the guard test/scripts/schemaPathSpec.ts already applies for the same reason.
+// CI runs them on Linux.
+const describeOnPosix = process.platform === "win32" ? describe.skip : describe;
 
 const adminDatabase = "admindb";
 const appDatabase = "appdb";
@@ -38,7 +43,8 @@ function runSetupScript(): PsqlCall[] {
     const temporaryDirectory = mkdtempSync(join(tmpdir(), "jinaga-setup-sh-"));
     const binDirectory = join(temporaryDirectory, "bin");
     const recordDirectory = join(temporaryDirectory, "calls");
-    execFileSync("mkdir", ["-p", binDirectory, recordDirectory]);
+    mkdirSync(binDirectory, { recursive: true });
+    mkdirSync(recordDirectory, { recursive: true });
 
     const stubPath = join(binDirectory, "psql");
     writeFileSync(stubPath, stubPsql);
@@ -131,7 +137,7 @@ function indexOfGrantListCall(calls: PsqlCall[]): number {
     return matches[0].index;
 }
 
-describe("setup.sh", () => {
+describeOnPosix("setup.sh", () => {
     let calls: PsqlCall[];
 
     beforeAll(() => {
