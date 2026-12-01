@@ -6,6 +6,7 @@ dist/
 npm-debug.log
 .DS_Store
 integration-test/jinaga-test/jinaga-server
+integration-test/postgres/grant.sql
 http/with-auth/.env.replicator
 jinaga-server-*.tgz
 logs/

@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 
@@ -109,6 +109,28 @@ function indexOfStatementCall(calls: PsqlCall[], fragment: string): number {
     return matches[0].index;
 }
 
+// The grant list reaches psql as a file, named with -f, rather than as SQL on
+// standard input. This finds the call that was handed it by reading back the
+// file the script actually named and comparing it with the grant.sql the
+// package ships, so a script that names some other file, or stops naming one at
+// all, fails this search.
+function indexOfGrantListCall(calls: PsqlCall[]): number {
+    const grantList = readFileSync(join(repositoryRoot, "grant.sql"), "utf8");
+    const matches = calls
+        .map((call, index) => ({ call, index }))
+        .filter(({ call }) => {
+            const position = call.args.indexOf("-f");
+            if (position < 0) {
+                return false;
+            }
+            const file = call.args[position + 1];
+            return file !== undefined && existsSync(file)
+                && readFileSync(file, "utf8") === grantList;
+        });
+    expect(matches).toHaveLength(1);
+    return matches[0].index;
+}
+
 describe("setup.sh", () => {
     let calls: PsqlCall[];
 
@@ -136,7 +158,7 @@ describe("setup.sh", () => {
     });
 
     it("grants the app user its privileges over a connection to the app database", () => {
-        const call = calls[indexOfStatementCall(calls, "GRANT SELECT,INSERT ON TABLE public.fact_type")];
+        const call = calls[indexOfGrantListCall(calls)];
 
         expect(databaseOf(call)).toBe(appDatabase);
     });
