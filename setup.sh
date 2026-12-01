@@ -1,5 +1,11 @@
 #!/bin/bash
 set -e
+set -o pipefail
+
+# Resolve the package's own files relative to this script, so the script
+# works from any working directory, including the project root that
+# README.md tells a package consumer to run it from.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 JINAGA_ADMIN_CONNECTION_STRING=postgresql://$JINAGA_POSTGRES_ADMIN_USER:$JINAGA_POSTGRES_ADMIN_PASSWORD@$JINAGA_POSTGRES_HOST:$JINAGA_POSTGRES_PORT/$JINAGA_POSTGRES_APP_DATABASE
 
@@ -16,7 +22,7 @@ psql -v ON_ERROR_STOP=1 $JINAGA_ADMIN_CONNECTION_STRING <<-EOSQL
     CREATE DATABASE $JINAGA_POSTGRES_APP_DATABASE;
 EOSQL
 
-cat ./setup.sql | psql -v ON_ERROR_STOP=1 $JINAGA_ADMIN_CONNECTION_STRING
+cat "$SCRIPT_DIR/setup.sql" | psql -v ON_ERROR_STOP=1 $JINAGA_ADMIN_CONNECTION_STRING
 
 psql -v ON_ERROR_STOP=1 $JINAGA_ADMIN_CONNECTION_STRING <<-EOSQL
     GRANT SELECT,INSERT ON TABLE public.fact_type TO $JINAGA_POSTGRES_APP_USER;
