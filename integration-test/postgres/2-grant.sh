@@ -1,19 +1,8 @@
 #!/bin/bash
 set -e
 
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$APP_DATABASE" <<-EOSQL
-    GRANT SELECT,INSERT ON TABLE public.fact_type TO $APP_USERNAME;
-    GRANT SELECT, USAGE ON SEQUENCE fact_type_fact_type_id_seq TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE public.role TO $APP_USERNAME;
-    GRANT SELECT, USAGE ON SEQUENCE role_role_id_seq TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE public.fact TO $APP_USERNAME;
-    GRANT SELECT, USAGE ON SEQUENCE fact_fact_id_seq TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE public.edge TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE public.ancestor TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE public.public_key TO $APP_USERNAME;
-    GRANT SELECT, USAGE ON SEQUENCE public_key_public_key_id_seq TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE public.signature TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE public.user TO $APP_USERNAME;
-    GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.bookmark TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE public.content TO $APP_USERNAME;
-EOSQL
+# The grants come from the repository's own grant.sql, which
+# integration-test/run.sh copies into this image's build context before
+# `docker build`, so the integration database is granted from the file setup.sh
+# and upgrade.sh run rather than from a copy of their statements.
+psql -v ON_ERROR_STOP=1 -v app_user="$APP_USERNAME" --username "$POSTGRES_USER" --dbname "$APP_DATABASE" -f /opt/jinaga/grant.sql

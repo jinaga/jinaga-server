@@ -15,6 +15,14 @@ const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-
 // object only because that key's own upload was verified. The table has no
 // content hash column, so no row can name a hash that differs from its fact's,
 // and two facts carrying the same content hash field remain two keys.
+//
+// Issue #292. The index takes a schema, as `PostgresStore` does, so every
+// question here is asked of both schemas the integration database offers.
+// `alt` is derived from `public` by `integration-test/postgres/3-alt-schema.sh`,
+// which copies each table with `LIKE ... INCLUDING ALL`; running against it is
+// what shows the derivation reaches `content`, the table #276 added. Every
+// question holds in either schema, the refusal included: the copy carries the
+// primary key, and the primary key is what refuses a key naming no fact.
 
 const host = "db";
 // const host = "localhost";
@@ -56,18 +64,19 @@ const firstRecord = contentRecord(imageType, 'first.png');
 const secondRecord = contentRecord(imageType, 'second.png');
 const unsavedRecord = contentRecord(imageType, 'never-saved.png');
 
-describe('PostgresContentIndex', () => {
+describe.each(['public', 'alt'])('PostgresContentIndex in %s', (schema) => {
     let index;
 
     beforeAll(async () => {
-        const store = new PostgresStore(pool, 'public');
+        const store = new PostgresStore(pool, schema);
         // Both facts are saved; neither upload has been verified yet. The
-        // unsaved one is deliberately left out of `fact`.
+        // unsaved one is deliberately left out of `fact`. Each schema has its
+        // own `fact` and `content`, so one schema's rows are not the other's.
         await store.save([
             { fact: firstRecord, signatures: [] },
             { fact: secondRecord, signatures: [] }
         ]);
-        index = new PostgresContentIndex(pool, 'public');
+        index = new PostgresContentIndex(pool, schema);
     });
 
     it('should not hold a key that was never inserted', async () => {
@@ -107,7 +116,10 @@ describe('PostgresContentIndex', () => {
         // The fact id comes from a scalar subquery over `fact`, so a key with
         // no stored fact yields NULL and the database refuses the row. The
         // primary key is what rejects it: `fact_id` is NOT NULL because it is
-        // the primary key, and the insert never reaches the foreign key.
+        // the primary key, and the insert never reaches the foreign key. That
+        // is why this holds in `alt` as well, which carries the primary key
+        // `LIKE ... INCLUDING ALL` copies and none of the foreign keys it
+        // does not.
         await expect(index.insert(reference(unsavedRecord))).rejects.toThrow();
 
         expect(await index.has(reference(unsavedRecord))).toBe(false);

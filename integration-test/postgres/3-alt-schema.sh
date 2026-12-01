@@ -6,41 +6,92 @@ set -e
 # schema has its own `fact_id` sequence, so the save lock that orders one
 # schema's ids has no reason to order another's.
 #
-# The tables are copied from the public schema's own definitions, so the two
-# cannot drift as `1-setup.sql` changes. `LIKE` copies a serial column's
-# default but not its sequence, so each copied serial column is given one of
-# its own: two schemas sharing a sequence would be the thing under test.
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$APP_DATABASE" <<-EOSQL
+# Every statement that names a table is generated from the catalog, so `alt`
+# gets a counterpart to whatever tables `1-setup.sql` leaves in `public`,
+# including ones added after this script was written. This file names none.
+#
+# What a copied table carries:
+#
+#   - Columns, defaults, `NOT NULL` and `CHECK` constraints, and indexes,
+#     including the primary key and unique keys, because `LIKE ... INCLUDING
+#     ALL` copies all of those.
+#   - A sequence of its own behind each serial column. `LIKE` copies the
+#     column's default but not the sequence that default reads, so the copy is
+#     repointed at a new sequence in `alt`: two schemas sharing one sequence
+#     would be the thing under test.
+#   - Whatever privileges the application user holds on the `public` table of
+#     the same name, read back out of `information_schema.role_table_grants`.
+#
+# What it does not carry:
+#
+#   - Foreign keys. `LIKE` never copies them and this script adds none, so a
+#     row in `alt` is not checked against another `alt` table the way the same
+#     row in `public` would be. A test of a foreign key's refusal has to run
+#     against `public`.
+
+psql -v ON_ERROR_STOP=1 -v appuser="$APP_USERNAME" --username "$POSTGRES_USER" --dbname "$APP_DATABASE" <<-'EOSQL'
     CREATE SCHEMA alt;
 
-    CREATE TABLE alt.fact_type (LIKE public.fact_type INCLUDING ALL);
-    CREATE TABLE alt.role (LIKE public.role INCLUDING ALL);
-    CREATE TABLE alt.fact (LIKE public.fact INCLUDING ALL);
-    CREATE TABLE alt.edge (LIKE public.edge INCLUDING ALL);
-    CREATE TABLE alt.ancestor (LIKE public.ancestor INCLUDING ALL);
-    CREATE TABLE alt.public_key (LIKE public.public_key INCLUDING ALL);
-    CREATE TABLE alt.signature (LIKE public.signature INCLUDING ALL);
-    CREATE TABLE alt.bookmark (LIKE public.bookmark INCLUDING ALL);
-    CREATE TABLE alt."user" (LIKE public."user" INCLUDING ALL);
+    GRANT USAGE ON SCHEMA alt TO :"appuser";
 
-    CREATE SEQUENCE alt.fact_type_fact_type_id_seq OWNED BY alt.fact_type.fact_type_id;
-    ALTER TABLE alt.fact_type ALTER COLUMN fact_type_id SET DEFAULT nextval('alt.fact_type_fact_type_id_seq');
-    CREATE SEQUENCE alt.role_role_id_seq OWNED BY alt.role.role_id;
-    ALTER TABLE alt.role ALTER COLUMN role_id SET DEFAULT nextval('alt.role_role_id_seq');
-    CREATE SEQUENCE alt.fact_fact_id_seq OWNED BY alt.fact.fact_id;
-    ALTER TABLE alt.fact ALTER COLUMN fact_id SET DEFAULT nextval('alt.fact_fact_id_seq');
-    CREATE SEQUENCE alt.public_key_public_key_id_seq OWNED BY alt.public_key.public_key_id;
-    ALTER TABLE alt.public_key ALTER COLUMN public_key_id SET DEFAULT nextval('alt.public_key_public_key_id_seq');
+    -- One copy per table in `public`. `LIKE` copies no foreign keys, so no
+    -- copy depends on another and any order serves.
+    SELECT format('CREATE TABLE alt.%I (LIKE public.%I INCLUDING ALL)',
+                  tablename, tablename)
+    FROM pg_tables
+    WHERE schemaname = 'public'
+    ORDER BY tablename
+    \gexec
 
-    GRANT USAGE ON SCHEMA alt TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE alt.fact_type TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE alt.role TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE alt.fact TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE alt.edge TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE alt.ancestor TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE alt.public_key TO $APP_USERNAME;
-    GRANT SELECT,INSERT,DELETE ON TABLE alt.signature TO $APP_USERNAME;
-    GRANT SELECT,INSERT ON TABLE alt."user" TO $APP_USERNAME;
-    GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE alt.bookmark TO $APP_USERNAME;
-    GRANT SELECT,USAGE ON ALL SEQUENCES IN SCHEMA alt TO $APP_USERNAME;
+    -- A copied serial column still defaults to the sequence in `public`, and
+    -- that default's dependency on it is what finds the column here. Each one
+    -- gets a sequence of its own under the same local name. Both statements
+    -- are generated from one snapshot of the dependency, so the `ALTER` still
+    -- reads the sequence that the `CREATE` has not yet replaced.
+    WITH serial_column AS (
+        SELECT c.relname AS table_name,
+               a.attname AS column_name,
+               s.relname AS sequence_name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = c.oid
+        JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+        JOIN pg_depend dep ON dep.classid = 'pg_attrdef'::regclass
+                          AND dep.objid = d.oid
+        JOIN pg_class s ON s.oid = dep.refobjid AND s.relkind = 'S'
+        WHERE n.nspname = 'alt'
+          AND c.relkind = 'r'
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+    )
+    SELECT statement
+    FROM (
+        SELECT 1 AS step,
+               format('CREATE SEQUENCE alt.%I OWNED BY alt.%I.%I',
+                      sequence_name, table_name, column_name) AS statement
+        FROM serial_column
+        UNION ALL
+        SELECT 2 AS step,
+               format('ALTER TABLE alt.%I ALTER COLUMN %I SET DEFAULT nextval(%L)',
+                      table_name, column_name, format('alt.%I', sequence_name))
+        FROM serial_column
+    ) generated
+    ORDER BY step, statement
+    \gexec
+
+    -- The privileges the application user holds on each copied table, taken
+    -- from the `public` table of the same name. One `GRANT` per table,
+    -- carrying every privilege the catalog reports there.
+    SELECT format('GRANT %s ON TABLE alt.%I TO %I',
+                  string_agg(DISTINCT g.privilege_type, ',' ORDER BY g.privilege_type),
+                  g.table_name,
+                  g.grantee)
+    FROM information_schema.role_table_grants g
+    JOIN pg_tables t ON t.schemaname = 'alt' AND t.tablename = g.table_name
+    WHERE g.table_schema = 'public'
+      AND g.grantee = :'appuser'
+    GROUP BY g.table_name, g.grantee
+    \gexec
+
+    GRANT SELECT,USAGE ON ALL SEQUENCES IN SCHEMA alt TO :"appuser";
 EOSQL
