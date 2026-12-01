@@ -275,7 +275,9 @@ function declaredFactIds(vector) {
 describe('content service over PostgresStore', () => {
     let storage;
     let index;
-    const vectors = loadContentVectors().filter(vector => !holds(vector));
+    const allVectors = loadContentVectors();
+    const vectors = allVectors.filter(vector => !holds(vector));
+    const held = allVectors.filter(holds).map(vector => vector.name).sort();
 
     beforeAll(() => {
         storage = new PostgresStore(pool, 'public');
@@ -289,6 +291,25 @@ describe('content service over PostgresStore', () => {
     it('loads the vectors the oracle answers for', () => {
         expect(vectors.length).toBeGreaterThan(0);
         expect(vectors.some(vector => vector.name === 'no-existence-leak')).toBe(true);
+    });
+
+    it('runs every vector that does not ask for a read to be held', () => {
+        // Holding a read is RR-6, which is #261 Phase 3. Until then a store
+        // that answers every read at once skips those cases.
+        //
+        // Pinning the skipped set is what keeps the Postgres coverage from
+        // shrinking unnoticed, as it does in test/content/contentVectorsSpec.ts.
+        // The guard above only says that something ran, so a broader filter, or
+        // a vector that gains a hold step when the vendored copies are
+        // regenerated, would take cases out of this suite with nothing to show
+        // for it.
+        expect(held).toEqual([
+            'hold-admitted-at-once',
+            'hold-membership-arrives',
+            'hold-object-uploaded',
+            'hold-revoked',
+            'hold-times-out'
+        ]);
     });
 
     vectors.forEach(vector => {
