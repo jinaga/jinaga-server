@@ -11,6 +11,9 @@ cp ../package.json ./jinaga-test/jinaga-server/package.json
 # image already copies and `npm run clean` already removes.
 cp ../setup.sql ./jinaga-test/jinaga-server/setup.sql
 cp ../repair-edge-order.sql ./jinaga-test/jinaga-server/repair-edge-order.sql
+# The content vectors, so the Postgres run checks the files test/content/jinaga-spec.ref
+# pins rather than a second copy of them.
+cp -R ../test/content ./jinaga-test/jinaga-server/content
 docker build -t jinaga-test ./jinaga-test
 
 cleanup() {
