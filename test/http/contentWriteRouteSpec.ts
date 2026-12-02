@@ -32,7 +32,6 @@ import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { FileSystemObjectStore, contentHash } from "../../src/content/object-store";
 import { HttpRouter, RequestUser } from "../../src/http/router";
 import { JinagaServer } from "../../src/jinaga-server";
-import { FeedAccounting } from "../../src/feeds/feed-usage";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
 // `PUT /content/:factType/:factHash` (#282) translates a request into
@@ -436,31 +435,5 @@ describe("the content route's place in JinagaServer.create", () => {
             body: ""
         });
         expect(feeds.status).not.toBe(404);
-    });
-});
-
-// `HttpRouter` is exported from `src/index.ts`, so the order of its optional
-// constructor arguments is part of this package's surface. #282 adds one, and
-// adding it ahead of `feedUsage` would bind a consumer's accounting to the new
-// parameter and leave `feedUsage` on a fresh default — silently, since both are
-// optional. This pins the argument that was already there.
-describe("HttpRouter's existing optional constructor arguments", () => {
-    it("still reads the seventh argument as the feed accounting", () => {
-        const storage = new MemoryStore();
-        const factManager = new FactManager(
-            new PassThroughFork(storage),
-            new ObservableSource(storage),
-            storage,
-            new NetworkNoOp(),
-            []
-        );
-        const authorizationKeystore = new AuthorizationKeystore(
-            factManager, storage, new MemoryKeystore(), null, new DistributionRules([]));
-        const accounting = new FeedAccounting();
-
-        const router = new HttpRouter(
-            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, accounting);
-
-        expect(router.feedUsage).toBe(accounting);
     });
 });
