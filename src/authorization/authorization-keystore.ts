@@ -92,7 +92,16 @@ function factKey(reference: FactReference): string {
     return `${reference.type}:${reference.hash}`;
 }
 
-function namedStartOf(specification: Specification, start: FactReference[]): ReferencesByName {
+/**
+ * The start facts of a read, by the given label each one binds, as every
+ * check that reads the distribution rules needs them.
+ *
+ * Exported because the content policy asks those rules about a read's own
+ * proof (`src/content/content-policy.ts`), and the pairing of a
+ * specification's givens with the facts a caller supplied is one derivation,
+ * not two.
+ */
+export function namedStartOf(specification: Specification, start: FactReference[]): ReferencesByName {
     return specification.given.reduce((map, given, index) => ({
         ...map,
         [given.label.name]: start[index]
