@@ -32,6 +32,7 @@ import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { FileSystemObjectStore, contentHash } from "../../src/content/object-store";
 import { HttpRouter, RequestUser } from "../../src/http/router";
 import { JinagaServer } from "../../src/jinaga-server";
+import { FeedAccounting } from "../../src/feeds/feed-usage";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
 // `PUT /content/:factType/:factHash` (#282) translates a request into
@@ -219,7 +220,7 @@ describe("PUT /content/:factType/:factHash", () => {
         const contentService = new ContentService(
             storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
         const router = new HttpRouter(
-            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, contentService);
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService);
 
         currentUser = requestUserOf(memberIdentity);
         const app = express();
@@ -312,6 +313,23 @@ describe("PUT /content/:factType/:factHash", () => {
         expect(await response.json()).toEqual({ code: "unauthenticated" });
     });
 
+    it("describes the upload to a browser preflight", async () => {
+        // The route is CORS-enabled, and `setOptions` is the only thing that
+        // emits these. Without them a browser upload carrying an
+        // `Authorization` header is refused at the preflight and never
+        // reaches the service.
+        const response = await fetch(
+            `${baseUrl}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}`,
+            { method: "OPTIONS" });
+
+        expect(response.status).toBe(204);
+        expect(response.headers.get("access-control-allow-methods")).toContain("PUT");
+        expect(response.headers.get("allow")).toContain("PUT");
+        const allowedHeaders = response.headers.get("access-control-allow-headers");
+        expect(allowedHeaders).toContain("Authorization");
+        expect(allowedHeaders).toContain("Content-Type");
+    });
+
     it("resolves a fact hash that holds a slash", async () => {
         // A fact hash is base64, so it may hold `/` or `+`. Encoded, it must
         // still reach the route as one path segment and decode to the hash the
@@ -394,6 +412,11 @@ describe("the content route's place in JinagaServer.create", () => {
         expect(unmounted.status).toBe(404);
         expect(await unmounted.text()).not.toContain("code");
 
+        // The answer that describes the route goes with the route, rather
+        // than advertising a `PUT` this server does not serve.
+        const preflight = await fetch(`${url}/content/${Document.Type}/anything`, { method: "OPTIONS" });
+        expect(preflight.status).toBe(404);
+
         // The routes that were already there are untouched.
         const user = new User("stranger-key");
         const records = dehydrateFact(new Group(user, "group-1"));
@@ -413,5 +436,31 @@ describe("the content route's place in JinagaServer.create", () => {
             body: ""
         });
         expect(feeds.status).not.toBe(404);
+    });
+});
+
+// `HttpRouter` is exported from `src/index.ts`, so the order of its optional
+// constructor arguments is part of this package's surface. #282 adds one, and
+// adding it ahead of `feedUsage` would bind a consumer's accounting to the new
+// parameter and leave `feedUsage` on a fresh default — silently, since both are
+// optional. This pins the argument that was already there.
+describe("HttpRouter's existing optional constructor arguments", () => {
+    it("still reads the seventh argument as the feed accounting", () => {
+        const storage = new MemoryStore();
+        const factManager = new FactManager(
+            new PassThroughFork(storage),
+            new ObservableSource(storage),
+            storage,
+            new NetworkNoOp(),
+            []
+        );
+        const authorizationKeystore = new AuthorizationKeystore(
+            factManager, storage, new MemoryKeystore(), null, new DistributionRules([]));
+        const accounting = new FeedAccounting();
+
+        const router = new HttpRouter(
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, accounting);
+
+        expect(router.feedUsage).toBe(accounting);
     });
 });
