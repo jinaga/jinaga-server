@@ -61,17 +61,19 @@ Then you will need to decide on the following:
 - Application database name
 - Application password
 
-Once you have those values, set some environment variables and run the script:
+Once you have those values, set some environment variables and run the script.
+Put each password in single quotes, as shown, so that the shell does not expand
+a `$` or other special character inside it:
 
 ```bash
 export JINAGA_POSTGRES_HOST="localhost"
 export JINAGA_POSTGRES_PORT="5432"
 export JINAGA_POSTGRES_ADMIN_USER="postgres"
 export JINAGA_POSTGRES_ADMIN_DATABASE="postgres"
-export JINAGA_POSTGRES_ADMIN_PASSWORD="$ecr3t"
+export JINAGA_POSTGRES_ADMIN_PASSWORD='$ecr3t'
 export JINAGA_POSTGRES_APP_USER="appuser"
 export JINAGA_POSTGRES_APP_DATABASE="appdb"
-export JINAGA_POSTGRES_APP_PASSWORD="apppw"
+export JINAGA_POSTGRES_APP_PASSWORD='apppw'
 
 ./setup.sh
 ```
