@@ -35,7 +35,7 @@ import {
     verifyEnvelopes
 } from "jinaga";
 import { CreationAuthorizer, DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
-import { ContentService, statusOf } from "../content/content-service";
+import { ContentService, Proof, RangeRequest, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
@@ -359,6 +359,162 @@ function putContent(service: ContentService): Handler {
     };
 }
 
+/**
+ * The range a `Range` header asks for, or `undefined` where it asks for
+ * nothing this route resolves.
+ *
+ * One `bytes` range is resolved: `bytes=a-b`, and the open-ended `bytes=a-`
+ * whose end the object supplies. A suffix range, several ranges, a unit other
+ * than bytes and a malformed value are all left unresolved, and the whole
+ * object is served with 200 — which RFC 9110 §14.2 leaves a server free to do
+ * for any `Range` it does not honour. Neither a suffix range nor a multipart
+ * answer is in #283, and a range this object cannot satisfy is not refused
+ * here either: `ContentService.read` resolves it against the object, which is
+ * the only thing that says where the object ends.
+ */
+function requestedRange(header: string | undefined): RangeRequest | undefined {
+    const match = /^bytes=(\d+)-(\d*)$/.exec((header ?? "").trim());
+    if (match === null) {
+        return undefined;
+    }
+    const start = Number(match[1]);
+    const end = match[2] === "" ? undefined : Number(match[2]);
+    // A run of digits can denote a number no integer arithmetic can bound. It
+    // asks for no run of bytes this server can serve, so it is unresolved
+    // rather than clamped to something the reader did not ask for.
+    if (!Number.isSafeInteger(start) || (end !== undefined && !Number.isSafeInteger(end))) {
+        return undefined;
+    }
+    return { start, end };
+}
+
+/**
+ * `POST /content/:factType/:factHash/read`.
+ *
+ * The route translates and nothing else (Constitution, Article 6), exactly as
+ * {@link putContent} does: it names the content key from the path, parses the
+ * proof from the body, hands both to {@link ContentService.read}, and turns
+ * the code that comes back into a status. The order in which a read reaches
+ * its answer — RR-2 before RR-1, and `forbidden` before the index is
+ * consulted, so a refused reader cannot tell a stored object from a missing
+ * one (RR-5, SEC-5) — is stated once, in the service. An absent identity is
+ * not screened out here: it reaches the service as `null`, which is the
+ * `unauthenticated` answer RR-2 states.
+ *
+ * `factHash` arrives percent-encoded, because a content key's hash is base64
+ * and may hold `/` or `+`. Express matches the route against the encoded path,
+ * so an encoded `/` does not split a segment, and decodes the parameter after
+ * it matches.
+ *
+ * Every refusal is a JSON `{ code }` and carries nothing else, so the two
+ * `forbidden` answers — one for a stored object and one for a fact that holds
+ * none — are the same bytes. The headers below are set on an answer that
+ * carries the object and on no other.
+ */
+function postContentRead(
+    service: ContentService,
+    knownFactsOf: (user: RequestUser | null) => Promise<Declaration>,
+    proofOf: (knownFacts: Declaration, input: string) => Proof
+): Handler {
+    return (req, res, next) => {
+        const requestUser = <RequestUser | undefined>(req as any).user;
+        const key: FactReference = {
+            type: req.params.factType,
+            hash: req.params.factHash
+        };
+        const range = requestedRange(req.get("Range"));
+
+        (async () => {
+            // Resolved before the parse, and outside the `catch` below. It
+            // reaches the keystore, and a keystore that cannot answer is this
+            // server failing rather than the reader asking badly: inside, an
+            // outage would be reported to every reader as a 400 about their
+            // own proof.
+            const knownFacts = await knownFactsOf(requestUser ?? null);
+
+            let proof: Proof | undefined;
+            try {
+                proof = proofOf(knownFacts, parseTextBody(req));
+            } catch (error) {
+                // A body this server cannot parse reaches the service as no
+                // proof at all, and the service answers it after RR-2, so a
+                // caller with no identity is told that first. The parser's
+                // message names the offending text and is traced rather than
+                // returned: the body of a content answer is the code, and a
+                // message on one of the two 400s would make a second shape
+                // for one meaning.
+                Trace.warn(
+                    `A content read body did not parse as a proof: ` +
+                    `${error instanceof Error ? error.message : String(error)} ` +
+                    `(Path: ${req.path})`);
+                proof = undefined;
+            }
+
+            const response = await service.read(
+                serializeUserIdentity(requestUser ?? null), key, proof, range);
+            if (response.code !== "ok") {
+                res.status(statusOf(response.code)).json({ code: response.code });
+                next();
+                return;
+            }
+
+            // The object is named by its content hash and immutable under that
+            // name, so the hash is the entity tag rather than something
+            // derived from the response (RR-8). Quoted, because an entity tag
+            // is a quoted string and a content hash is base64.
+            res.set("ETag", `"${response.hash}"`);
+            // Node's own setter, because Express's `res.type` and `res.set`
+            // both append a charset to a type they recognize as text. These
+            // are an object's bytes, and the fact's declaration said what they
+            // are; a charset this server invented would say more than the
+            // declaration does.
+            res.setHeader("Content-Type", response.mediaType ?? "application/octet-stream");
+            // RR-8. What a reader may have is decided per request, from rules
+            // and a proof that can both change, so no shared cache may answer
+            // for this server and no store may keep the bytes.
+            res.set("Cache-Control", "private, no-store");
+            // RR-9.
+            res.set("Accept-Ranges", "bytes");
+            if (response.range === undefined) {
+                res.status(200);
+                res.set("Content-Length", `${response.size}`);
+            } else {
+                res.status(206);
+                res.set("Content-Range",
+                    `bytes ${response.range.start}-${response.range.end}/${response.size}`);
+                res.set("Content-Length", `${response.range.end - response.range.start + 1}`);
+            }
+
+            // Send the status and the headers before the first byte arrives.
+            // An object is opened lazily, so a `pipe` alone writes nothing
+            // until the filesystem answers, and until something is written
+            // the response is still one a later handler could replace.
+            res.flushHeaders();
+
+            // The headers are out, so a failure from here on cannot be
+            // reported as a status. Destroying the response ends the transfer
+            // short of the length just promised, which is what tells the
+            // reader the bytes are incomplete.
+            response.content.on("error", error => {
+                Trace.error(
+                    `Reading the object of ${key.type} ${key.hash} failed: ` +
+                    `${formatErrorWithStack(error)}`);
+                res.destroy(error instanceof Error ? error : new Error(String(error)));
+            });
+            // `pipe` does not carry its destination's end back to its source,
+            // so a reader that disconnects mid-object would leave the object
+            // open with nothing to read it.
+            res.on("close", () => response.content.destroy());
+            response.content.pipe(res);
+            // No `next()` on this path, as the feed stream's handler takes no
+            // next either. The response is still being written, and the stack
+            // below ends in Express's own handler for a request nothing
+            // answered: it would overwrite a status that has not been flushed,
+            // or tear down the socket once it has.
+        })().catch(error => handleError(error, req, res, next));
+    };
+}
+
 // The facts a registered feed starts from, in the order its specification
 // declares its givens, which is the order the storage layer expects.
 function startReferences(feedDefinition: FeedObject): FactReference[] {
@@ -545,6 +701,18 @@ export class HttpRouter {
             router.put('/content/:factType/:factHash', applyAllowOrigin, putContent(this.contentService));
             this.setOptions(router, '/content/:factType/:factHash')
                 .intendedForPut()
+                .returningContent();
+            router.post('/content/:factType/:factHash/read', applyAllowOrigin, postContentRead(
+                this.contentService,
+                user => this.getKnownFacts(user),
+                (knownFacts, input) => this.proofOf(knownFacts, input)));
+            // The read takes its proof as `text/plain` and answers with
+            // content, which is what `/feeds` and `/read` do, so it describes
+            // itself the same way. It needs the preflight for the same reason
+            // the upload does: a reader carrying an `Authorization` header is
+            // refused before the request is ever made without it.
+            this.setOptions(router, '/content/:factType/:factHash/read')
+                .intendedForPost('text/plain')
                 .returningContent();
         }
 
@@ -997,6 +1165,42 @@ export class HttpRouter {
         else {
             return [];
         }
+    }
+
+    /**
+     * The proof a content read carries, parsed from the text format
+     * `POST /feeds` already takes: a declaration of the facts, then the
+     * specification, with the givens chosen from the declaration by name.
+     *
+     * One format serves both (Constitution, Article 4). A client that can
+     * subscribe to a feed can prove a content read with the same text, so
+     * there is not a second way to say the same thing, and the parser's own
+     * refusals — a duplicate name, a disconnected specification — are the
+     * refusals here too.
+     *
+     * Only parsing happens here, and it reads nothing but `input`, so
+     * everything it throws is about the text a reader sent. Whether the proof
+     * is one this replicator can reason about is RR-1, and whether it yields
+     * the content fact is RR-4; `ContentService` asks both, and neither is
+     * restated.
+     *
+     * The whole body has to be the proof. A proof decides what a reader may
+     * have, so text after it that nothing reads would let a reader believe
+     * they had narrowed what they asked for while the specification that ran
+     * was the one before it. `/read` and `/write` end their input the same
+     * way; `POST /feeds` does not, which is a leniency of that route rather
+     * than a property of the format.
+     */
+    private proofOf(knownFacts: Declaration, input: string): Proof {
+        const parser = new SpecificationParser(input);
+        parser.skipWhitespace();
+        const declaration = parser.parseDeclaration(knownFacts);
+        const specification = parser.parseSpecification();
+        parser.expectEnd();
+        return {
+            specification,
+            givens: this.selectStart(specification, declaration)
+        };
     }
 
     private selectStart(specification: Specification, declaration: Declaration): FactReference[] {
