@@ -1,6 +1,7 @@
 import {
     Authorization,
     AuthorizationEngine,
+    AuthorizationRuleError,
     AuthorizationRules,
     DistributionDenialCode,
     DistributionEngine,
@@ -13,6 +14,7 @@ import {
     ReferencesByName,
     Specification,
     Storage,
+    Trace,
     UserIdentity,
     buildFeeds,
     factReferenceEquals
@@ -62,6 +64,26 @@ export interface SubscriptionAuthorizer {
     ): Promise<FeedResult>;
 }
 
+/**
+ * Whether a user may create a fact, asked of a fact this replica already
+ * holds.
+ *
+ * `Authorization.save` cannot answer this. The engine reads the store first
+ * and answers `Existing` for a fact that is already there before any rule
+ * runs (`authorization-engine.ts:299` in jinaga 6.17.2), so every caller
+ * passes, an anonymous one included. That is right for a save, which is
+ * idempotent and has nothing left to decide once the fact is stored, and
+ * wrong for a question about the writer: a content upload is accepted only if
+ * the writer may create the fact that names its object (RW-4).
+ */
+export interface CreationAuthorizer {
+    /**
+     * Whether `userIdentity` may create `fact`, evaluated with the rules for
+     * the fact's type on the current store.
+     */
+    mayCreate(userIdentity: UserIdentity, fact: FactReference): Promise<boolean>;
+}
+
 import { instanceKey } from "../feeds/feed-identity";
 import { Keystore } from "../keystore";
 import { DistributedFactCache } from "./distributed-fact-cache";
@@ -95,7 +117,7 @@ function feedReadKey(specification: Specification, start: FactReference[], bookm
     return `${instanceKey(specification, namedStartOf(specification, start))}|${bookmark}`;
 }
 
-export class AuthorizationKeystore implements Authorization, SubscriptionAuthorizer {
+export class AuthorizationKeystore implements Authorization, SubscriptionAuthorizer, CreationAuthorizer {
     private authorizationEngine: AuthorizationEngine | null;
     private distributionEngine: DistributionEngine | null;
     private distributedFacts: DistributedFactCache = new DistributedFactCache();
@@ -115,7 +137,9 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         private factManager: FactManager,
         private store: Storage,
         private keystore: Keystore,
-        authorizationRules: AuthorizationRules | null,
+        // Kept, not only given to the engine: `mayCreate` asks the rules
+        // directly, because the engine cannot be asked about a stored fact.
+        private authorizationRules: AuthorizationRules | null,
         distributionRules: DistributionRules | null
     ) {
         this.authorizationEngine = authorizationRules &&
@@ -284,6 +308,93 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         else {
             const savedEnvelopes = await this.factManager.save(envelopes);
             return savedEnvelopes;
+        }
+    }
+
+    /**
+     * Whether this user may create this stored fact (RW-4).
+     *
+     * The question is not "was this fact admitted when it was saved", which
+     * the store already answers by holding it, but "may user U create this
+     * fact now". So the rules for the fact's type are evaluated afresh, with
+     * U as the only candidate, on the current store.
+     *
+     * `AuthorizationRules` is the one place that decides who may create a
+     * fact (Constitution, Article 2), so this method keeps no list of writers
+     * of its own and derives its answer from the configured rules alone. Two
+     * things about how it asks make the answer be about U:
+     *
+     * - **U's key is the only candidate.** A rule's authorized population is
+     *   the intersection of the available keys with the keys the rule
+     *   projects, so a candidate set of exactly U's key means a non-empty
+     *   population names U.
+     * - **The stored signatures are dropped.** A specification rule adds
+     *   every key that signed the envelope to the available keys
+     *   (`authorizationRules.ts:304`). F's stored envelope carries the
+     *   signature of whoever did create it, so passing it would answer "may
+     *   F's signer create it", which is a question whose answer is already
+     *   known.
+     *
+     * Those two are jointly, not individually, load-bearing: with the
+     * signatures dropped, a non-empty population can only be U, and with the
+     * population tested against U's key, a stray signature cannot admit its
+     * signer. Either alone gives the right answer today, and each is kept
+     * because it states a different half of the question.
+     *
+     * The rules are evaluated on the store as it is now, and the store holds
+     * F. A rule whose negative existential F itself satisfies therefore
+     * denies a writer who was admitted when F was saved. That is the policy
+     * as jinaga-spec states it (`Policy.mayCreate user store fact`); a
+     * different answer for RW-4 is a change to the spec rather than to this
+     * method.
+     */
+    async mayCreate(userIdentity: UserIdentity, fact: FactReference): Promise<boolean> {
+        if (!this.authorizationRules) {
+            // No rules are configured, so `save` accepts every fact and
+            // creation is open to anyone. Answering the same way keeps this
+            // method from being a second, stricter policy.
+            return true;
+        }
+        const userFact = await this.keystore.getUserFact(userIdentity);
+        const candidateKeys: string[] = userFact.fields.hasOwnProperty("publicKey")
+            ? [ userFact.fields.publicKey ]
+            : [];
+        const envelopes = await this.store.load([fact]);
+        const record = envelopes
+            .map(envelope => envelope.fact)
+            .find(factReferenceEquals(fact));
+        if (record === undefined) {
+            // This replica does not hold the fact, so there is no record for
+            // the rules to read and no creation to admit. A caller that has
+            // already established the fact is here (RW-2) never reaches this.
+            return false;
+        }
+        // The envelope carries the record and no signatures, and it is also
+        // the only fact the rule's head is given: everything else it needs,
+        // the fact's predecessors included, the rules load from the store.
+        const envelope: FactEnvelope = { fact: record, signatures: [] };
+        try {
+            const population = await this.authorizationRules
+                .getAuthorizedPopulationForEnvelope(candidateKeys, envelope, [ envelope ], this.store);
+            if (population.quantifier === "everyone") {
+                return true;
+            }
+            if (population.quantifier === "some") {
+                return population.authorizedKeys.some(key => candidateKeys.includes(key));
+            }
+            return false;
+        }
+        catch (error) {
+            if (error instanceof AuthorizationRuleError) {
+                // The rule is written wrongly, which is an authoring mistake
+                // rather than a verdict on this user. Refusing is the safe
+                // reading of a rule that cannot be solved, and it keeps a
+                // misconfigured rule from answering 500 to a well-formed
+                // request.
+                Trace.warn(`An authorization rule for ${fact.type} could not be solved while deciding whether a user may create it: ${error.message}`);
+                return false;
+            }
+            throw error;
         }
     }
 

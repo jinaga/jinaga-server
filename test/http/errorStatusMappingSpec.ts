@@ -21,7 +21,7 @@ import {
     User
 } from "jinaga";
 
-import { AuthorizationKeystore, SubscriptionAuthorizer } from "../../src/authorization/authorization-keystore";
+import { AuthorizationKeystore, CreationAuthorizer, SubscriptionAuthorizer } from "../../src/authorization/authorization-keystore";
 import { HttpRouter, RequestUser } from "../../src/http/router";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
@@ -105,7 +105,7 @@ function createRouterWithFailingSave(error: Error): HttpRouter {
     const authorization = {
         getOrCreateUserFact: (identity: any) => keystore.getOrCreateUserFact(identity),
         save: () => Promise.reject(error)
-    } as unknown as Authorization & SubscriptionAuthorizer;
+    } as unknown as Authorization & SubscriptionAuthorizer & CreationAuthorizer;
     return new HttpRouter(factManager, authorization, new FeedCache(), "*");
 }
 
@@ -313,7 +313,7 @@ describe("HTTP status mapping", () => {
         const secret = "connection to postgres://internal-host:5432 refused";
         const failingAuthorization = {
             load: () => Promise.reject(new Error(secret))
-        } as unknown as Authorization & SubscriptionAuthorizer;
+        } as unknown as Authorization & SubscriptionAuthorizer & CreationAuthorizer;
         const router = new HttpRouter(factManager, failingAuthorization, new FeedCache(), "*");
 
         const app = express();
