@@ -33,7 +33,7 @@ import {
     UserIdentity,
     verifyEnvelopes
 } from "jinaga";
-import { DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
+import { CreationAuthorizer, DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
@@ -409,7 +409,7 @@ export class HttpRouter {
 
     constructor(
         private factManager: FactManager,
-        private authorization: Authorization & SubscriptionAuthorizer,
+        private authorization: Authorization & SubscriptionAuthorizer & CreationAuthorizer,
         private feedCache: FeedCache,
         private allowedOrigin: string | string[] | ((origin: string, callback: (err: Error | null, allow?: boolean) => void) => void),
         private feedStreamConfig: Partial<FeedStreamSessionConfig> = {},

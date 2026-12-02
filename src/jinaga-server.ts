@@ -36,7 +36,7 @@ import { Pool } from "pg";
 
 import { AuthenticationDevice } from "./authentication/authentication-device";
 import { AuthenticationSession } from "./authentication/authentication-session";
-import { AuthorizationKeystore, DistributionBranchesResult, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
+import { AuthorizationKeystore, CreationAuthorizer, DistributionBranchesResult, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
 import { validateMaxLineBytes } from "./http/line-reader";
@@ -214,7 +214,7 @@ function createKeystore(config: JinagaServerConfig, pools: { [uri: string]: Pool
     }
 }
 
-class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements SubscriptionAuthorizer {
+class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements SubscriptionAuthorizer, CreationAuthorizer {
     async verifyDistributionOrIntersect(
         _userIdentity: UserIdentity | null,
         specification: Specification,
@@ -242,9 +242,15 @@ class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements Su
         const feed = await this.feed(userIdentity!, specification, start, bookmark);
         return { type: "success", feed };
     }
+
+    // No authorization rules are configured, so `save` accepts every fact.
+    // Creation is open to the same extent.
+    async mayCreate(_userIdentity: UserIdentity, _fact: FactReference): Promise<boolean> {
+        return true;
+    }
 }
 
-function createAuthorization(authorizationRules: AuthorizationRules | null, distributionRules: DistributionRules | null, factManager: FactManager, store: Storage, keystore: Keystore | null): Authorization & SubscriptionAuthorizer {
+function createAuthorization(authorizationRules: AuthorizationRules | null, distributionRules: DistributionRules | null, factManager: FactManager, store: Storage, keystore: Keystore | null): Authorization & SubscriptionAuthorizer & CreationAuthorizer {
     if (keystore) {
         const authorization = new AuthorizationKeystore(factManager, store, keystore, authorizationRules, distributionRules);
         return authorization;
