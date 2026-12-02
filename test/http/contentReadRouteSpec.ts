@@ -370,7 +370,7 @@ describe("POST /content/:factType/:factHash/read", () => {
         await upload(contentService, memberIdentity, slashHashDocument, slashHashBytes);
 
         const router = new HttpRouter(
-            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, contentService);
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService);
 
         currentUser = requestUserOf(memberIdentity);
         const app = express();

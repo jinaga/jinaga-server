@@ -636,14 +636,19 @@ export class HttpRouter {
         private allowedOrigin: string | string[] | ((origin: string, callback: (err: Error | null, allow?: boolean) => void) => void),
         private feedStreamConfig: Partial<FeedStreamSessionConfig> = {},
         private maxSaveLineBytes?: number,
-        // The content logic, where this server is configured to hold objects.
-        // Absent, the content routes are not mounted at all, so a `PUT` to one
-        // is Express's own 404 and not a content answer.
-        private contentService?: ContentService,
         // Accounting for what each feed instance costs to read. The router
         // owns it so that the polling handler and every streaming session
         // report into one set of totals; `traceFeedUsage` reports them.
-        public readonly feedUsage: FeedAccounting = new FeedAccounting()
+        public readonly feedUsage: FeedAccounting = new FeedAccounting(),
+        // The content logic, where this server is configured to hold objects.
+        // Absent, the content routes are not mounted at all, so a `PUT` to one
+        // is Express's own 404 and not a content answer.
+        //
+        // Last, after `feedUsage`, because this class is exported from
+        // `src/index.ts`: inserting a parameter ahead of an optional one that
+        // consumers already pass would silently bind their `FeedAccounting`
+        // to this and leave `feedUsage` on its default.
+        private contentService?: ContentService
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
@@ -677,8 +682,20 @@ export class HttpRouter {
         // Mounted only where this server holds objects. A server configured
         // without them answers exactly as it did before (#282), and #283
         // mounts its read route on the same service.
+        //
+        // The `OPTIONS` response is registered here rather than with the
+        // others below, so that the one condition governs both: the route and
+        // the answer that describes it appear and disappear together. This
+        // route is CORS-enabled like every other, and `setOptions` is the only
+        // thing that emits `Access-Control-Allow-Methods` and
+        // `-Allow-Headers`, so without it a browser upload carrying an
+        // `Authorization` header is refused at the preflight and never
+        // reaches the service.
         if (this.contentService) {
             router.put('/content/:factType/:factHash', applyAllowOrigin, putContent(this.contentService));
+            this.setOptions(router, '/content/:factType/:factHash')
+                .intendedForPut()
+                .returningContent();
             router.post('/content/:factType/:factHash/read', applyAllowOrigin, postContentRead(
                 this.contentService,
                 (user, input) => this.proofOf(user, input)));
@@ -1195,6 +1212,20 @@ export class HttpRouter {
                     returningNoContent: () => { }
                 };
             },
+            intendedForPut: (...contentTypes: string[]) => {
+                return {
+                    // A content upload carries bytes and reads back a JSON
+                    // `{ code }`, so it needs the same headers a POST that
+                    // returns content does.
+                    returningContent: () => {
+                        addOptions(
+                            ['PUT', 'OPTIONS'],
+                            ['Content-Type', 'Accept', 'Authorization'],
+                            [],
+                            contentTypes);
+                    }
+                };
+            },
             intendedForPost: (...contentTypes: string[]) => {
                 return {
                     returningContent: () => {
@@ -1509,7 +1540,12 @@ function handleError(error: any, req: Request, res: Response, next: NextFunction
 
 interface OptionsConfiguration {
     intendedForGet(): ResponseConfiguration;
+    intendedForPut(...contentTypes: string[]): ContentResponseConfiguration;
     intendedForPost(...contentTypes: string[]): ResponseConfiguration;
+}
+
+interface ContentResponseConfiguration {
+    returningContent(): void;
 }
 
 interface ResponseConfiguration {
