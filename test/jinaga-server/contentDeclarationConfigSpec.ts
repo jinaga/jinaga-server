@@ -31,9 +31,21 @@ describe("content declaration configuration", () => {
     });
 
     it("refuses a declared type when no authorization rules are configured", () => {
-        // The same mistake with nothing configured at all, which is what a
-        // policy file holding only a `content` section produces.
-        expect(() => JinagaServer.create({ contentDeclarations })).toThrow(/Content\.Document/);
+        // A policy file holding only a `content` section produces this. With no
+        // rules at all, anyone may create a fact of the type, so the refusal is
+        // not that the declaration is dead: the server will not decide who may
+        // upload content when no rules say. The message names the type and
+        // points at the missing rules rather than at the type's rule.
+        let message = "";
+        try {
+            JinagaServer.create({ contentDeclarations });
+        } catch (error) {
+            message = (error as Error).message;
+        }
+
+        expect(message).toMatch(/Content\.Document/);
+        expect(message).toMatch(/no authorization rules are configured/);
+        expect(message).not.toMatch(/nobody can create/);
     });
 
     it("creates a server once the declared type has a rule", async () => {
