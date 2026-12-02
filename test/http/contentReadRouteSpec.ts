@@ -557,6 +557,27 @@ describe("POST /content/:factType/:factHash/read", () => {
         expect(await response.json()).toEqual({ code: "bad_request" });
     });
 
+    it("describes the read to a browser preflight", async () => {
+        // The route is CORS-enabled, and `setOptions` is the only thing that
+        // emits these. Without them a reader carrying an `Authorization`
+        // header is refused at the preflight and the read is never made, so
+        // the preflight appears and disappears with the route it describes
+        // (#282 answers the upload's for the same reason).
+        const response = await fetch(
+            `${baseUrl}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}/read`,
+            { method: "OPTIONS" });
+
+        expect(response.status).toBe(204);
+        expect(response.headers.get("access-control-allow-methods")).toContain("POST");
+        expect(response.headers.get("allow")).toContain("POST");
+        const allowedHeaders = response.headers.get("access-control-allow-headers");
+        expect(allowedHeaders).toContain("Authorization");
+        expect(allowedHeaders).toContain("Content-Type");
+        // The proof is text, and the preflight says so rather than leaving a
+        // client to guess what the body may be.
+        expect(response.headers.get("accept-post")).toBe("text/plain");
+    });
+
     it("resolves a fact hash that holds a slash", async () => {
         // A fact hash is base64, so it may hold `/` or `+`. Encoded, it must
         // still reach the route as one path segment and decode to the hash the

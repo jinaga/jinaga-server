@@ -699,6 +699,14 @@ export class HttpRouter {
             router.post('/content/:factType/:factHash/read', applyAllowOrigin, postContentRead(
                 this.contentService,
                 (user, input) => this.proofOf(user, input)));
+            // The read takes its proof as `text/plain` and answers with
+            // content, which is what `/feeds` and `/read` do, so it describes
+            // itself the same way. It needs the preflight for the same reason
+            // the upload does: a reader carrying an `Authorization` header is
+            // refused before the request is ever made without it.
+            this.setOptions(router, '/content/:factType/:factHash/read')
+                .intendedForPost('text/plain')
+                .returningContent();
         }
 
         // Respond to OPTIONS requests to describe the methods and content types
