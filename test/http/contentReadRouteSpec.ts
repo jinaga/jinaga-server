@@ -550,6 +550,17 @@ describe("POST /content/:factType/:factHash/read", () => {
         expect(await response.json()).toEqual({ code: "unauthenticated" });
     });
 
+    it("refuses a read with no identity before it reads the proof", async () => {
+        // RR-2 comes before RR-1. A caller with no identity is told so
+        // whatever their body holds, including a body that does not parse.
+        currentUser = null;
+
+        const response = await read(plainDocument, "this is not a specification");
+
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ code: "unauthenticated" });
+    });
+
     it("refuses a body that is not a proof", async () => {
         const response = await read(plainDocument, "this is not a specification");
 

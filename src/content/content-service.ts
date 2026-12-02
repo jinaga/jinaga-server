@@ -99,7 +99,9 @@ export class ContentService {
 
     /**
      * Read the object of the content key `key`, to a reader who proves their
-     * right to it with `proof`.
+     * right to it with `proof`. A `proof` of `undefined` is a body that did not
+     * parse as one. It is answered here, in the order RR-2 then RR-1, so a
+     * reader with no identity is told that first whatever their body holds.
      *
      * A `range` asks for part of the object. It is resolved against the
      * object's own length, which only the object says, so the answer reports
@@ -110,16 +112,17 @@ export class ContentService {
     async read(
         user: UserIdentity | null,
         key: FactReference,
-        proof: Proof,
+        proof: Proof | undefined,
         range?: RangeRequest
     ): Promise<ReadResponse> {
         if (user === null) {
             // RR-2.
             return { code: "unauthenticated" };
         }
-        if (proofErrors(proof.specification, proof.givens).length > 0) {
-            // RR-1. An unbound proof is not a question with an answer: no
-            // theorem covers it, so it is refused rather than evaluated.
+        if (proof === undefined || proofErrors(proof.specification, proof.givens).length > 0) {
+            // RR-1. A proof that does not parse, or an unbound one, is not a
+            // question with an answer: no theorem covers it, so it is refused
+            // rather than evaluated.
             return { code: "bad_request" };
         }
         // RR-3 and RR-4. The rules must admit this reader, and the proof they

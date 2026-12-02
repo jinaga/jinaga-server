@@ -432,24 +432,22 @@ function postContentRead(
             // own proof.
             const knownFacts = await knownFactsOf(requestUser ?? null);
 
-            let proof: Proof;
+            let proof: Proof | undefined;
             try {
                 proof = proofOf(knownFacts, parseTextBody(req));
             } catch (error) {
-                // A proof this server cannot parse is not a question with an
-                // answer, which is what RR-1 says of one it can parse but
-                // cannot reason about, so it answers the same code. The
-                // parser's message names the offending text and is traced
-                // rather than returned: the body of a content answer is the
-                // code, and a message on one of the two 400s would make a
-                // second shape for one meaning.
+                // A body this server cannot parse reaches the service as no
+                // proof at all, and the service answers it after RR-2, so a
+                // caller with no identity is told that first. The parser's
+                // message names the offending text and is traced rather than
+                // returned: the body of a content answer is the code, and a
+                // message on one of the two 400s would make a second shape
+                // for one meaning.
                 Trace.warn(
-                    `A content read proof was refused: ` +
+                    `A content read body did not parse as a proof: ` +
                     `${error instanceof Error ? error.message : String(error)} ` +
                     `(Path: ${req.path})`);
-                res.status(statusOf("bad_request")).json({ code: "bad_request" });
-                next();
-                return;
+                proof = undefined;
             }
 
             const response = await service.read(
