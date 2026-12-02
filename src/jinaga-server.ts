@@ -4,6 +4,7 @@ import {
     Authorization,
     AuthorizationNoOp,
     AuthorizationRules,
+    ContentDeclarations,
     DistributionRules,
     FactFeed,
     FactManager,
@@ -59,6 +60,21 @@ export type JinagaServerConfig = {
     authorization?: (a: AuthorizationRules) => AuthorizationRules,
     distribution?: (d: DistributionRules) => DistributionRules,
     purgeConditions?: (p: PurgeConditions) => PurgeConditions,
+    /**
+     * What the content-bearing fact types declare about their objects: which
+     * field carries the content hash, how large an object may be, and which
+     * media types it may have (MD-1 to MD-3).
+     *
+     * A policy file reaches this through `RuleSet.contentDeclarations`, and a
+     * TypeScript application through the model builder. Both produce the same
+     * `ContentDeclarations`, so the declaration is stated once and this server
+     * holds no content configuration of its own (Constitution, Article 2).
+     *
+     * Every declared type needs an authorization rule, because a fact nobody
+     * may create can carry no object (MD-4). A configuration that declares one
+     * without a rule fails at startup rather than at the first upload.
+     */
+    contentDeclarations?: ContentDeclarations,
     origin?: string | string[] | ((origin: string, callback: (err: Error | null, allow?: boolean) => void) => void),
     /**
      * Tuning for the per-connection feed streaming session
@@ -97,6 +113,11 @@ export class JinagaServer {
         // the limit unenforceable fails at startup rather than on the first
         // graph save. The rule itself lives with the reader that enforces it.
         validateMaxLineBytes(config.maxSaveLineBytes);
+        // The rules are built before anything is opened, so that MD-4 can be
+        // checked against them while a failure still costs nothing: a throw
+        // here leaks no pool and leaves no fork running.
+        const authorizationRules = config.authorization ? config.authorization(new AuthorizationRules(config.model)) : null;
+        validateContentDeclarations(config.contentDeclarations, authorizationRules);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
@@ -106,7 +127,6 @@ export class JinagaServer {
         const webClient = createWebClient(config, syncStatusNotifier);
         const fork = createFork(config, webClient, store, pool, schema);
         const keystore = createKeystore(config, pools);
-        const authorizationRules = config.authorization ? config.authorization(new AuthorizationRules(config.model)) : null;
         const distributionRules = config.distribution ? config.distribution(new DistributionRules([])) : null;
         const feedCache = new FeedCache();
         const authentication = createAuthentication(store, keystore, authorizationRules);
@@ -133,6 +153,45 @@ export class JinagaServer {
             },
             close
         }
+    }
+}
+
+/**
+ * Refuse a configuration that declares content on a type no authorization rule
+ * admits (MD-4).
+ *
+ * A content-bearing fact has to be created before its object can be uploaded,
+ * and `ContentService` answers a write `forbidden` when the rules do not admit
+ * the writer. A declared type with no rule therefore declares an object that
+ * nobody can ever upload, which is a configuration mistake rather than a
+ * decision about a request.
+ *
+ * The check is here rather than in jinaga's `RuleSet` because a model and a
+ * policy file both reach this server through `JinagaServer.create`, and only
+ * here are the declarations and the authorization rules both in hand: a
+ * `RuleSet` parsed from a policy file holds both, while an application's model
+ * and its `authorization` callback do not meet until this call.
+ */
+function validateContentDeclarations(
+    contentDeclarations: ContentDeclarations | undefined,
+    authorizationRules: AuthorizationRules | null
+) {
+    if (contentDeclarations === undefined) {
+        return;
+    }
+    const declaredTypes = contentDeclarations.declarations.map(({ type }) => type);
+    if (declaredTypes.length > 0 && authorizationRules === null) {
+        throw new Error(
+            `These types declare content, but no authorization rules are configured, ` +
+            `so the server refuses to decide who may upload their content. Configure ` +
+            `authorization rules for these types: ${declaredTypes.join(", ")}.`);
+    }
+    const typesWithoutRule = declaredTypes
+        .filter(type => authorizationRules !== null && !authorizationRules.hasRule(type));
+    if (typesWithoutRule.length > 0) {
+        throw new Error(
+            `These types declare content but have no authorization rule, so nobody ` +
+            `can create a fact of them to upload an object for: ${typesWithoutRule.join(", ")}.`);
     }
 }
 
