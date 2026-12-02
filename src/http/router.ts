@@ -1,4 +1,5 @@
 import { Handler, NextFunction, Request, Response, Router } from "express";
+import { PassThrough } from "stream";
 import {
     Authorization,
     buildFeeds,
@@ -34,6 +35,7 @@ import {
     verifyEnvelopes
 } from "jinaga";
 import { CreationAuthorizer, DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
+import { ContentService, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
@@ -287,6 +289,76 @@ function postReadWithStreaming(
     };
 }
 
+/**
+ * `PUT /content/:factType/:factHash`.
+ *
+ * The route translates and nothing else (Constitution, Article 6): it reads
+ * the identity the authentication layer attached, names the content key from
+ * the path, gives {@link ContentService.write} the body to read, and turns the
+ * code that comes back into a status. The order in which a write reaches its
+ * answer is stated once, in the service, and no check here precedes, follows
+ * or duplicates it. An absent identity is not screened out either: it reaches
+ * the service as `null`, which is the `unauthenticated` answer RW-1 states.
+ *
+ * The body is never parsed. It reaches the service as a stream, so no body
+ * parser buffers the upload and no Express limit applies to it. The only bound
+ * is the fact's declared `maxBytes`, which the object store enforces as the
+ * bytes arrive (#275).
+ *
+ * `factHash` arrives percent-encoded, because a content key's hash is base64
+ * and may hold `/` or `+`. Express matches the route against the encoded path,
+ * so an encoded `/` does not split a segment, and decodes the parameter after
+ * it matches.
+ */
+function putContent(service: ContentService): Handler {
+    return (req, res, next) => {
+        const user = serializeUserIdentity(<RequestUser>(req as any).user);
+        const key: FactReference = {
+            type: req.params.factType,
+            hash: req.params.factHash
+        };
+        // The request stream *is* the socket. Wherever the service stops
+        // reading short of the end — a refusal that takes no bytes at all, or
+        // a limit that stops at `maxBytes` (#275) — it ends its iteration over
+        // the stream, and ending iteration over an `IncomingMessage` destroys
+        // it and the socket with it. The client would then see a reset instead
+        // of the code that refused it, which is the one thing it needs.
+        //
+        // So the service reads a pass-through rather than the request. `pipe`
+        // does not carry its destination's destruction back to its source, so
+        // the socket outlives the refusal and the response still goes out. It
+        // adds no buffer beyond one high-water mark and leaves backpressure
+        // reaching the client, so the declared limit is still what bounds the
+        // upload and nothing here buffers the body.
+        service.write(user, key, req.pipe(new PassThrough()))
+            .then(response => {
+                // Where the request did not reach its end, bytes of the
+                // upload are still to come and nothing will read them: the
+                // write either refused before it staged anything or stopped at
+                // the limit. Ask for the connection to close, so the remainder
+                // is neither drained nor left to a keep-alive that would read
+                // it as the start of the next request.
+                //
+                // The condition is the stream's own state, not a list of
+                // codes. It has to be: a small upload can arrive off the
+                // socket in full before the write stops reading it, and then
+                // nothing is outstanding and the connection is still good,
+                // whichever code refused it. Which codes answer before the
+                // body is read is the service's order to state in any case,
+                // and a list here would go stale the moment it moved.
+                //
+                // Nothing is destroyed. The response has to reach the client,
+                // and Node closes the socket once it has gone.
+                if (!req.readableEnded) {
+                    res.set("Connection", "close");
+                }
+                res.status(statusOf(response.code)).json({ code: response.code });
+                next();
+            })
+            .catch(error => handleError(error, req, res, next));
+    };
+}
+
 // The facts a registered feed starts from, in the order its specification
 // declares its givens, which is the order the storage layer expects.
 function startReferences(feedDefinition: FeedObject): FactReference[] {
@@ -417,7 +489,16 @@ export class HttpRouter {
         // Accounting for what each feed instance costs to read. The router
         // owns it so that the polling handler and every streaming session
         // report into one set of totals; `traceFeedUsage` reports them.
-        public readonly feedUsage: FeedAccounting = new FeedAccounting()
+        public readonly feedUsage: FeedAccounting = new FeedAccounting(),
+        // The content logic, where this server is configured to hold objects.
+        // Absent, the content routes are not mounted at all, so a `PUT` to one
+        // is Express's own 404 and not a content answer.
+        //
+        // Last, after `feedUsage`, because this class is exported from
+        // `src/index.ts`: inserting a parameter ahead of an optional one that
+        // consumers already pass would silently bind their `FeedAccounting`
+        // to this and leave `feedUsage` on its default.
+        private contentService?: ContentService
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
@@ -448,6 +529,24 @@ export class HttpRouter {
         router.get('/feeds/:hash', applyAllowOrigin, getOrStream<FeedResponse>(
             (user, params, query) => this.feed(user, params, query),
             (user, params, query) => this.streamFeed(user, params, query)));
+        // Mounted only where this server holds objects. A server configured
+        // without them answers exactly as it did before (#282), and #283
+        // mounts its read route on the same service.
+        //
+        // The `OPTIONS` response is registered here rather than with the
+        // others below, so that the one condition governs both: the route and
+        // the answer that describes it appear and disappear together. This
+        // route is CORS-enabled like every other, and `setOptions` is the only
+        // thing that emits `Access-Control-Allow-Methods` and
+        // `-Allow-Headers`, so without it a browser upload carrying an
+        // `Authorization` header is refused at the preflight and never
+        // reaches the service.
+        if (this.contentService) {
+            router.put('/content/:factType/:factHash', applyAllowOrigin, putContent(this.contentService));
+            this.setOptions(router, '/content/:factType/:factHash')
+                .intendedForPut()
+                .returningContent();
+        }
 
         // Respond to OPTIONS requests to describe the methods and content types
         // that are supported.
@@ -933,6 +1032,20 @@ export class HttpRouter {
                     returningNoContent: () => { }
                 };
             },
+            intendedForPut: (...contentTypes: string[]) => {
+                return {
+                    // A content upload carries bytes and reads back a JSON
+                    // `{ code }`, so it needs the same headers a POST that
+                    // returns content does.
+                    returningContent: () => {
+                        addOptions(
+                            ['PUT', 'OPTIONS'],
+                            ['Content-Type', 'Accept', 'Authorization'],
+                            [],
+                            contentTypes);
+                    }
+                };
+            },
             intendedForPost: (...contentTypes: string[]) => {
                 return {
                     returningContent: () => {
@@ -1247,7 +1360,12 @@ function handleError(error: any, req: Request, res: Response, next: NextFunction
 
 interface OptionsConfiguration {
     intendedForGet(): ResponseConfiguration;
+    intendedForPut(...contentTypes: string[]): ContentResponseConfiguration;
     intendedForPost(...contentTypes: string[]): ResponseConfiguration;
+}
+
+interface ContentResponseConfiguration {
+    returningContent(): void;
 }
 
 interface ResponseConfiguration {
