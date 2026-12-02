@@ -322,6 +322,49 @@ describe("file system object store", () => {
             expect(await drain(stream!)).toEqual(Buffer.from([2, 3, 4]));
         });
 
+        it("should answer the number of bytes in a committed object", async () => {
+            // A reader resolves the range it asked for against the object, so
+            // its length has to come from the object rather than from anything
+            // recorded beside it. Derived from the bytes staged here, not
+            // written down, so the expectation moves when the bytes do.
+            const bytes = Buffer.from("the quick brown fox", "utf8");
+            const staged = await stage(store, bytes);
+            await store.commit(staged.tempId, staged.hash);
+
+            expect(await store.size(staged.hash)).toBe(bytes.length);
+        });
+
+        it("should answer no length for an object that is not committed", async () => {
+            const bytes = Buffer.from("the object", "utf8");
+            const staged = await stage(store, bytes);
+
+            // Staged and not published, so nothing is readable by this name
+            // and it has no length either (RW-9).
+            expect(await store.size(staged.hash)).toBeUndefined();
+
+            await store.commit(staged.tempId, staged.hash);
+
+            expect(await store.size(staged.hash)).toBe(bytes.length);
+        });
+
+        it("should answer no length for a string that is not a content hash", async () => {
+            // As `get` does, and for the same reason: a hash arrives from
+            // whatever a client asked for, and none of these names an object.
+            expect(await store.size("../../../etc/passwd")).toBeUndefined();
+            expect(await store.size("")).toBeUndefined();
+            expect(await store.size("not a hash")).toBeUndefined();
+        });
+
+        it("should answer the length of the empty object", async () => {
+            // Zero is a length, not an absence: an object of no bytes is
+            // readable, so it has to be told apart from one that is not there.
+            const staged = await stage(store, Buffer.alloc(0));
+            await store.commit(staged.tempId, staged.hash);
+
+            expect(await store.size(staged.hash)).toBe(0);
+            expect(await store.get(staged.hash)).toBeDefined();
+        });
+
         it("should answer that nothing is readable by a string that is not a content hash", async () => {
             // A hash arrives from whatever a client asked for. None of these
             // names an object, and none of them may reach the filesystem.

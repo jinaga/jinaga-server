@@ -2,7 +2,7 @@ import { FactRecord, FactReference, Specification, Storage, UserIdentity, factRe
 import { Readable } from "stream";
 
 import { ContentIndex } from "./content-index";
-import { ObjectStore } from "./object-store";
+import { ByteRange, ObjectStore } from "./object-store";
 import { proofErrors } from "./proof-bound";
 import { confirms } from "./proof-confirms";
 
@@ -100,8 +100,19 @@ export class ContentService {
     /**
      * Read the object of the content key `key`, to a reader who proves their
      * right to it with `proof`.
+     *
+     * A `range` asks for part of the object. It is resolved against the
+     * object's own length, which only the object says, so the answer reports
+     * the range it actually carries rather than the one asked for. A range
+     * this object cannot satisfy is not a separate answer: the whole object is
+     * served, which is the same thing a read with no range asks for.
      */
-    async read(user: UserIdentity | null, key: FactReference, proof: Proof): Promise<ReadResponse> {
+    async read(
+        user: UserIdentity | null,
+        key: FactReference,
+        proof: Proof,
+        range?: RangeRequest
+    ): Promise<ReadResponse> {
         if (user === null) {
             // RR-2.
             return { code: "unauthenticated" };
@@ -127,7 +138,7 @@ export class ContentService {
             // because the index records only what was verified.
             return { code: "not_uploaded" };
         }
-        return { code: "ok", content: await this.object(key) };
+        return { code: "ok", ...await this.object(key, range) };
     }
 
     /** The record of `key`, or `undefined` if this replica does not hold it. */
@@ -137,7 +148,8 @@ export class ContentService {
     }
 
     /**
-     * The object of a key the index reports as verified.
+     * The object of a key the index reports as verified, with everything about
+     * it that a reader is told.
      *
      * The index holds a key only after its upload was verified against the
      * fact's own content hash and committed, so the fact is here, it is
@@ -146,20 +158,82 @@ export class ContentService {
      * break in one is reported as a fault and not as a response code: a
      * reader asking a well-formed question would otherwise be told their
      * object was never uploaded.
+     *
+     * The hash and the media type are read here rather than by the caller.
+     * Both are derived from the fact and its declaration, and this is already
+     * the one place that holds the fact and the policy together, so deriving
+     * them again anywhere else would be a second site to keep in step
+     * (Constitution, Articles 2 and 8).
      */
-    private async object(key: FactReference): Promise<Readable> {
+    private async object(key: FactReference, requested: RangeRequest | undefined): Promise<ReadContent> {
         const fact = await this.record(key);
         const hash = fact === undefined ? undefined : this.policy.contentHash(fact);
-        const content = hash === undefined ? undefined : await this.objects.get(hash);
-        if (content === undefined) {
+        const size = hash === undefined ? undefined : await this.objects.size(hash);
+        const range = size === undefined ? undefined : resolveRange(requested, size);
+        const content = hash === undefined ? undefined : await this.objects.get(hash, range);
+        if (fact === undefined || hash === undefined || size === undefined || content === undefined) {
             throw new Error(
                 `The content index reports ${key.type} ${key.hash} as verified, but ` +
                 (fact === undefined ? "this replica does not hold that fact."
                     : hash === undefined ? "that fact is not content-bearing."
                         : `no object is readable by its content hash ${hash}.`));
         }
-        return content;
+        return {
+            content,
+            hash,
+            // Optional on the policy, because a policy that answers only what
+            // a write needs does not declare it.
+            mediaType: this.policy.mediaType?.(fact),
+            size,
+            range
+        };
     }
+}
+
+/**
+ * The part of an object a reader asked for: an inclusive `start`, and an
+ * inclusive `end` where the reader named one.
+ *
+ * It is what was *asked for*, so neither end is bounded by the object yet.
+ * {@link resolveRange} bounds it, because only the object says where it ends.
+ * An endpoint translates its own range syntax into this and reads
+ * {@link ReadContent.range} back for the range that was served.
+ */
+export interface RangeRequest {
+    readonly start: number;
+    readonly end?: number;
+}
+
+/**
+ * The range of an object of `size` bytes that a reader's request denotes, or
+ * `undefined` where the answer is the whole object.
+ *
+ * `undefined` is the one spelling of "the whole object" (Constitution,
+ * Article 4). A request for no range, a request this object cannot satisfy,
+ * and a request that happens to cover every byte all mean the same thing, so
+ * they resolve to the same value and an endpoint has one condition to read
+ * rather than three. An unsatisfiable range is not refused: RFC 9110 §14.2
+ * leaves a server free to ignore a `Range` it does not honour, and ignoring
+ * it needs no answer of its own.
+ */
+function resolveRange(requested: RangeRequest | undefined, size: number): ByteRange | undefined {
+    if (requested === undefined) {
+        return undefined;
+    }
+    const { start, end: requestedEnd } = requested;
+    if (!Number.isSafeInteger(start) || start < 0 || start >= size) {
+        return undefined;
+    }
+    if (requestedEnd !== undefined && !Number.isSafeInteger(requestedEnd)) {
+        return undefined;
+    }
+    // The last byte of the object bounds the range, so an end beyond it asks
+    // for bytes that are not there and gets the ones that are.
+    const end = requestedEnd === undefined ? size - 1 : Math.min(requestedEnd, size - 1);
+    if (end < start) {
+        return undefined;
+    }
+    return start === 0 && end === size - 1 ? undefined : { start, end };
 }
 
 /** The specification a read proves its right with, and the facts it names. */
@@ -242,9 +316,31 @@ export interface WriteResponse {
     readonly code: WriteCode;
 }
 
+/**
+ * An object as a reader receives it: the bytes, and what a reader is told
+ * about them. Every member is derived from the fact, its declaration or the
+ * object itself, so none of it is stored (Constitution, Article 2).
+ */
+export interface ReadContent {
+    /** The bytes of the range this answer carries. */
+    readonly content: Readable;
+    /** The content hash the fact names its object by. */
+    readonly hash: string;
+    /** The object's media type, where the fact's declaration gives one (MD-6). */
+    readonly mediaType: string | undefined;
+    /** The number of bytes in the whole object, whichever range is carried. */
+    readonly size: number;
+    /**
+     * The range {@link content} carries, or `undefined` when it carries the
+     * whole object. {@link RangeRequest} says why that is the only spelling of
+     * the whole object.
+     */
+    readonly range: ByteRange | undefined;
+}
+
 export type ReadResponse =
     | { readonly code: Exclude<ReadCode, "ok"> }
-    | { readonly code: "ok"; readonly content: Readable };
+    | ({ readonly code: "ok" } & ReadContent);
 
 /**
  * The HTTP status of a response code, as jinaga-spec's `Code` table gives it.
