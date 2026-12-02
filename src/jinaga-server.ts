@@ -38,6 +38,12 @@ import { Pool } from "pg";
 import { AuthenticationDevice } from "./authentication/authentication-device";
 import { AuthenticationSession } from "./authentication/authentication-session";
 import { AuthorizationKeystore, CreationAuthorizer, DistributionBranchesResult, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
+import { ConfiguredContentPolicy, ContentAuthorization } from "./content/content-policy";
+import { ContentPolicy, ContentService } from "./content/content-service";
+import { DeclaredContentPolicy } from "./content/declared-content-policy";
+import { MemoryContentIndex } from "./content/memory-content-index";
+import { FileSystemObjectStore } from "./content/object-store";
+import { PostgresContentIndex } from "./content/postgres-content-index";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
 import { validateMaxLineBytes } from "./http/line-reader";
@@ -75,6 +81,16 @@ export type JinagaServerConfig = {
      * without a rule fails at startup rather than at the first upload.
      */
     contentDeclarations?: ContentDeclarations,
+    /**
+     * The directory this server keeps content objects in. Uploaded bytes are
+     * staged inside it and committed under their content hash (#275).
+     *
+     * The content routes are mounted only when this and `contentDeclarations`
+     * are both given: without a place to put an object there is nothing for a
+     * write to do, and without a declaration no fact names one. A server
+     * configured with neither behaves exactly as it did before they existed.
+     */
+    contentDirectory?: string,
     origin?: string | string[] | ((origin: string, callback: (err: Error | null, allow?: boolean) => void) => void),
     /**
      * Tuning for the per-connection feed streaming session
@@ -134,7 +150,8 @@ export class JinagaServer {
         const purgeConditions = createPurgeConditions(config);
         const factManager = new FactManager(fork, source, store, network, purgeConditions);
         const authorization = createAuthorization(authorizationRules, distributionRules, factManager, store, keystore);
-        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes);
+        const contentService = createContentService(config, store, pool, schema, authorization);
+        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, contentService);
         const stopFeedUsageReporting = traceFeedUsage(router.feedUsage);
         const j: Jinaga = new Jinaga(authentication, factManager, syncStatusNotifier);
 
@@ -187,6 +204,54 @@ function validateContentDeclarations(
             `These types declare content but have no authorization rule, so nobody ` +
             `can create a fact of them to upload an object for: ${typesWithoutRule.join(", ")}.`);
     }
+}
+
+/**
+ * The content logic, where this server is configured to hold objects, and
+ * `undefined` where it is not.
+ *
+ * Both halves of the configuration are needed before there is anything to
+ * answer: the directory is where an object goes, and the declarations are what
+ * makes a fact name one. With either missing this returns `undefined`, the
+ * content routes are never mounted, and `/save`, `/read` and `/feeds` are
+ * untouched.
+ *
+ * The index follows the store. A server persisting facts in Postgres records
+ * its verified keys in the same database and the same schema, so the index
+ * outlives the process exactly as the facts do; one holding facts in memory
+ * holds the index there too, so the two never disagree about what this replica
+ * has.
+ *
+ * The policy is assembled from the two halves that already answer it, and
+ * restates neither (Constitution, Article 2): the declarations answer what a
+ * fact says about its object (#281), and the configured rules answer what a
+ * user may do (#280).
+ */
+function createContentService(
+    config: JinagaServerConfig,
+    store: Storage,
+    pool: Pool | undefined,
+    schema: string,
+    authorization: ContentAuthorization
+): ContentService | undefined {
+    const { contentDirectory, contentDeclarations } = config;
+    if (contentDirectory === undefined || contentDeclarations === undefined) {
+        return undefined;
+    }
+    const declared = new DeclaredContentPolicy(contentDeclarations);
+    const configured = new ConfiguredContentPolicy(authorization);
+    const policy: ContentPolicy = {
+        contentHash: fact => declared.contentHash(fact),
+        maxBytes: fact => declared.maxBytes(fact),
+        mediaType: fact => declared.mediaType(fact),
+        mayCreate: (user, fact) => configured.mayCreate(user, fact),
+        distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+    };
+    return new ContentService(
+        store,
+        new FileSystemObjectStore(contentDirectory),
+        pool ? new PostgresContentIndex(pool, schema) : new MemoryContentIndex(),
+        policy);
 }
 
 function makePool(config: JinagaServerConfig, pools: { [uri: string]: Pool }): Pool | undefined {
