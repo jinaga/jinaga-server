@@ -83,6 +83,27 @@ const membersOfGroup = model.given(Group).match((group, facts) =>
         .selectMany(member => facts.ofType(User)
             .join(user => user, member.user)));
 
+const membersOfDocumentGroup = model.given(Document).match((document, facts) =>
+    facts.ofType(Member)
+        .join(member => member.group, document.group));
+
+/** One rule: a group's documents, shared with the group's members. */
+const documentsSharedWithGroupMembers = new DistributionRules([])
+    .share(documentsInGroup)
+    .with(membersOfGroup);
+
+/**
+ * One rule: the members of a document's group, shared with everyone.
+ *
+ * This is the configuration #280 reopened on. The rule covers a match that
+ * starts at a document, so a proof bound to the content fact can carry a feed
+ * the rule admits for every reader, which is what made the given riding
+ * alongside it invisible.
+ */
+const groupMembersSharedWithEveryone = new DistributionRules([])
+    .share(membersOfDocumentGroup)
+    .withEveryone();
+
 /**
  * A proof as it reaches the read endpoint: specification text, parsed.
  *
@@ -120,10 +141,51 @@ const membersOfGroupProof = parse(`
     } => m
 `);
 
+/**
+ * The composite proof of #280: the content fact as a given, named in the
+ * projection, beside a match that `groupMembersSharedWithEveryone` covers.
+ */
+const documentWithItsGroupMembers = parse(`
+    (d: Content.Document) {
+        m: Content.Member [
+            m->group: Content.Group = d->group: Content.Group
+        ]
+    } => {
+        doc = d
+        mem = m
+    }
+`);
+
+/** The same, with the given named one level down, in a child specification. */
+const documentWithGroupMembersInChild = parse(`
+    (d: Content.Document) {
+    } => {
+        kids = {
+            m: Content.Member [
+                m->group: Content.Group = d->group: Content.Group
+            ]
+        } => {
+            doc = d
+            mem = m
+        }
+    }
+`);
+
+/** The same match, projecting only its unknown: what that rule covers. */
+const groupMembersOfDocument = parse(`
+    (d: Content.Document) {
+        m: Content.Member [
+            m->group: Content.Group = d->group: Content.Group
+        ]
+    } => m
+`);
+
 const memberIdentity: UserIdentity = { provider: "test", id: "member" };
 const strangerIdentity: UserIdentity = { provider: "test", id: "stranger" };
 
-async function givenGroupWithOneDocument() {
+async function givenGroupWithOneDocument(
+    distributionRules: DistributionRules = documentsSharedWithGroupMembers
+) {
     const store = new MemoryStore();
     const keystore = new MemoryKeystore();
 
@@ -162,9 +224,6 @@ async function givenGroupWithOneDocument() {
         store,
         new NetworkNoOp(),
         []);
-    const distributionRules = new DistributionRules([])
-        .share(documentsInGroup)
-        .with(membersOfGroup);
     const authorization = new AuthorizationKeystore(
         factManager, store, keystore, null, distributionRules);
 
@@ -298,5 +357,97 @@ describe("ConfiguredContentPolicy.distributes", () => {
             [{ type: Document.Type, hash: "any document" }]);
 
         expect(distributes).toBe(true);
+    });
+});
+
+// The shape #280 reopened on. A proof names the content fact as a given and
+// names that given in its projection, so the fact is in the proof's results
+// and `confirms` yields the content key from it. `buildFeeds` produces one
+// feed per match, and a given is not a match, so no feed covers the given: the
+// rules are asked about everything the proof reaches except the content fact
+// itself. Where the proof's matches are covered — and a rule that shares the
+// members of a document's group with everyone covers them for every reader —
+// the whole proof is admitted, and a stranger is served the object.
+//
+// The six denials below are red on an implementation that asks the rules about
+// `buildFeeds(specification)` alone, whether or not it falls back to the
+// specification itself when that list is empty: this proof's list is not
+// empty.
+describe("ConfiguredContentPolicy.distributes, where a rule covers a match beside the given", () => {
+    it("admits the covered match, projected on its own", async () => {
+        // The premise the denials below rest on. The rule does reach this
+        // proof's match, for a reader it has never heard of, so each denial
+        // that follows comes from the given's own feed rather than from the
+        // rule failing to cover the match.
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            strangerIdentity, groupMembersOfDocument, [documentReference]);
+
+        expect(distributes).toBe(true);
+    });
+
+    it("denies a proof that names its given beside a covered match, to a reader no rule admits", async () => {
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            strangerIdentity, documentWithItsGroupMembers, [documentReference]);
+
+        expect(distributes).toBe(false);
+    });
+
+    it("denies a proof that names its given beside a covered match, to a caller with no identity", async () => {
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            null, documentWithItsGroupMembers, [documentReference]);
+
+        expect(distributes).toBe(false);
+    });
+
+    it("denies a proof that names its given beside a covered match, to a member of the group", async () => {
+        // No configured rule shares the document itself, so the answer for a
+        // member is the rules' answer too. A member who may have the object
+        // proves it through a match, which this change leaves alone.
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            memberIdentity, documentWithItsGroupMembers, [documentReference]);
+
+        expect(distributes).toBe(false);
+    });
+
+    it("denies a proof that names its given inside a child specification, to a reader no rule admits", async () => {
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            strangerIdentity, documentWithGroupMembersInChild, [documentReference]);
+
+        expect(distributes).toBe(false);
+    });
+
+    it("denies a proof that names its given inside a child specification, to a caller with no identity", async () => {
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            null, documentWithGroupMembersInChild, [documentReference]);
+
+        expect(distributes).toBe(false);
+    });
+
+    it("denies a proof that names its given inside a child specification, to a member of the group", async () => {
+        const { policy, documentReference } = await givenGroupWithOneDocument(
+            groupMembersSharedWithEveryone);
+
+        const distributes = await policy.distributes(
+            memberIdentity, documentWithGroupMembersInChild, [documentReference]);
+
+        expect(distributes).toBe(false);
     });
 });
