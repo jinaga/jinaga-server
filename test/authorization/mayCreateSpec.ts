@@ -71,6 +71,32 @@ describe("mayCreate", () => {
         expect(await f.authorization.mayCreate(f.identityB, f.sitePost.reference)).toBe(false);
     });
 
+    it("refuses a user whose fact carries no public key, whoever signed the stored fact", async () => {
+        const f = await givenBlog();
+        const keyless = await f.givenKeylessUser();
+
+        // The stored envelope is signed by A, whom the rule does authorize, so
+        // A's key reaches the authorized population. The user asking has no key
+        // of their own, so the membership test is what has to refuse them.
+        await f.storage.save([{
+            fact: f.sitePost.records.find(record => record.type === Post.Type)!,
+            signatures: [{ publicKey: await f.publicKeyOf(f.identityA), signature: "c2lnbmF0dXJl" }]
+        }]);
+
+        expect(await f.authorization.mayCreate(keyless, f.sitePost.reference)).toBe(false);
+    });
+
+    it("admits a user whose fact carries no public key for a type the rules open to everyone", async () => {
+        const f = await givenBlog();
+        const keyless = await f.givenKeylessUser();
+        const deleted = await f.saveAsA(dehydrateFact(new SiteDeleted(f.site)), SiteDeleted.Type);
+
+        // `any` consults neither the candidates nor the signatures, so it
+        // answers "everyone" however the envelope was built and whether or not
+        // the user has a key.
+        expect(await f.authorization.mayCreate(keyless, deleted)).toBe(true);
+    });
+
     it("admits any user for a type the rules open to everyone", async () => {
         const f = await givenBlog();
         const deleted = await f.saveAsA(dehydrateFact(new SiteDeleted(f.site)), SiteDeleted.Type);
@@ -186,6 +212,20 @@ async function givenBlog(options: { rules?: AuthorizationRules | null } = {}) {
         saveAsA,
         publicKeyOf: async (identity: UserIdentity) =>
             (await keystore.getUserFact(identity)).fields.publicKey as string,
+        // A user whose fact carries no `publicKey` field, which leaves
+        // `mayCreate` with an empty candidate set. `MemoryKeystore` always
+        // writes a key, so the keystore is stubbed to model a replica that
+        // holds a user fact without one.
+        givenKeylessUser: async () => {
+            const identity: UserIdentity = { provider: "mock", id: "keyless" };
+            const userFact = await authorization.getOrCreateUserFact(identity);
+            const getUserFact = keystore.getUserFact.bind(keystore);
+            keystore.getUserFact = (requested: UserIdentity) =>
+                requested.id === identity.id
+                    ? Promise.resolve({ ...userFact, fields: {} })
+                    : getUserFact(requested);
+            return identity;
+        },
         breakRules: (error: Error) => {
             (rules as AuthorizationRules).getAuthorizedPopulationForEnvelope =
                 () => Promise.reject(error);
