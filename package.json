@@ -4,6 +4,14 @@
   "description": "Data management for web and mobile applications.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist/",
+    "src/",
+    "setup.sh",
+    "upgrade.sh",
+    "setup.sql",
+    "repair-edge-order.sql"
+  ],
   "scripts": {
     "clean": "rimraf dist/ && rimraf integration-test/jinaga-test/jinaga-server/ && rimraf integration-test/jinaga-test/node_modules/ && rimraf integration-test/postgres/grant.sql",
     "build": "tsc",
