@@ -557,6 +557,25 @@ describe("POST /content/:factType/:factHash/read", () => {
         expect(await response.json()).toEqual({ code: "bad_request" });
     });
 
+    it("refuses a proof with anything after it", async () => {
+        // The whole body is the proof. A reader who appends a second
+        // specification, meaning to narrow what they asked for, would
+        // otherwise be served on the strength of the first one while
+        // believing the second had applied. `/read` and `/write` end their
+        // input the same way.
+        const response = await read(
+            plainDocument,
+            `${documentsOfGroup()}\n${ATTACHMENTS_OF_GROUP}`);
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ code: "bad_request" });
+
+        // The control: the same proof, with nothing after it.
+        const alone = await read(plainDocument, documentsOfGroup());
+
+        expect(alone.status).toBe(200);
+    });
+
     it("describes the read to a browser preflight", async () => {
         // The route is CORS-enabled, and `setOptions` is the only thing that
         // emits these. Without them a reader carrying an `Authorization`
@@ -662,6 +681,87 @@ describe("POST /content/:factType/:factHash/read", () => {
                 expect(Buffer.from(await response.arrayBuffer())).toEqual(plainBytes);
             }
         });
+    });
+});
+
+// A keystore that cannot answer is this server failing, not the reader asking
+// badly. The proof's givens are resolved against the caller's own user fact,
+// so that lookup sits on the path to a read, and reporting its failure as a
+// 400 would tell every reader their proof was malformed during an outage —
+// and would hide the outage from whoever reads the status.
+describe("a content read whose user fact cannot be resolved", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+
+    class UnavailableKeystore extends AuthorizationKeystore {
+        getOrCreateUserFact(): Promise<FactRecord> {
+            return Promise.reject(new Error("the keystore is unavailable"));
+        }
+    }
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-read-fault-"));
+        const storage = new MemoryStore();
+        const keystore = new MemoryKeystore();
+        const factManager = new FactManager(
+            new PassThroughFork(storage),
+            new ObservableSource(storage),
+            storage,
+            new NetworkNoOp(),
+            []
+        );
+        const authorizationKeystore = new UnavailableKeystore(
+            factManager,
+            storage,
+            keystore,
+            authorization(new AuthorizationRules(model)),
+            distribution(new DistributionRules([])));
+        const declared = new DeclaredContentPolicy(contentDeclarations);
+        const configured = new ConfiguredContentPolicy(authorizationKeystore);
+        const policy: ContentPolicy = {
+            contentHash: fact => declared.contentHash(fact),
+            maxBytes: fact => declared.maxBytes(fact),
+            mediaType: fact => declared.mediaType(fact),
+            mayCreate: (user, fact) => configured.mayCreate(user, fact),
+            distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+        };
+        const contentService = new ContentService(
+            storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
+        const router = new HttpRouter(
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService);
+
+        const app = express();
+        app.use(express.text());
+        app.use((req, _res, next) => {
+            (req as any).user = requestUserOf(memberIdentity);
+            next();
+        });
+        app.use(router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    it("reports a server fault rather than a bad request", async () => {
+        const response = await fetch(
+            `${baseUrl}/content/${encodeURIComponent(Document.Type)}/anything/read`,
+            {
+                method: "POST",
+                headers: { "Content-Type": "text/plain" },
+                // A proof that parses, so nothing about the text is at fault.
+                body: `    let g: Content.Group = #sHiRM8nvODGMTnTy1lKqbhcE5bI/KQa0wFlOfwfEzCYj0JUzgemgVYBz8FtAnVz1CWuMz9e3Yf6Ds0Kxx+S/oA==\n\n${DOCUMENTS_OF_GROUP}`
+            });
+
+        expect(response.status).toBe(500);
+        expect(await response.text()).toBe("Internal server error");
     });
 });
 

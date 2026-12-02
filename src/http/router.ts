@@ -413,7 +413,8 @@ function requestedRange(header: string | undefined): RangeRequest | undefined {
  */
 function postContentRead(
     service: ContentService,
-    proofOf: (user: RequestUser | null, input: string) => Promise<Proof>
+    knownFactsOf: (user: RequestUser | null) => Promise<Declaration>,
+    proofOf: (knownFacts: Declaration, input: string) => Proof
 ): Handler {
     return (req, res, next) => {
         const requestUser = <RequestUser | undefined>(req as any).user;
@@ -424,9 +425,16 @@ function postContentRead(
         const range = requestedRange(req.get("Range"));
 
         (async () => {
+            // Resolved before the parse, and outside the `catch` below. It
+            // reaches the keystore, and a keystore that cannot answer is this
+            // server failing rather than the reader asking badly: inside, an
+            // outage would be reported to every reader as a 400 about their
+            // own proof.
+            const knownFacts = await knownFactsOf(requestUser ?? null);
+
             let proof: Proof;
             try {
-                proof = await proofOf(requestUser ?? null, parseTextBody(req));
+                proof = proofOf(knownFacts, parseTextBody(req));
             } catch (error) {
                 // A proof this server cannot parse is not a question with an
                 // answer, which is what RR-1 says of one it can parse but
@@ -698,7 +706,8 @@ export class HttpRouter {
                 .returningContent();
             router.post('/content/:factType/:factHash/read', applyAllowOrigin, postContentRead(
                 this.contentService,
-                (user, input) => this.proofOf(user, input)));
+                user => this.getKnownFacts(user),
+                (knownFacts, input) => this.proofOf(knownFacts, input)));
             // The read takes its proof as `text/plain` and answers with
             // content, which is what `/feeds` and `/read` do, so it describes
             // itself the same way. It needs the preflight for the same reason
@@ -1171,16 +1180,25 @@ export class HttpRouter {
      * refusals — a duplicate name, a disconnected specification — are the
      * refusals here too.
      *
-     * Only parsing happens here. Whether the proof is one this replicator can
-     * reason about is RR-1, and whether it yields the content fact is RR-4;
-     * `ContentService` asks both, and neither is restated.
+     * Only parsing happens here, and it reads nothing but `input`, so
+     * everything it throws is about the text a reader sent. Whether the proof
+     * is one this replicator can reason about is RR-1, and whether it yields
+     * the content fact is RR-4; `ContentService` asks both, and neither is
+     * restated.
+     *
+     * The whole body has to be the proof. A proof decides what a reader may
+     * have, so text after it that nothing reads would let a reader believe
+     * they had narrowed what they asked for while the specification that ran
+     * was the one before it. `/read` and `/write` end their input the same
+     * way; `POST /feeds` does not, which is a leniency of that route rather
+     * than a property of the format.
      */
-    private async proofOf(user: RequestUser | null, input: string): Promise<Proof> {
-        const knownFacts = await this.getKnownFacts(user);
+    private proofOf(knownFacts: Declaration, input: string): Proof {
         const parser = new SpecificationParser(input);
         parser.skipWhitespace();
         const declaration = parser.parseDeclaration(knownFacts);
         const specification = parser.parseSpecification();
+        parser.expectEnd();
         return {
             specification,
             givens: this.selectStart(specification, declaration)
