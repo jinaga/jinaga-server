@@ -179,9 +179,15 @@ function validateContentDeclarations(
     if (contentDeclarations === undefined) {
         return;
     }
-    const typesWithoutRule = contentDeclarations.declarations
-        .map(({ type }) => type)
-        .filter(type => authorizationRules === null || !authorizationRules.hasRule(type));
+    const declaredTypes = contentDeclarations.declarations.map(({ type }) => type);
+    if (declaredTypes.length > 0 && authorizationRules === null) {
+        throw new Error(
+            `These types declare content, but no authorization rules are configured, ` +
+            `so the server refuses to decide who may upload their content. Configure ` +
+            `authorization rules for these types: ${declaredTypes.join(", ")}.`);
+    }
+    const typesWithoutRule = declaredTypes
+        .filter(type => authorizationRules !== null && !authorizationRules.hasRule(type));
     if (typesWithoutRule.length > 0) {
         throw new Error(
             `These types declare content but have no authorization rule, so nobody ` +
