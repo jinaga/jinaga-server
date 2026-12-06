@@ -1,4 +1,5 @@
 import { Handler, NextFunction, Request, Response, Router } from "express";
+import { PassThrough } from "stream";
 import {
     Authorization,
     buildFeeds,
@@ -34,6 +35,7 @@ import {
     verifyEnvelopes
 } from "jinaga";
 import { CreationAuthorizer, DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
+import { ContentService, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
@@ -287,6 +289,153 @@ function postReadWithStreaming(
     };
 }
 
+/**
+ * The path the content routes live under, relative to wherever a host mounts
+ * the handler. Stated here, once, because two parties have to agree on it: the
+ * router that mounts the routes, and the host that must keep its body parsers
+ * off them. A host that spelled it out itself would need editing whenever this
+ * library moved the route, which is the coupling Constitution Article 8 names.
+ * {@link exceptContentRoutes} derives the host's half from this.
+ */
+const contentRoutePrefix = "/content";
+
+/** The route, as both `put` and `setOptions` address it. */
+const contentRoute = `${contentRoutePrefix}/:factType/:factHash`;
+
+function escapeForRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * A path pattern that matches every request except the content routes, for a
+ * host that mounts this handler at `mountPath`.
+ *
+ * Mount body parsers behind it:
+ *
+ * ```ts
+ * app.use(exceptContentRoutes("/jinaga"), express.json());
+ * app.use(exceptContentRoutes("/jinaga"), express.text());
+ * app.use("/jinaga", handler);
+ * ```
+ *
+ * The content routes read the request stream themselves, so a parser in front
+ * of one consumes the upload before the route sees it and the write is refused
+ * as a hash mismatch. The route does not try to recover a body that has
+ * already been read, so keeping the parsers off it is the host's part.
+ *
+ * **The pattern ignores case**, because Express matches routes
+ * case-insensitively by default. `PUT /JINAGA/CONTENT/...` reaches the content
+ * route, so it has to miss the parsers too; a case-sensitive exclusion lets
+ * exactly that request through to a consumed body.
+ */
+export function exceptContentRoutes(mountPath: string): RegExp {
+    // A mount path of "/" or "" leaves the routes at the root, and a trailing
+    // slash would otherwise double up with the prefix's leading one.
+    const mounted = mountPath.endsWith("/") ? mountPath.slice(0, -1) : mountPath;
+    return new RegExp(`^(?!${escapeForRegExp(mounted)}${contentRoutePrefix}/)`, "i");
+}
+
+/**
+ * `PUT /content/:factType/:factHash`.
+ *
+ * The route translates and nothing else (Constitution, Article 6): it reads
+ * the identity the authentication layer attached, names the content key from
+ * the path, gives {@link ContentService.write} the body to read, and turns the
+ * code that comes back into a status. The order in which a write reaches its
+ * answer is stated once, in the service, and no check here precedes, follows
+ * or duplicates it. An absent identity is not screened out either: it reaches
+ * the service as `null`, which is the `unauthenticated` answer RW-1 states.
+ *
+ * The body is never parsed. It reaches the service as a stream, so no body
+ * parser buffers the upload and no Express limit applies to it. The only bound
+ * is the fact's declared `maxBytes`, which the object store enforces as the
+ * bytes arrive (#275).
+ *
+ * `factHash` arrives percent-encoded, because a content key's hash is base64
+ * and may hold `/` or `+`. Express matches the route against the encoded path,
+ * so an encoded `/` does not split a segment, and decodes the parameter after
+ * it matches.
+ */
+function putContent(service: ContentService): Handler {
+    return (req, res, next) => {
+        const user = serializeUserIdentity(<RequestUser>(req as any).user);
+        const key: FactReference = {
+            type: req.params.factType,
+            hash: req.params.factHash
+        };
+        // The request stream *is* the socket. Wherever the service stops
+        // reading short of the end — a refusal that takes no bytes at all, or
+        // a limit that stops at `maxBytes` (#275) — it ends its iteration over
+        // the stream, and ending iteration over an `IncomingMessage` destroys
+        // it and the socket with it. The client would then see a reset instead
+        // of the code that refused it, which is the one thing it needs.
+        //
+        // So the service reads a pass-through rather than the request. `pipe`
+        // does not carry its destination's destruction back to its source, so
+        // the socket outlives the refusal and the response still goes out. It
+        // adds no buffer beyond one high-water mark and leaves backpressure
+        // reaching the client, so the declared limit is still what bounds the
+        // upload and nothing here buffers the body.
+        const body = new PassThrough();
+        req.pipe(body);
+        // A client that disconnects mid-upload leaves `req` closed without
+        // ever emitting `end`, and `pipe` does not carry that to its
+        // destination: the pass-through would stay open, and the staging read
+        // would wait on it forever with its temporary file and descriptor
+        // still held. Destroying the pass-through is what ends that read, and
+        // the object store's own catch then abandons the write and removes the
+        // temp file (#275).
+        //
+        // Destroyed without an error, so there is no `error` event to go
+        // unhandled once the write has already returned — which is the case
+        // whenever the service stopped reading early and destroyed the
+        // pass-through itself, and a second destroy is then a no-op. The read
+        // sees a premature close either way.
+        req.on("close", () => {
+            if (!req.readableEnded) {
+                body.destroy();
+            }
+        });
+        service.write(user, key, body)
+            .then(response => {
+                // Where the request did not reach its end, bytes of the
+                // upload are still to come and nothing will read them: the
+                // write either refused before it staged anything or stopped at
+                // the limit. Ask for the connection to close, so the remainder
+                // is neither drained nor left to a keep-alive that would read
+                // it as the start of the next request.
+                //
+                // The condition is the stream's own state, not a list of
+                // codes. It has to be: a small upload can arrive off the
+                // socket in full before the write stops reading it, and then
+                // nothing is outstanding and the connection is still good,
+                // whichever code refused it. Which codes answer before the
+                // body is read is the service's order to state in any case,
+                // and a list here would go stale the moment it moved.
+                //
+                // Nothing is destroyed. The response has to reach the client,
+                // and Node closes the socket once it has gone.
+                if (!req.readableEnded) {
+                    res.set("Connection", "close");
+                }
+                res.status(statusOf(response.code)).json({ code: response.code });
+                next();
+            })
+            .catch(error => {
+                // The same question the success path asks, of the same stream,
+                // for the same reason: a write that rejected before reading the
+                // body — a staging directory that cannot be created, a full
+                // disk — leaves the upload outstanding, and a keep-alive
+                // connection would read its remainder as the start of the next
+                // request. Only the answer differs, and `handleError` picks it.
+                if (!req.readableEnded) {
+                    res.set("Connection", "close");
+                }
+                handleError(error, req, res, next);
+            });
+    };
+}
+
 // The facts a registered feed starts from, in the order its specification
 // declares its givens, which is the order the storage layer expects.
 function startReferences(feedDefinition: FeedObject): FactReference[] {
@@ -417,7 +566,16 @@ export class HttpRouter {
         // Accounting for what each feed instance costs to read. The router
         // owns it so that the polling handler and every streaming session
         // report into one set of totals; `traceFeedUsage` reports them.
-        public readonly feedUsage: FeedAccounting = new FeedAccounting()
+        public readonly feedUsage: FeedAccounting = new FeedAccounting(),
+        // The content logic, where this server is configured to hold objects.
+        // Absent, the content routes are not mounted at all, so a `PUT` to one
+        // is Express's own 404 and not a content answer.
+        //
+        // Last, after `feedUsage`, because this class is exported from
+        // `src/index.ts`: inserting a parameter ahead of an optional one that
+        // consumers already pass would silently bind their `FeedAccounting`
+        // to this and leave `feedUsage` on its default.
+        private contentService?: ContentService
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
@@ -448,6 +606,24 @@ export class HttpRouter {
         router.get('/feeds/:hash', applyAllowOrigin, getOrStream<FeedResponse>(
             (user, params, query) => this.feed(user, params, query),
             (user, params, query) => this.streamFeed(user, params, query)));
+        // Mounted only where this server holds objects. A server configured
+        // without them answers exactly as it did before (#282), and #283
+        // mounts its read route on the same service.
+        //
+        // The `OPTIONS` response is registered here rather than with the
+        // others below, so that the one condition governs both: the route and
+        // the answer that describes it appear and disappear together. This
+        // route is CORS-enabled like every other, and `setOptions` is the only
+        // thing that emits `Access-Control-Allow-Methods` and
+        // `-Allow-Headers`, so without it a browser upload carrying an
+        // `Authorization` header is refused at the preflight and never
+        // reaches the service.
+        if (this.contentService) {
+            router.put(contentRoute, applyAllowOrigin, putContent(this.contentService));
+            this.setOptions(router, contentRoute)
+                .intendedForPut()
+                .returningContent();
+        }
 
         // Respond to OPTIONS requests to describe the methods and content types
         // that are supported.
@@ -933,6 +1109,20 @@ export class HttpRouter {
                     returningNoContent: () => { }
                 };
             },
+            intendedForPut: (...contentTypes: string[]) => {
+                return {
+                    // A content upload carries bytes and reads back a JSON
+                    // `{ code }`, so it needs the same headers a POST that
+                    // returns content does.
+                    returningContent: () => {
+                        addOptions(
+                            ['PUT', 'OPTIONS'],
+                            ['Content-Type', 'Accept', 'Authorization'],
+                            [],
+                            contentTypes);
+                    }
+                };
+            },
             intendedForPost: (...contentTypes: string[]) => {
                 return {
                     returningContent: () => {
@@ -1124,8 +1314,13 @@ function toSaveAuthorizationError(error: any, envelopes: FactEnvelope[]): any {
 // message names no particular parser; the single-content-type entry points
 // keep the specific hint they have always given.
 const MISSING_BODY = 'The request body is empty or could not be read. Ensure that the body parser for this Content-Type is registered.';
-const MISSING_JSON_BODY = 'Ensure that you have called app.use(express.json()).';
-const MISSING_TEXT_BODY = 'Expected Content-Type text/plain. Ensure that you have called app.use(express.text()).';
+// A host that registers no parser gets a body it cannot read; a host that
+// registers one over the content routes gets the opposite problem, because
+// those routes read the request stream themselves and a parser would have
+// consumed it first (#282). Both ends of that are the host's to fix, so both
+// are named here.
+const MISSING_JSON_BODY = 'Ensure that you have called app.use(express.json()), and that it does not cover the content routes, which read their own body.';
+const MISSING_TEXT_BODY = 'Expected Content-Type text/plain. Ensure that you have called app.use(express.text()), and that it does not cover the content routes, which read their own body.';
 
 // A request body that fails to parse is a client error. Both this module's
 // parseString and jinaga's message parsers signal that by throwing
@@ -1247,7 +1442,12 @@ function handleError(error: any, req: Request, res: Response, next: NextFunction
 
 interface OptionsConfiguration {
     intendedForGet(): ResponseConfiguration;
+    intendedForPut(...contentTypes: string[]): ContentResponseConfiguration;
     intendedForPost(...contentTypes: string[]): ResponseConfiguration;
+}
+
+interface ContentResponseConfiguration {
+    returningContent(): void;
 }
 
 interface ResponseConfiguration {

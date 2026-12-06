@@ -105,6 +105,42 @@ These variables apply only to a pool that Jinaga server builds from a
 connection string. If you pass your own `pg` `Pool` as `pgStore` or
 `pgKeystore`, it is used exactly as you configured it.
 
+## Serving content
+
+A server configured to hold content objects mounts routes under `/content/`.
+Those routes read the request body themselves: an upload is streamed into the
+object store and bounded by the `maxBytes` the fact's type declares. **Do not
+let a body parser cover them.** A parser consumes the bytes before the route
+sees them, and the upload is then refused as a hash mismatch.
+
+Mount the parsers the other routes need everywhere except there, using
+`exceptContentRoutes` to build the pattern from wherever you mounted the
+handler:
+
+```js
+const { JinagaServer, exceptContentRoutes } = require('jinaga-server');
+
+const jinagaPath = '/jinaga';
+
+app.use(exceptContentRoutes(jinagaPath), express.json());
+app.use(exceptContentRoutes(jinagaPath), express.text());
+
+app.use(jinagaPath, handler);
+```
+
+Pass it the same path you mount the handler at, and nothing else needs to
+change if you serve it somewhere other than `/jinaga`. It knows where the
+content routes sit beneath that, so you do not have to spell them out, and the
+pattern it returns ignores case — Express matches routes case-insensitively, so
+a `PUT /JINAGA/CONTENT/...` reaches the content route and has to miss the
+parsers too.
+
+Content also requires `pgKeystore`. Without a keystore this server installs no
+authorization at all, so every caller could upload an object and every reader
+would be served one. `JinagaServer.create` refuses a configuration that names
+`contentDirectory` or `contentDeclarations` without it, rather than starting a
+server that serves content to anyone.
+
 ## Migrating from version 2
 
 If you are already running a Jinaga database, whether in a container or on your own PostgreSQL server, you will need to upgrade to get it to work with version 3.

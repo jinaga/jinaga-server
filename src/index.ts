@@ -7,7 +7,7 @@ export { FeedStreamSession, FeedStreamSessionConfig, defaultFeedStreamSessionCon
 export { FeedAccounting, FeedUsage, feedUsageWindowMilliseconds, traceFeedUsage } from "./feeds/feed-usage";
 export { PayloadTooLarge } from "./http/errors";
 export { createLineReader, LineReaderOptions, validateMaxLineBytes } from "./http/line-reader";
-export { FeedNotFound, HttpRouter, RequestUser } from "./http/router";
+export { exceptContentRoutes, FeedNotFound, HttpRouter, RequestUser } from "./http/router";
 export { Stream } from "./http/stream";
 export { JinagaServer, JinagaServerConfig, JinagaServerInstance, tracePool } from "./jinaga-server";
 export { Keystore } from "./keystore";
