@@ -151,6 +151,32 @@ describe("FeedStreamSession", () => {
         expect(received).toEqual([{ references: [], bookmark: "" }]);
     });
 
+    it("adopts the bookmark a page with no tuples returns", async () => {
+        // The store answers an empty page at its own high-water mark, so that a
+        // reader of a feed with nothing in it gains a bound instead of keeping
+        // the bookmark it sent. The session used to keep its own bookmark on an
+        // empty page, so the SYNC frame carried "" and the next cycle re-read
+        // the feed from the start.
+        const bookmarksQueried: string[] = [];
+        const query = jest.fn(async (bookmark: string) => {
+            bookmarksQueried.push(bookmark);
+            return emptyPage("5");
+        });
+        const { session, received } = makeSession(query);
+
+        session.start();
+        await settle();
+
+        expect(bookmarksQueried).toEqual([""]);
+        expect(received).toEqual([{ references: [], bookmark: "5" }]);
+
+        // The next cycle queries from the adopted bookmark.
+        session.onInverseMatch([ref("Test.Post", "a")]);
+        await settle();
+
+        expect(bookmarksQueried).toEqual(["", "5"]);
+    });
+
     it("deduplicates facts across tuples within a page", async () => {
         const A = ref("Test.Post", "a");
         const B = ref("Test.Post", "b");
