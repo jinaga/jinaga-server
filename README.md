@@ -113,21 +113,27 @@ object store and bounded by the `maxBytes` the fact's type declares. **Do not
 let a body parser cover them.** A parser consumes the bytes before the route
 sees them, and the upload is then refused as a hash mismatch.
 
-Mount the parsers the other routes need everywhere except there:
+Mount the parsers the other routes need everywhere except there, using
+`exceptContentRoutes` to build the pattern from wherever you mounted the
+handler:
 
 ```js
-const jinagaPath = '/jinaga';
-const exceptContentRoutes = new RegExp(`^(?!${jinagaPath}/content/)`);
+const { JinagaServer, exceptContentRoutes } = require('jinaga-server');
 
-app.use(exceptContentRoutes, express.json());
-app.use(exceptContentRoutes, express.text());
+const jinagaPath = '/jinaga';
+
+app.use(exceptContentRoutes(jinagaPath), express.json());
+app.use(exceptContentRoutes(jinagaPath), express.text());
 
 app.use(jinagaPath, handler);
 ```
 
-The pattern names the path as your host serves it, so it is derived from the
-mount point rather than written out again. If you mount the handler somewhere
-other than `/jinaga`, change `jinagaPath` and the pattern follows.
+Pass it the same path you mount the handler at, and nothing else needs to
+change if you serve it somewhere other than `/jinaga`. It knows where the
+content routes sit beneath that, so you do not have to spell them out, and the
+pattern it returns ignores case — Express matches routes case-insensitively, so
+a `PUT /JINAGA/CONTENT/...` reaches the content route and has to miss the
+parsers too.
 
 Content also requires `pgKeystore`. Without a keystore this server installs no
 authorization at all, so every caller could upload an object and every reader

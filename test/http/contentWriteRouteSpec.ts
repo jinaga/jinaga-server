@@ -1,5 +1,5 @@
 import express from "express";
-import { mkdtemp, rm } from "fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "fs/promises";
 import { Server } from "http";
 import { tmpdir } from "os";
 import { AddressInfo } from "net";
@@ -31,7 +31,7 @@ import { ContentPolicy, ContentService } from "../../src/content/content-service
 import { DeclaredContentPolicy } from "../../src/content/declared-content-policy";
 import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { FileSystemObjectStore, contentHash } from "../../src/content/object-store";
-import { HttpRouter, RequestUser } from "../../src/http/router";
+import { exceptContentRoutes, HttpRouter, RequestUser } from "../../src/http/router";
 import { JinagaServer } from "../../src/jinaga-server";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
@@ -536,11 +536,10 @@ describe("the content route's place in JinagaServer.create", () => {
 
 // The host setup `README.md` documents, and the one `src/debug.ts` and
 // `replicator/index.ts` now use: the body parsers the other routes need,
-// mounted everywhere except the content routes. The pattern is derived from
-// the mount point rather than written out again, so a host that serves the
-// handler elsewhere changes one constant.
+// mounted everywhere except the content routes. `exceptContentRoutes` is the
+// library's own, imported rather than restated here, so these cases exercise
+// the derivation a host actually gets.
 const jinagaPath = "/jinaga";
-const exceptContentRoutes = new RegExp(`^(?!${jinagaPath}/content/)`);
 
 describe("the content route behind a host's body parsers", () => {
     let server: Server;
@@ -558,8 +557,8 @@ describe("the content route behind a host's body parsers", () => {
         currentUser = requestUserOf(memberIdentity);
         const app = express();
         app.use(attachIdentity(() => currentUser));
-        app.use(exceptContentRoutes, express.json());
-        app.use(exceptContentRoutes, express.text());
+        app.use(exceptContentRoutes(jinagaPath), express.json());
+        app.use(exceptContentRoutes(jinagaPath), express.text());
         app.use(jinagaPath, fixture.router.handler);
         server = app.listen(0);
         await new Promise<void>(resolve => server.once("listening", () => resolve()));
@@ -600,6 +599,24 @@ describe("the content route behind a host's body parsers", () => {
 
         expect(response.status).toBe(413);
         expect(await response.json()).toEqual({ code: "too_large" });
+    });
+
+    it("stores a member's matching bytes at a mixed-case path", async () => {
+        // Express matches routes case-insensitively by default, so this
+        // reaches the same content route. A case-sensitive exclusion pattern
+        // misses it, the parsers run, and the body is gone before the route
+        // sees it — the exact defect the exclusion exists to prevent,
+        // surviving on a difference of case.
+        const response = await fetch(
+            `${baseUrl}${jinagaPath.toUpperCase()}/CONTENT/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}`,
+            {
+                method: "PUT",
+                headers: { "Content-Type": "text/plain" },
+                body: new Uint8Array(plainBytes)
+            });
+
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual({ code: "stored" });
     });
 
     it("leaves the parsers in place for the routes that read a body", async () => {
@@ -668,5 +685,151 @@ describe("a body parser that covers the content route", () => {
         // to undo a parser that was in front of it.
         expect(response.status).toBe(422);
         expect(await response.json()).toEqual({ code: "unprocessable" });
+    });
+});
+
+/** Polls until `predicate` holds, so a test waits on state rather than a clock. */
+async function waitUntil(predicate: () => Promise<boolean>, description: string): Promise<void> {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+        if (await predicate()) {
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out waiting until ${description}.`);
+}
+
+// An upload that does not run to completion. Both of these are the route's
+// concern rather than the service's, because both are about the request stream
+// and the connection, which the service does not hold.
+describe("an upload that does not run to completion", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let plainBytes: Buffer;
+    let plainDocument: FactReference;
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-partial-"));
+        const fixture = await buildFixture(directory);
+        ({ plainBytes, plainDocument } = fixture);
+
+        const app = express();
+        app.use(attachIdentity(() => requestUserOf(memberIdentity)));
+        app.use(fixture.router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    function url(fact: FactReference): string {
+        return `${baseUrl}/content/${encodeURIComponent(fact.type)}/${encodeURIComponent(fact.hash)}`;
+    }
+
+    async function stagedFiles(): Promise<string[]> {
+        try {
+            return await readdir(join(directory, "staging"));
+        } catch {
+            return [];
+        }
+    }
+
+    it("discards the staged upload when the client disconnects mid-upload", async () => {
+        const aborting = new AbortController();
+        // Enqueues bytes and never closes, so the upload stays open until the
+        // abort below rather than ending on its own.
+        const body = new ReadableStream({
+            start(stream) {
+                stream.enqueue(new Uint8Array(Buffer.alloc(64, 0x61)));
+            }
+        });
+        const request = fetch(url(plainDocument), {
+            method: "PUT",
+            headers: { "Content-Type": "text/plain" },
+            body,
+            duplex: "half",
+            signal: aborting.signal
+        } as RequestInit & { duplex: string }).catch(() => undefined);
+
+        // The staged file appearing is what says the object store really began
+        // reading this upload, so there is something for the disconnect to
+        // strand. Without it the assertion below would pass on an upload that
+        // never started.
+        await waitUntil(async () => (await stagedFiles()).length === 1, "the upload is staged");
+
+        aborting.abort();
+        await request;
+
+        // A disconnect closes `req` without an `end`, and `pipe` does not
+        // carry that to the pass-through. Unless the route destroys it, the
+        // staging read waits on a stream that will never end and this file
+        // survives until the process exits.
+        await waitUntil(async () => (await stagedFiles()).length === 0, "the staged upload is discarded");
+    });
+
+    it("closes the connection when the write fails before reading the body", async () => {
+        // A `write` that rejects without reading, as a staging directory that
+        // cannot be created would. What is under test is the route's handling
+        // of the connection, not any service's internals, so the service here
+        // is a double: the real one's order and codes are tested above and in
+        // #279, and reaching this rejection through a real store would depend
+        // on how much of the upload had arrived by then.
+        const failing = {
+            write: () => Promise.reject(new Error("the staging directory could not be created"))
+        } as unknown as ContentService;
+        const failingRouter = new HttpRouter(
+            new FactManager(
+                new PassThroughFork(new MemoryStore()),
+                new ObservableSource(new MemoryStore()),
+                new MemoryStore(),
+                new NetworkNoOp(),
+                []),
+            new AuthorizationKeystore(
+                new FactManager(
+                    new PassThroughFork(new MemoryStore()),
+                    new ObservableSource(new MemoryStore()),
+                    new MemoryStore(),
+                    new NetworkNoOp(),
+                    []),
+                new MemoryStore(),
+                new MemoryKeystore(),
+                authorization(new AuthorizationRules(model)),
+                new DistributionRules([])),
+            new FeedCache(), "*", {}, undefined, undefined, failing);
+        const failingApp = express();
+        failingApp.use(attachIdentity(() => requestUserOf(memberIdentity)));
+        failingApp.use(failingRouter.handler);
+        const failingServer = failingApp.listen(0);
+        await new Promise<void>(resolve => failingServer.once("listening", () => resolve()));
+        const failingUrl = `http://127.0.0.1:${(failingServer.address() as AddressInfo).port}`;
+
+        try {
+            const response = await fetch(
+                `${failingUrl}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}`,
+                {
+                    method: "PUT",
+                    headers: { "Content-Type": "text/plain" },
+                    body: new Uint8Array(plainBytes)
+                });
+
+            // Nothing read the body, so it is outstanding on a connection
+            // the client would otherwise reuse, and its remainder would be
+            // read as the start of the next request. The success path asks the
+            // same question of the same stream; only the answer differs. What
+            // makes the answer `close` here is that the pass-through was never
+            // drained, not the size of the upload.
+            expect(response.status).toBe(500);
+            expect(response.headers.get("connection")).toBe("close");
+        } finally {
+            await new Promise<void>(resolve => failingServer.close(() => resolve()));
+        }
     });
 });
