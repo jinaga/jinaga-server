@@ -290,7 +290,13 @@ export class FeedStreamSession {
                     }
                 }
                 else {
-                    // No tuples this query.
+                    // No tuples this query. The store may still have moved the
+                    // bookmark forward: a page with nothing on it answers at
+                    // the store's high-water mark, which bounds the next read
+                    // of a feed that matches nothing. Adopt it before the SYNC
+                    // frame, so the frame carries it and the next cycle queries
+                    // from it.
+                    this.bookmark = feed.bookmark;
                     if (this.waitlist.size === 0) {
                         this.streamSync();
                         keepGoing = false;
