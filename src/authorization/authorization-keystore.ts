@@ -321,25 +321,20 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
      *
      * `AuthorizationRules` is the one place that decides who may create a
      * fact (Constitution, Article 2), so this method keeps no list of writers
-     * of its own and derives its answer from the configured rules alone. Two
-     * things about how it asks make the answer be about U:
+     * of its own and derives its answer from the configured rules alone.
      *
-     * - **U's key is the only candidate.** A rule's authorized population is
-     *   the intersection of the available keys with the keys the rule
-     *   projects, so a candidate set of exactly U's key means a non-empty
-     *   population names U.
-     * - **The stored signatures are dropped.** A specification rule adds
-     *   every key that signed the envelope to the available keys
-     *   (`authorizationRules.ts:304`). F's stored envelope carries the
-     *   signature of whoever did create it, so passing it would answer "may
-     *   F's signer create it", which is a question whose answer is already
-     *   known.
+     * One mechanism makes the answer be about U: the authorized population is
+     * tested for U's key. A rule's population is the intersection of the
+     * available keys with the keys the rule projects, and the available keys
+     * are the candidates plus every key that signed the envelope
+     * (`authorizationRules.ts:304`). So a non-empty population can name U or
+     * F's signer, and the membership test below is what asks about U.
      *
-     * Those two are jointly, not individually, load-bearing: with the
-     * signatures dropped, a non-empty population can only be U, and with the
-     * population tested against U's key, a stray signature cannot admit its
-     * signer. Either alone gives the right answer today, and each is kept
-     * because it states a different half of the question.
+     * F's stored envelope is therefore passed to the rules as the store
+     * returned it, signatures included. Dropping them would leave U as the
+     * only available key, making a non-empty population mean "U is
+     * authorized" a second time, and two representations of one meaning drift
+     * (Constitution, Article 4).
      *
      * The rules are evaluated on the store as it is now, and the store holds
      * F. A rule whose negative existential F itself satisfies therefore
@@ -360,19 +355,17 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             ? [ userFact.fields.publicKey ]
             : [];
         const envelopes = await this.store.load([fact]);
-        const record = envelopes
-            .map(envelope => envelope.fact)
-            .find(factReferenceEquals(fact));
-        if (record === undefined) {
+        const envelope = envelopes
+            .find(candidate => factReferenceEquals(fact)(candidate.fact));
+        if (envelope === undefined) {
             // This replica does not hold the fact, so there is no record for
             // the rules to read and no creation to admit. A caller that has
             // already established the fact is here (RW-2) never reaches this.
             return false;
         }
-        // The envelope carries the record and no signatures, and it is also
-        // the only fact the rule's head is given: everything else it needs,
-        // the fact's predecessors included, the rules load from the store.
-        const envelope: FactEnvelope = { fact: record, signatures: [] };
+        // The stored envelope is the only fact the rule's head is given:
+        // everything else it needs, the fact's predecessors included, the
+        // rules load from the store.
         try {
             const population = await this.authorizationRules
                 .getAuthorizedPopulationForEnvelope(candidateKeys, envelope, [ envelope ], this.store);
