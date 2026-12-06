@@ -33,6 +33,12 @@ const siteType = `HW${suffix}.Site`;
 const postType = `HW${suffix}.Post`;
 const titleType = `HW${suffix}.Post.Title`;
 const postDeletedType = `HW${suffix}.Post.Deleted`;
+// Two facts the blog model of `feed-bookmark-index.test.js` does not need, for
+// the two shapes the predicate refuses: a verification of a site, which a
+// positive condition on a given can ask for, and an undeletion of a post,
+// which is the restoring fact of a negation nested inside a negation.
+const siteVerifiedType = `HW${suffix}.Site.Verified`;
+const postRestoredType = `HW${suffix}.Post.Restored`;
 
 // The blog model of test/models/blog.ts: a site, its posts, each post's titles
 // chained through `prior`, and a deletion fact for a post.
@@ -50,6 +56,14 @@ function title(postFact, value, prior) {
 
 function postDeleted(postFact) {
     return { type: postDeletedType, post: postFact };
+}
+
+function siteVerified(siteFact) {
+    return { type: siteVerifiedType, site: siteFact };
+}
+
+function postRestored(deletedFact) {
+    return { type: postRestoredType, deleted: deletedFact };
 }
 
 function envelopesOf(facts) {
@@ -358,6 +372,105 @@ describe("Feed high-water mark (issue #326)", () => {
 
         expect(result.tuples).toEqual([]);
         expect(result.bookmark).toEqual('');
+    });
+
+    it("returns the given bookmark for a positive existential condition on a given", async () => {
+        // The predicate reads a given's conditions as well as a match's. A
+        // positive condition on the given makes every tuple appear at once
+        // when its deciding fact arrives, and that fact is in no tuple's
+        // bookmark, so the mark would skip every one of them.
+        const specification = parseSpecification(`
+        (site: ${siteType} [
+            E {
+                verified: ${siteVerifiedType} [
+                    verified->site: ${siteType} = site
+                ]
+            }
+        ]) {
+            post: ${postType} [
+                post->site: ${siteType} = site
+            ]
+        }`).specification;
+        // A verification of another site, so the fact type and its role are in
+        // the store before the read. While they are not, the generator finds
+        // the given's positive condition unsatisfiable and drops it, which is
+        // a separate matter noted in the pull request.
+        const verifiedSite = site(`verified.${suffix}.example.com`);
+        await store.save(envelopesOf([verifiedSite, siteVerified(verifiedSite)]));
+
+        const seedSite = site(`givencondition.${suffix}.example.com`);
+        const start = [dehydrateReference(seedSite)];
+        const seedPost = post(seedSite, "2026-05-01T00:00:00.000Z");
+        await store.save(envelopesOf([seedSite, seedPost]));
+
+        // This site is not verified, so the given's condition fails and the
+        // feed has no tuples at all.
+        const unverified = await read(specification, start, '');
+        expect(unverified.tuples).toEqual([]);
+        expect(unverified.bookmark).toEqual('');
+
+        // The mark the store would have offered had the predicate allowed it.
+        // The post already sits below it.
+        const mark = await highWaterMark();
+        await store.save(envelopesOf([siteVerified(seedSite)]));
+
+        // What the mark would have cost: a reader holding it sees nothing,
+        // because the verification is not an output and the post's own id is
+        // below the mark.
+        const fromMark = await read(specification, start, `${mark}`);
+        expect(fromMark.tuples).toEqual([]);
+
+        // What the bookmark the store did return delivers.
+        const fromGiven = await read(specification, start, unverified.bookmark);
+        expect(fromGiven.tuples.map(signature))
+            .toEqual([signature({ facts: [dehydrateReference(seedPost)] })]);
+    });
+
+    it("returns the given bookmark for a negation nested inside a negation", async () => {
+        // At even nesting depth a negation restores a tuple: the post comes
+        // back into the feed when its deletion is undone. The undeletion is
+        // not an output of this specification, so its id is in no tuple's
+        // bookmark. `buildFeeds` never leaves this shape in a feed — it turns
+        // the nested negation into a feed of its own whose restoring fact is a
+        // match — but a specification handed straight to the store can carry
+        // it.
+        const specification = parseSpecification(`
+        (site: ${siteType}) {
+            post: ${postType} [
+                post->site: ${siteType} = site
+                !E {
+                    deleted: ${postDeletedType} [
+                        deleted->post: ${postType} = post
+                        !E {
+                            restored: ${postRestoredType} [
+                                restored->deleted: ${postDeletedType} = deleted
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }`).specification;
+        const seedSite = site(`nested.${suffix}.example.com`);
+        const start = [dehydrateReference(seedSite)];
+        const seedPost = post(seedSite, "2026-06-01T00:00:00.000Z");
+        const deletion = postDeleted(seedPost);
+        await store.save(envelopesOf([seedSite, seedPost, deletion]));
+
+        // Deleted and not restored, so the post is out of the feed.
+        const whileDeleted = await read(specification, start, '');
+        expect(whileDeleted.tuples).toEqual([]);
+        expect(whileDeleted.bookmark).toEqual('');
+
+        const mark = await highWaterMark();
+        await store.save(envelopesOf([postRestored(deletion)]));
+
+        // What the mark would have cost, as above.
+        const fromMark = await read(specification, start, `${mark}`);
+        expect(fromMark.tuples).toEqual([]);
+
+        const fromGiven = await read(specification, start, whileDeleted.bookmark);
+        expect(fromGiven.tuples.map(signature))
+            .toEqual([signature({ facts: [dehydrateReference(seedPost)] })]);
     });
 
     it("delivers every tuple to a reader that takes the bookmark of an empty page", async () => {
