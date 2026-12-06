@@ -114,18 +114,46 @@ export class ConfiguredContentPolicy implements Pick<ContentPolicy, "mayCreate" 
      *
      * So the feeds the rules are asked about are `buildFeeds(specification)`
      * **plus one feed per root given the projection names**, which asks
-     * whether the rules share that fact itself with this reader. Every fact in
-     * the proof's results is then either covered by a feed or not in the
-     * results, so there is no state left for a guard to reject (Constitution,
-     * Article 3). The rules answer each feed as they answer any other — a
-     * proof no rule covers is denied `no-matching-rule` — and a reader who may
-     * have the object proves it through a match, which gains no feed here and
-     * is answered exactly as before.
+     * whether the rules share that fact itself with this reader. The rules
+     * answer each feed as they answer any other — a proof no rule covers is
+     * denied `no-matching-rule` — and a reader who may have the object proves
+     * it through a match, which gains no feed here and is answered exactly as
+     * before.
+     *
+     * **A proof that leaves the rules nothing to answer is refused.** Two more
+     * shapes of the same defect reach that state, and neither names its given
+     * in the projection, so the feed per projected given does not reach them:
+     *
+     * - `(d: Document) { x: Document [x = d] } => x`, an unknown aliased to
+     *   the given.
+     * - `(d: Document) { g: Group [g = d->group: Group] } => g`, an unknown
+     *   reached by walking to a predecessor. The fact it yields is the group,
+     *   so this one discloses a second fact's object.
+     *
+     * `buildFeeds` produces a feed only for a match that discovers
+     * successors, and neither of those discovers any, so each arrives here as
+     * an empty feed list. `canDistributeToAll` over no feeds succeeds
+     * vacuously, every rule holding of every member of the empty set, which
+     * admits the proof with nothing asked about anything it yields. Refusing
+     * the empty list removes that state rather than leaving a rule to reject
+     * it after the fact (Constitution, Article 3).
      *
      * A reader is admitted where the rules are silent, which is to say where
      * no distribution rules are configured at all. That is what `POST /read`
      * answers today for the same configuration, and it is the one place this
-     * method inherits rather than decides.
+     * method inherits rather than decides. The emptiness tested is of the list
+     * the rules are asked about, so a proof the rules do answer for is still
+     * theirs to answer, configured or not.
+     *
+     * **This does not close #280.** A projected label that is no feed's leaf
+     * can still yield the content key: `{ x: Document [x = d] m: Member
+     * [m->group = x->group] } => { doc = x mem = m }` builds one feed, whose
+     * leaf is `m`, so the rules are satisfied and the key is then bound at
+     * `x`. The rule the issue states — the key is admissible only at the leaf
+     * of a covered feed — is not enforced anywhere yet. It can only be
+     * enforced where a proof's labels are matched against the key, which this
+     * method is not shown, and the question of where that belongs is recorded
+     * on #280.
      */
     async distributes(
         user: UserIdentity | null,
@@ -136,6 +164,11 @@ export class ConfiguredContentPolicy implements Pick<ContentPolicy, "mayCreate" 
             ...buildFeeds(specification),
             ...projectedGivenFeeds(specification)
         ];
+        if (proofs.length === 0) {
+            // The rules would be asked about nothing, and every rule holds of
+            // every member of the empty set.
+            return false;
+        }
         const namedStart = namedStartOf(specification, givens);
         try {
             await this.authorization.verifyDistribution(user, proofs, namedStart);

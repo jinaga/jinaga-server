@@ -180,6 +180,39 @@ const groupMembersOfDocument = parse(`
     } => m
 `);
 
+/**
+ * The **Alias** row of #280: an unknown bound to the given by identity.
+ *
+ * `x = d` discovers no successor, so `buildFeeds` gives the proof no feed at
+ * all, and the label the projection names is an unknown rather than a given,
+ * so a feed built per projected given does not reach it either.
+ */
+const documentAliased = parse(`
+    (d: Content.Document) {
+        x: Content.Document [
+            x = d
+        ]
+    } => x
+`);
+
+/**
+ * The **Predecessor walk** row of #280: an unknown reached by walking from the
+ * given to its predecessor.
+ *
+ * Also no successor and so no feed. The fact this proof yields is the
+ * document's group, not the document, which is what makes the row a disclosure
+ * of a second fact's object to anyone holding a document's hash. `distributes`
+ * is not shown a key, so its refusal is of the proof itself, for every key the
+ * proof could yield.
+ */
+const documentGroupByWalk = parse(`
+    (d: Content.Document) {
+        g: Content.Group [
+            g = d->group: Content.Group
+        ]
+    } => g
+`);
+
 const memberIdentity: UserIdentity = { provider: "test", id: "member" };
 const strangerIdentity: UserIdentity = { provider: "test", id: "stranger" };
 
@@ -449,5 +482,58 @@ describe("ConfiguredContentPolicy.distributes, where a rule covers a match besid
             memberIdentity, documentWithGroupMembersInChild, [documentReference]);
 
         expect(distributes).toBe(false);
+    });
+});
+
+// The two zero-feed rows of #280. Neither names its given in the projection,
+// so the feed built per projected given does not reach either of them, and
+// `buildFeeds` builds nothing for a label reached by identity or by a
+// predecessor walk. The proof therefore arrives at the rules as an empty feed
+// list, and `canDistributeToAll` over no feeds succeeds vacuously: every rule
+// holds of every member of the empty set.
+//
+// The refusal under test is of the empty list itself, so each row is run under
+// both rule sets. `groupMembersSharedWithEveryone` admits a stranger for a
+// proof bound to the same given that does build a feed — the premise test in
+// the group above — so a denial here is the empty list and not a rule set that
+// happens to share nothing with this reader.
+describe("ConfiguredContentPolicy.distributes, where the proof builds no feeds", () => {
+    it("builds no feeds for a label reached by identity or by a predecessor walk", () => {
+        // The premise the denials below rest on, stated where a jinaga release
+        // that gave either shape a feed would fail one test rather than
+        // silently making the rest of them vacuous.
+        expect(buildFeeds(documentAliased)).toHaveLength(0);
+        expect(buildFeeds(documentGroupByWalk)).toHaveLength(0);
+    });
+
+    const rows: [string, Specification][] = [
+        ["an unknown aliased to its given", documentAliased],
+        ["an unknown walked to its given's predecessor", documentGroupByWalk]
+    ];
+
+    const readers: [string, UserIdentity | null][] = [
+        ["a reader no rule admits", strangerIdentity],
+        ["a caller with no identity", null],
+        ["a member of the group", memberIdentity]
+    ];
+
+    const ruleSets: [string, DistributionRules][] = [
+        ["documents shared with group members", documentsSharedWithGroupMembers],
+        ["group members shared with everyone", groupMembersSharedWithEveryone]
+    ];
+
+    rows.forEach(([row, specification]) => {
+        readers.forEach(([reader, identity]) => {
+            ruleSets.forEach(([ruleSet, rules]) => {
+                it(`denies a proof that yields ${row}, to ${reader}, under ${ruleSet}`, async () => {
+                    const { policy, documentReference } = await givenGroupWithOneDocument(rules);
+
+                    const distributes = await policy.distributes(
+                        identity, specification, [documentReference]);
+
+                    expect(distributes).toBe(false);
+                });
+            });
+        });
     });
 });
