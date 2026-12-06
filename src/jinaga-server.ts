@@ -134,6 +134,7 @@ export class JinagaServer {
         // here leaks no pool and leaves no fork running.
         const authorizationRules = config.authorization ? config.authorization(new AuthorizationRules(config.model)) : null;
         validateContentDeclarations(config.contentDeclarations, authorizationRules);
+        validateContentKeystore(config);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
@@ -211,6 +212,42 @@ function validateContentDeclarations(
         throw new Error(
             `These types declare content but have no authorization rule, so nobody ` +
             `can create a fact of them to upload an object for: ${typesWithoutRule.join(", ")}.`);
+    }
+}
+
+/**
+ * Refuse a content configuration that has no keystore to decide its callers.
+ *
+ * Without `pgKeystore`, `createKeystore` returns `null` and
+ * `createAuthorization` installs {@link AuthorizationNoOpWithSubscriptions},
+ * whose `mayCreate` answers `true` for every user and whose
+ * `verifyDistributionOrIntersect` succeeds for every specification. Content
+ * served over that would admit any caller's upload and hand any reader an
+ * object, and it would arrive implicitly: a host that configured content and
+ * forgot the keystore would be told nothing.
+ *
+ * The replicator's own rule is to run open only by explicit opt-in, which its
+ * `no-security-policies` marker is for. This applies the same rule to content:
+ * there is no implicit open mode, so the configuration is refused instead.
+ *
+ * Checked beside MD-4 and before any pool is opened, so a throw leaks nothing.
+ */
+function validateContentKeystore(config: JinagaServerConfig) {
+    const contentSettings = [
+        config.contentDirectory === undefined ? null : "contentDirectory",
+        config.contentDeclarations === undefined ? null : "contentDeclarations"
+    ].filter((name): name is string => name !== null);
+    // Either setting on its own is enough to refuse. One of them alone mounts
+    // no route today, but it is still a server that was meant to serve content
+    // and cannot say who may, and reading it as harmless would make the
+    // refusal depend on the other setting rather than on the keystore.
+    if (contentSettings.length > 0 && !config.pgKeystore) {
+        throw new Error(
+            `This server is configured to serve content (${contentSettings.join(", ")}), ` +
+            `but pgKeystore is not configured. Without a keystore no authorization is ` +
+            `installed, so every caller could upload an object and every reader would be ` +
+            `served one. Configure pgKeystore, or remove contentDirectory and ` +
+            `contentDeclarations.`);
     }
 }
 
