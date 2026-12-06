@@ -290,6 +290,52 @@ function postReadWithStreaming(
 }
 
 /**
+ * The path the content routes live under, relative to wherever a host mounts
+ * the handler. Stated here, once, because two parties have to agree on it: the
+ * router that mounts the routes, and the host that must keep its body parsers
+ * off them. A host that spelled it out itself would need editing whenever this
+ * library moved the route, which is the coupling Constitution Article 8 names.
+ * {@link exceptContentRoutes} derives the host's half from this.
+ */
+const contentRoutePrefix = "/content";
+
+/** The route, as both `put` and `setOptions` address it. */
+const contentRoute = `${contentRoutePrefix}/:factType/:factHash`;
+
+function escapeForRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * A path pattern that matches every request except the content routes, for a
+ * host that mounts this handler at `mountPath`.
+ *
+ * Mount body parsers behind it:
+ *
+ * ```ts
+ * app.use(exceptContentRoutes("/jinaga"), express.json());
+ * app.use(exceptContentRoutes("/jinaga"), express.text());
+ * app.use("/jinaga", handler);
+ * ```
+ *
+ * The content routes read the request stream themselves, so a parser in front
+ * of one consumes the upload before the route sees it and the write is refused
+ * as a hash mismatch. The route does not try to recover a body that has
+ * already been read, so keeping the parsers off it is the host's part.
+ *
+ * **The pattern ignores case**, because Express matches routes
+ * case-insensitively by default. `PUT /JINAGA/CONTENT/...` reaches the content
+ * route, so it has to miss the parsers too; a case-sensitive exclusion lets
+ * exactly that request through to a consumed body.
+ */
+export function exceptContentRoutes(mountPath: string): RegExp {
+    // A mount path of "/" or "" leaves the routes at the root, and a trailing
+    // slash would otherwise double up with the prefix's leading one.
+    const mounted = mountPath.endsWith("/") ? mountPath.slice(0, -1) : mountPath;
+    return new RegExp(`^(?!${escapeForRegExp(mounted)}${contentRoutePrefix}/)`, "i");
+}
+
+/**
  * `PUT /content/:factType/:factHash`.
  *
  * The route translates and nothing else (Constitution, Article 6): it reads
@@ -330,7 +376,27 @@ function putContent(service: ContentService): Handler {
         // adds no buffer beyond one high-water mark and leaves backpressure
         // reaching the client, so the declared limit is still what bounds the
         // upload and nothing here buffers the body.
-        service.write(user, key, req.pipe(new PassThrough()))
+        const body = new PassThrough();
+        req.pipe(body);
+        // A client that disconnects mid-upload leaves `req` closed without
+        // ever emitting `end`, and `pipe` does not carry that to its
+        // destination: the pass-through would stay open, and the staging read
+        // would wait on it forever with its temporary file and descriptor
+        // still held. Destroying the pass-through is what ends that read, and
+        // the object store's own catch then abandons the write and removes the
+        // temp file (#275).
+        //
+        // Destroyed without an error, so there is no `error` event to go
+        // unhandled once the write has already returned — which is the case
+        // whenever the service stopped reading early and destroyed the
+        // pass-through itself, and a second destroy is then a no-op. The read
+        // sees a premature close either way.
+        req.on("close", () => {
+            if (!req.readableEnded) {
+                body.destroy();
+            }
+        });
+        service.write(user, key, body)
             .then(response => {
                 // Where the request did not reach its end, bytes of the
                 // upload are still to come and nothing will read them: the
@@ -355,7 +421,18 @@ function putContent(service: ContentService): Handler {
                 res.status(statusOf(response.code)).json({ code: response.code });
                 next();
             })
-            .catch(error => handleError(error, req, res, next));
+            .catch(error => {
+                // The same question the success path asks, of the same stream,
+                // for the same reason: a write that rejected before reading the
+                // body — a staging directory that cannot be created, a full
+                // disk — leaves the upload outstanding, and a keep-alive
+                // connection would read its remainder as the start of the next
+                // request. Only the answer differs, and `handleError` picks it.
+                if (!req.readableEnded) {
+                    res.set("Connection", "close");
+                }
+                handleError(error, req, res, next);
+            });
     };
 }
 
@@ -542,8 +619,8 @@ export class HttpRouter {
         // `Authorization` header is refused at the preflight and never
         // reaches the service.
         if (this.contentService) {
-            router.put('/content/:factType/:factHash', applyAllowOrigin, putContent(this.contentService));
-            this.setOptions(router, '/content/:factType/:factHash')
+            router.put(contentRoute, applyAllowOrigin, putContent(this.contentService));
+            this.setOptions(router, contentRoute)
                 .intendedForPut()
                 .returningContent();
         }
