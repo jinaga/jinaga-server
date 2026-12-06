@@ -468,6 +468,30 @@ export class PostgresStore implements Storage {
         });
     }
 
+    /**
+     * Reads one page of a feed, in the join order the generator wrote.
+     *
+     * `generateJoins` in `specification-sql.ts` decides the join order: it
+     * starts at the hashed given and walks outward, bounding each hop on the
+     * edge column that brings its output in. A feed with several outputs and
+     * negative conditions references `fact` and `edge` 10 to 23 times, which
+     * is well past the default `join_collapse_limit` and `from_collapse_limit`
+     * of 8, so the planner re-derives that decision on every read. The search
+     * costs 20 to 70 ms for a statement that executes in 1 to 5 ms, and the
+     * order it lands on is sometimes worse than the written one. The cost is
+     * per read rather than per change, and clients re-read feeds on timers, so
+     * an idle deployment pays it continuously.
+     *
+     * Collapsing both limits to 1 makes the planner follow the order already
+     * in the statement. `SET LOCAL` ends with the transaction, so the setting
+     * reaches this statement and nothing else that uses the pooled connection
+     * afterward. The alternative, an `ALTER DATABASE` setting an operator
+     * applies, is a second holder of the generator's decision that lives in
+     * the data volume and is absent from a new one.
+     *
+     * The statement text is unchanged, and there is no option: the written
+     * order does not vary by deployment.
+     */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
         const factTypes: FactTypeMap = await this.loadFactTypesFromFeed(feed);
         const roleMap: RoleMap = await this.loadRolesFromFeed(feed, factTypes);
@@ -480,7 +504,9 @@ export class PostgresStore implements Storage {
             };
         }
 
-        const { rows } = await this.connectionFactory.with(async (connection) => {
+        const { rows } = await this.connectionFactory.withTransaction(async (connection) => {
+            await connection.query('SET LOCAL join_collapse_limit = 1');
+            await connection.query('SET LOCAL from_collapse_limit = 1');
             return await connection.query(sql.sql, sql.parameters);
         });
         const tuples = rows.map(row => loadFactTuple(sql.labels, row));
