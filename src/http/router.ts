@@ -1237,8 +1237,13 @@ function toSaveAuthorizationError(error: any, envelopes: FactEnvelope[]): any {
 // message names no particular parser; the single-content-type entry points
 // keep the specific hint they have always given.
 const MISSING_BODY = 'The request body is empty or could not be read. Ensure that the body parser for this Content-Type is registered.';
-const MISSING_JSON_BODY = 'Ensure that you have called app.use(express.json()).';
-const MISSING_TEXT_BODY = 'Expected Content-Type text/plain. Ensure that you have called app.use(express.text()).';
+// A host that registers no parser gets a body it cannot read; a host that
+// registers one over the content routes gets the opposite problem, because
+// those routes read the request stream themselves and a parser would have
+// consumed it first (#282). Both ends of that are the host's to fix, so both
+// are named here.
+const MISSING_JSON_BODY = 'Ensure that you have called app.use(express.json()), and that it does not cover the content routes, which read their own body.';
+const MISSING_TEXT_BODY = 'Expected Content-Type text/plain. Ensure that you have called app.use(express.text()), and that it does not cover the content routes, which read their own body.';
 
 // A request body that fails to parse is a client error. Both this module's
 // parseString and jinaga's message parsers signal that by throwing

@@ -12,8 +12,18 @@ const app = express();
 const server = http.createServer(app);
 
 app.set('port', process.env.PORT || 8080);
-app.use(express.json());
-app.use(express.text());
+// Where this host serves the replicator. The body parsers below derive the
+// paths they must leave alone from it, so the mount point is named once.
+const jinagaPath = '/jinaga';
+// The content routes (#282) read the request body themselves: an upload is
+// streamed into the object store and bounded by the fact's declared
+// `maxBytes`. A body parser in front of one would consume those bytes before
+// the route saw them, and the upload would be refused as a hash mismatch. So
+// mount the parsers everywhere except there, rather than having the route try
+// to recover a body that has already been read.
+const exceptContentRoutes = new RegExp(`^(?!${jinagaPath}/content/)`);
+app.use(exceptContentRoutes, express.json());
+app.use(exceptContentRoutes, express.text());
 
 const pgConnection = process.env.JINAGA_POSTGRESQL ||
   'postgresql://appuser:apppw@localhost:5432/appdb';
@@ -22,7 +32,7 @@ const { handler } = JinagaServer.create({
   pgStore: pgConnection
 });
 
-app.use('/jinaga', handler);
+app.use(jinagaPath, handler);
 
 server.listen(app.get('port'), () => {
   console.log(`  Replicator is running at http://localhost:${app.get('port')} in ${app.get('env')} mode`);

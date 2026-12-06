@@ -4,6 +4,7 @@ import { Server } from "http";
 import { tmpdir } from "os";
 import { AddressInfo } from "net";
 import { join } from "path";
+import { Pool } from "pg";
 
 import {
     AuthorizationRules,
@@ -141,11 +142,108 @@ function documentWhoseFactHashHolds(group: Group, character: string): { bytes: B
     throw new Error(`No document among the first 20000 candidates has a fact hash holding '${character}'.`);
 }
 
+/**
+ * The router, the content service behind it, and the facts the cases below
+ * drive it with. Every host setup in this file builds the same server and
+ * differs only in what it mounts in front of it, which is the variable under
+ * test once a body parser enters the picture.
+ */
+interface Fixture {
+    router: HttpRouter;
+    plainBytes: Buffer;
+    plainDocument: FactReference;
+    slashHashBytes: Buffer;
+    slashHashDocument: FactReference;
+    mismatchedDocument: FactReference;
+    absentDocument: FactReference;
+}
+
+async function buildFixture(directory: string): Promise<Fixture> {
+    const storage = new MemoryStore();
+    const keystore = new MemoryKeystore();
+    const ownerFact = await keystore.getOrCreateUserFact(ownerIdentity);
+    const memberFact = await keystore.getOrCreateUserFact(memberIdentity);
+    // The stranger holds an identity and a key of their own, as a real
+    // caller the rule refuses would. Only group membership is withheld.
+    await keystore.getOrCreateUserFact(strangerIdentity);
+    const owner = new User(ownerFact.fields.publicKey);
+    const memberUser = new User(memberFact.fields.publicKey);
+
+    const group = new Group(owner, "group-1");
+    const plainBytes = Buffer.from("the quick brown fox", "utf8");
+    const slashHashed = documentWhoseFactHashHolds(group, "/");
+
+    const graph: FactRecord[] = [
+        ...dehydrateFact(new Member(group, memberUser)),
+        ...dehydrateFact(new Document(group, contentHash(plainBytes), "text/plain")),
+        ...slashHashed.records,
+        // Names a hash no body in these tests carries, so its write reaches
+        // RW-5 rather than RW-3.
+        ...dehydrateFact(new Document(group, contentHash(Buffer.from("other bytes", "utf8")), "text/plain"))
+    ];
+    await storage.save(graph.map(fact => ({ fact, signatures: [] } as FactEnvelope)));
+
+    function documentNaming(hash: string): FactReference {
+        const record = graph.find(
+            fact => fact.type === Document.Type && fact.fields.contentHash === hash)!;
+        return { type: record.type, hash: record.hash };
+    }
+
+    const factManager = new FactManager(
+        new PassThroughFork(storage),
+        new ObservableSource(storage),
+        storage,
+        new NetworkNoOp(),
+        []
+    );
+    const authorizationKeystore = new AuthorizationKeystore(
+        factManager, storage, keystore, authorization(new AuthorizationRules(model)), new DistributionRules([]));
+    const declared = new DeclaredContentPolicy(contentDeclarations);
+    const configured = new ConfiguredContentPolicy(authorizationKeystore);
+    // The production policy, not a double: the declarations answer what a
+    // fact says about its object, and the configured rules answer what a
+    // user may do.
+    const policy: ContentPolicy = {
+        contentHash: fact => declared.contentHash(fact),
+        maxBytes: fact => declared.maxBytes(fact),
+        mediaType: fact => declared.mediaType(fact),
+        mayCreate: (user, fact) => configured.mayCreate(user, fact),
+        distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+    };
+    const contentService = new ContentService(
+        storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
+
+    return {
+        router: new HttpRouter(
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService),
+        plainBytes,
+        plainDocument: documentNaming(contentHash(plainBytes)),
+        slashHashBytes: slashHashed.bytes,
+        slashHashDocument: referenceOf(slashHashed.records, Document.Type),
+        mismatchedDocument: documentNaming(contentHash(Buffer.from("other bytes", "utf8"))),
+        // Never saved, so the replica does not hold it (RW-2).
+        absentDocument: referenceOf(
+            dehydrateFact(new Document(group, contentHash(Buffer.from("absent", "utf8")), "text/plain")),
+            Document.Type)
+    };
+}
+
+// Attaches whatever identity the case under test has set, as the
+// authentication layer does in a configured server.
+function attachIdentity(currentUser: () => RequestUser | null): express.RequestHandler {
+    return (req, _res, next) => {
+        const user = currentUser();
+        if (user) {
+            (req as any).user = user;
+        }
+        next();
+    };
+}
+
 describe("PUT /content/:factType/:factHash", () => {
     let server: Server;
     let baseUrl: string;
     let directory: string;
-    let storage: MemoryStore;
     let currentUser: RequestUser | null;
     let plainBytes: Buffer;
     let plainDocument: FactReference;
@@ -156,80 +254,20 @@ describe("PUT /content/:factType/:factHash", () => {
 
     beforeEach(async () => {
         directory = await mkdtemp(join(tmpdir(), "content-route-"));
-        storage = new MemoryStore();
-        const keystore = new MemoryKeystore();
-        const ownerFact = await keystore.getOrCreateUserFact(ownerIdentity);
-        const memberFact = await keystore.getOrCreateUserFact(memberIdentity);
-        // The stranger holds an identity and a key of their own, as a real
-        // caller the rule refuses would. Only group membership is withheld.
-        await keystore.getOrCreateUserFact(strangerIdentity);
-        const owner = new User(ownerFact.fields.publicKey);
-        const memberUser = new User(memberFact.fields.publicKey);
-
-        const group = new Group(owner, "group-1");
-        plainBytes = Buffer.from("the quick brown fox", "utf8");
-        const slashHashed = documentWhoseFactHashHolds(group, "/");
-        slashHashBytes = slashHashed.bytes;
-
-        const graph: FactRecord[] = [
-            ...dehydrateFact(new Member(group, memberUser)),
-            ...dehydrateFact(new Document(group, contentHash(plainBytes), "text/plain")),
-            ...slashHashed.records,
-            // Names a hash no body in these tests carries, so its write reaches
-            // RW-5 rather than RW-3.
-            ...dehydrateFact(new Document(group, contentHash(Buffer.from("other bytes", "utf8")), "text/plain"))
-        ];
-        await storage.save(graph.map(fact => ({ fact, signatures: [] } as FactEnvelope)));
-
-        plainDocument = documentNaming(contentHash(plainBytes));
-        slashHashDocument = referenceOf(slashHashed.records, Document.Type);
-        mismatchedDocument = documentNaming(contentHash(Buffer.from("other bytes", "utf8")));
-        // Never saved, so the replica does not hold it (RW-2).
-        absentDocument = referenceOf(
-            dehydrateFact(new Document(group, contentHash(Buffer.from("absent", "utf8")), "text/plain")),
-            Document.Type);
-
-        function documentNaming(hash: string): FactReference {
-            const record = graph.find(
-                fact => fact.type === Document.Type && fact.fields.contentHash === hash)!;
-            return { type: record.type, hash: record.hash };
-        }
-
-        const factManager = new FactManager(
-            new PassThroughFork(storage),
-            new ObservableSource(storage),
-            storage,
-            new NetworkNoOp(),
-            []
-        );
-        const authorizationKeystore = new AuthorizationKeystore(
-            factManager, storage, keystore, authorization(new AuthorizationRules(model)), new DistributionRules([]));
-        const declared = new DeclaredContentPolicy(contentDeclarations);
-        const configured = new ConfiguredContentPolicy(authorizationKeystore);
-        // The production policy, not a double: the declarations answer what a
-        // fact says about its object, and the configured rules answer what a
-        // user may do.
-        const policy: ContentPolicy = {
-            contentHash: fact => declared.contentHash(fact),
-            maxBytes: fact => declared.maxBytes(fact),
-            mediaType: fact => declared.mediaType(fact),
-            mayCreate: (user, fact) => configured.mayCreate(user, fact),
-            distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
-        };
-        const contentService = new ContentService(
-            storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
-        const router = new HttpRouter(
-            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService);
+        const fixture = await buildFixture(directory);
+        ({
+            plainBytes,
+            plainDocument,
+            slashHashBytes,
+            slashHashDocument,
+            mismatchedDocument,
+            absentDocument
+        } = fixture);
 
         currentUser = requestUserOf(memberIdentity);
         const app = express();
-        app.use((req, _res, next) => {
-            if (currentUser) {
-                (req as any).user = currentUser;
-            }
-            next();
-        });
-        app.use(router.handler);
+        app.use(attachIdentity(() => currentUser));
+        app.use(fixture.router.handler);
         server = app.listen(0);
         await new Promise<void>(resolve => server.once("listening", () => resolve()));
         baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -241,7 +279,6 @@ describe("PUT /content/:factType/:factHash", () => {
         }
         await rm(directory, { recursive: true, force: true });
     });
-
     async function put(fact: FactReference, body: Buffer): Promise<Response> {
         return await fetch(
             `${baseUrl}/content/${encodeURIComponent(fact.type)}/${encodeURIComponent(fact.hash)}`,
@@ -349,9 +386,16 @@ describe("the content route's place in JinagaServer.create", () => {
     let server: Server | undefined;
     let close: (() => Promise<void>) | undefined;
     let directory: string;
+    let keystorePool: Pool | undefined;
 
     beforeEach(async () => {
         directory = await mkdtemp(join(tmpdir(), "content-wiring-"));
+        // Content requires a keystore, so the wiring cases have to supply one.
+        // A `pg` pool opens no connection until a query is issued, and no case
+        // here issues one: the `PUT` below carries no identity and is refused
+        // before the keystore is consulted. So this runs without a database,
+        // which is what `npm test` has.
+        keystorePool = new Pool();
     });
 
     afterEach(async () => {
@@ -361,8 +405,14 @@ describe("the content route's place in JinagaServer.create", () => {
         if (close) {
             await close();
         }
+        // `getPool` hands a caller's own pool back untouched rather than
+        // registering it, so `close` does not end this one.
+        if (keystorePool) {
+            await keystorePool.end();
+        }
         server = undefined;
         close = undefined;
+        keystorePool = undefined;
         await rm(directory, { recursive: true, force: true });
     });
 
@@ -371,7 +421,8 @@ describe("the content route's place in JinagaServer.create", () => {
             model,
             authorization,
             contentDeclarations,
-            contentDirectory
+            contentDirectory,
+            pgKeystore: keystorePool
         });
         close = instance.close;
         const app = express();
@@ -435,5 +486,187 @@ describe("the content route's place in JinagaServer.create", () => {
             body: ""
         });
         expect(feeds.status).not.toBe(404);
+    });
+
+    // Content configured without a keystore would run open, and openness would
+    // arrive implicitly: `createKeystore` answers `null`, `createAuthorization`
+    // installs the no-op whose `mayCreate` returns `true` for every user and
+    // whose `verifyDistributionOrIntersect` succeeds for every specification,
+    // and the host is told nothing. `create` refuses rather than starting
+    // there. Either setting alone is refused too, so the answer depends on the
+    // keystore and not on which half of the content configuration is present.
+    it.each([
+        ["both content settings", { contentDirectory: "/unused", contentDeclarations }, ["contentDirectory", "contentDeclarations"]],
+        ["a content directory alone", { contentDirectory: "/unused" }, ["contentDirectory"]],
+        ["content declarations alone", { contentDeclarations }, ["contentDeclarations"]]
+    ])("refuses %s with no keystore, naming pgKeystore", (_description, content, named) => {
+        const create = () => JinagaServer.create({ model, authorization, ...content });
+
+        expect(create).toThrow("pgKeystore");
+        for (const setting of named) {
+            expect(create).toThrow(setting);
+        }
+    });
+
+    it("starts and serves without a keystore where no content is configured", async () => {
+        // The refusal is about content, not about keystores. A server that
+        // holds no objects still starts without one and still serves the
+        // routes it always did, exactly as it did before content existed.
+        const instance = JinagaServer.create({ model, authorization });
+        close = instance.close;
+        const app = express();
+        app.use(instance.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server!.once("listening", () => resolve()));
+        const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+
+        const records = dehydrateFact(new Group(new User("stranger-key"), "group-1"));
+        const chunks: string[] = [];
+        new GraphSerializer(chunk => chunks.push(chunk))
+            .serialize(records.map(fact => ({ fact, signatures: [] } as FactEnvelope)));
+        const saved = await fetch(`${url}/save`, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-jinaga-graph-v1" },
+            body: chunks.join("")
+        });
+
+        expect(saved.status).toBe(201);
+    });
+});
+
+// The host setup `README.md` documents, and the one `src/debug.ts` and
+// `replicator/index.ts` now use: the body parsers the other routes need,
+// mounted everywhere except the content routes. The pattern is derived from
+// the mount point rather than written out again, so a host that serves the
+// handler elsewhere changes one constant.
+const jinagaPath = "/jinaga";
+const exceptContentRoutes = new RegExp(`^(?!${jinagaPath}/content/)`);
+
+describe("the content route behind a host's body parsers", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let currentUser: RequestUser | null;
+    let plainBytes: Buffer;
+    let plainDocument: FactReference;
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-parsers-"));
+        const fixture = await buildFixture(directory);
+        ({ plainBytes, plainDocument } = fixture);
+
+        currentUser = requestUserOf(memberIdentity);
+        const app = express();
+        app.use(attachIdentity(() => currentUser));
+        app.use(exceptContentRoutes, express.json());
+        app.use(exceptContentRoutes, express.text());
+        app.use(jinagaPath, fixture.router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    // The declared media type, which is also what `express.text()` claims by
+    // default, so a parser that covered this route would consume the body.
+    async function putPlainText(fact: FactReference, body: Buffer): Promise<Response> {
+        return await fetch(
+            `${baseUrl}${jinagaPath}/content/${encodeURIComponent(fact.type)}/${encodeURIComponent(fact.hash)}`,
+            {
+                method: "PUT",
+                headers: { "Content-Type": "text/plain" },
+                body: new Uint8Array(body)
+            });
+    }
+
+    it("stores a member's matching text/plain bytes", async () => {
+        const response = await putPlainText(plainDocument, plainBytes);
+
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual({ code: "stored" });
+    });
+
+    it("refuses a text/plain upload over the declared limit", async () => {
+        // The bytes have to reach the object store for the declared `maxBytes`
+        // to be what answers. A parser in front consumes them, the store sees
+        // an empty object, and the answer is a hash mismatch instead.
+        const response = await putPlainText(plainDocument, Buffer.alloc(MaxBytes + 1, 0x61));
+
+        expect(response.status).toBe(413);
+        expect(await response.json()).toEqual({ code: "too_large" });
+    });
+
+    it("leaves the parsers in place for the routes that read a body", async () => {
+        // The other half of the pattern. One that skipped too much — all of
+        // `/jinaga`, say — would leave `/read` without `express.text()`, and
+        // the route would answer 400 naming the parser the host failed to
+        // register rather than reading the specification it was sent.
+        const response = await fetch(`${baseUrl}${jinagaPath}/read`, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain" },
+            body: "not a specification"
+        });
+        const body = await response.text();
+
+        expect(response.status).toBe(400);
+        expect(body).not.toContain("express.text()");
+    });
+});
+
+// The hazard the documented setup avoids, and the decision not to recover
+// from it: the route reports what the service made of the body it was given,
+// and does not go looking for one a parser has already taken.
+describe("a body parser that covers the content route", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let plainBytes: Buffer;
+    let plainDocument: FactReference;
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-parsed-"));
+        const fixture = await buildFixture(directory);
+        ({ plainBytes, plainDocument } = fixture);
+
+        const app = express();
+        app.use(attachIdentity(() => requestUserOf(memberIdentity)));
+        app.use(express.json());
+        app.use(express.text());
+        app.use(jinagaPath, fixture.router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    it("leaves the route nothing to store, and the route does not go looking for it", async () => {
+        const response = await fetch(
+            `${baseUrl}${jinagaPath}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}`,
+            {
+                method: "PUT",
+                headers: { "Content-Type": "text/plain" },
+                body: new Uint8Array(plainBytes)
+            });
+
+        // `express.text()` read the body to its end, so the stream the route
+        // pipes carries nothing. An empty object hashes to something other
+        // than what the fact names, which is RW-5. The upload is refused
+        // rather than recovered, and that is the maintainer's decision: a
+        // host keeps its parsers off these routes, and the route does not try
+        // to undo a parser that was in front of it.
+        expect(response.status).toBe(422);
+        expect(await response.json()).toEqual({ code: "unprocessable" });
     });
 });
