@@ -1,7 +1,7 @@
 const { Pool } = require('pg');
 const { buildFeeds, dehydrateFact, dehydrateReference } = require('jinaga');
 const { PostgresStore } = require('./jinaga-server');
-const { parseSpecification } = require('./test-helpers');
+const { parseSpecification, explainWithWrittenJoinOrder } = require('./test-helpers');
 
 // Issue #206. The feed query filtered on `sort(array[...], 'desc') > $bookmark`,
 // a value computed from the joined row, so no index could serve it: Postgres
@@ -269,9 +269,11 @@ function largestJoinRows(plan) {
     return largest;
 }
 
+// Issue #325: a feed read collapses both join-order limits to 1, so the plan
+// this measures has to be measured in a session that does the same. Measured
+// under the server defaults it would be a plan no feed reader gets.
 async function explain(sql, parameters) {
-    const { rows } = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, parameters);
-    const explained = rows[0]['QUERY PLAN'][0];
+    const explained = await explainWithWrittenJoinOrder(pool, sql, parameters);
     return {
         largestJoinRows: largestJoinRows(explained['Plan']),
         indexConditions: indexConditions(explained['Plan']),

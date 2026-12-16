@@ -3,7 +3,7 @@ const path = require('path');
 const { Pool } = require('pg');
 const { buildFeeds, dehydrateFact, dehydrateReference, Trace } = require('jinaga');
 const { PostgresStore } = require('./jinaga-server');
-const { parseSpecification } = require('./test-helpers');
+const { parseSpecification, explainWithWrittenJoinOrder } = require('./test-helpers');
 
 // Issue #256. #206 bounds a feed page by the bookmark's largest fact id, and
 // emits one UNION branch per output fact because an inequality OR'd across
@@ -309,9 +309,11 @@ function totalJoinRows(plan) {
     return total;
 }
 
+// Issue #325: a feed read collapses both join-order limits to 1, so the plan
+// this measures has to be measured in a session that does the same. Measured
+// under the server defaults it would be a plan no feed reader gets.
 async function explain(sql, parameters) {
-    const { rows } = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, parameters);
-    const explained = rows[0]['QUERY PLAN'][0];
+    const explained = await explainWithWrittenJoinOrder(pool, sql, parameters);
     return {
         totalJoinRows: totalJoinRows(explained['Plan']),
         executionTime: explained['Execution Time']
@@ -888,10 +890,10 @@ describe("Plan rows on a deep page (issue #256)", () => {
             "caught up": tupleCount - 1
         };
 
+        // Issue #325: measured in a session that follows the written join
+        // order, which is the order PostgresStore.feed reads a feed in.
         const explainOn = async (sql, parameters) => {
-            const { rows: explained } = await planPool.query(
-                `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, parameters);
-            const plan = explained[0]['QUERY PLAN'][0];
+            const plan = await explainWithWrittenJoinOrder(planPool, sql, parameters);
             return {
                 totalJoinRows: totalJoinRows(plan['Plan']),
                 executionTime: plan['Execution Time']
