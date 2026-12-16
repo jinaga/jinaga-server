@@ -38,7 +38,7 @@ import { Pool } from "pg";
 import { AuthenticationDevice } from "./authentication/authentication-device";
 import { AuthenticationSession } from "./authentication/authentication-session";
 import { AuthorizationKeystore, CreationAuthorizer, DistributionBranchesResult, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
-import { ConfiguredContentPolicy, ContentAuthorization } from "./content/content-policy";
+import { ConfiguredContentPolicy } from "./content/content-policy";
 import { ContentPolicy, ContentService } from "./content/content-service";
 import { DeclaredContentPolicy } from "./content/declared-content-policy";
 import { MemoryContentIndex } from "./content/memory-content-index";
@@ -269,15 +269,23 @@ function validateContentKeystore(config: JinagaServerConfig) {
  *
  * The policy is assembled from the two halves that already answer it, and
  * restates neither (Constitution, Article 2): the declarations answer what a
- * fact says about its object (#281), and the configured rules answer what a
- * user may do (#280).
+ * fact says about its object (#281), and the configured rules answer who may
+ * create a content fact (#280).
+ *
+ * `CreationAuthorizer` is the whole of what the configured rules are asked
+ * here. #280 narrowed `ConfiguredContentPolicy` to that one question: its
+ * `distributes` now refuses every read without reading a rule, because the
+ * rule it would ask needs a comparison jinaga.js does not expose yet
+ * (jinaga/jinaga.js#479). So the parameter is no longer the wider
+ * `ContentAuthorization`, which carried `verifyDistribution` beside
+ * `mayCreate` and no longer exists.
  */
 function createContentService(
     config: JinagaServerConfig,
     store: Storage,
     pool: Pool | undefined,
     schema: string,
-    authorization: ContentAuthorization
+    authorization: CreationAuthorizer
 ): ContentService | undefined {
     const { contentDirectory, contentDeclarations } = config;
     if (contentDirectory === undefined || contentDeclarations === undefined) {
