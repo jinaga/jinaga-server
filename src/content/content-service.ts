@@ -192,6 +192,16 @@ export interface ContentPolicy {
      */
     maxBytes(fact: FactRecord): number;
 
+    /**
+     * The media type of this fact's object, or `undefined` when the fact's
+     * type says nothing about it (MD-3).
+     *
+     * Optional, because a policy that answers only what a write needs — as
+     * jinaga-spec's vectors do — need not answer this. A read serves the media
+     * type as the object's `Content-Type` where the policy gives one.
+     */
+    mediaType?(fact: FactRecord): string | undefined;
+
     /** Whether this user may create this fact, and so upload its object (RW-4). */
     mayCreate(user: UserIdentity, fact: FactReference): Promise<boolean>;
 
