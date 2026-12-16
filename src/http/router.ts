@@ -326,13 +326,19 @@ function escapeForRegExp(text: string): string {
  * **The pattern ignores case**, because Express matches routes
  * case-insensitively by default. `PUT /JINAGA/CONTENT/...` reaches the content
  * route, so it has to miss the parsers too; a case-sensitive exclusion lets
- * exactly that request through to a consumed body.
+ * exactly that request through to a consumed body. It also takes any run of
+ * slashes after the mount path, for the same reason: Express routes
+ * `/jinaga//content/...` to the content route too.
  */
 export function exceptContentRoutes(mountPath: string): RegExp {
     // A mount path of "/" or "" leaves the routes at the root, and a trailing
     // slash would otherwise double up with the prefix's leading one.
     const mounted = mountPath.endsWith("/") ? mountPath.slice(0, -1) : mountPath;
-    return new RegExp(`^(?!${escapeForRegExp(mounted)}${contentRoutePrefix}/)`, "i");
+    // Express reaches the content route through `/jinaga//content/...` as
+    // well as `/jinaga/content/...`, so the exclusion takes any run of
+    // slashes between the mount path and the prefix.
+    const prefix = escapeForRegExp(contentRoutePrefix.replace(/^\//, ""));
+    return new RegExp(`^(?!${escapeForRegExp(mounted)}/+${prefix}/)`, "i");
 }
 
 /**
