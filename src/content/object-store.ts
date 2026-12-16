@@ -47,6 +47,18 @@ export interface ObjectStore {
      */
     get(hash: string, range?: ByteRange): Promise<Readable | undefined>;
 
+    /**
+     * The number of bytes in the committed object named by `hash`, or
+     * `undefined` if no object is readable by that name.
+     *
+     * Derived from the object, never recorded beside it (Constitution,
+     * Article 2): the bytes are what they are, and a stored length could
+     * disagree with them. A reader needs it to answer a `Range` request,
+     * because the range a client asks for is bounded by the object and only
+     * the object says where it ends.
+     */
+    size(hash: string): Promise<number | undefined>;
+
     /** Remove the committed object named by `hash`. Idempotent. */
     delete(hash: string): Promise<void>;
 }
@@ -320,6 +332,22 @@ export class FileSystemObjectStore implements ObjectStore {
         return range === undefined
             ? createReadStream(path)
             : createReadStream(path, { start: range.start, end: range.end });
+    }
+
+    async size(hash: string): Promise<number | undefined> {
+        // As in `get`, a string that is not a content hash names no object,
+        // so its length is absent rather than an error.
+        if (!isContentHash(hash)) {
+            return undefined;
+        }
+        try {
+            return (await stat(objectPath(this.root, hash))).size;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                return undefined;
+            }
+            throw error;
+        }
     }
 
     async delete(hash: string): Promise<void> {
