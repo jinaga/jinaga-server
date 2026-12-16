@@ -201,7 +201,7 @@ describe("Feed join order (issue #325)", () => {
         // The first feed read also loads fact types, roles and the id-order
         // flag, each on its own connection, and caches all three. A second read
         // issues the feed statement alone, so what the recorder holds after it
-        // is exactly the feed read's own connection.
+        // is the feed read's own connection and nothing from those three.
         const warmUp = await store.feed(feed, start, '');
         expect(warmUp.tuples.length).toBeGreaterThan(0);
 
@@ -209,8 +209,13 @@ describe("Feed join order (issue #325)", () => {
         const page = await store.feed(feed, start, '');
         expect(page.tuples).toEqual(warmUp.tuples);
 
-        expect(recorder.sessions.length).toBe(1);
-        const statements = recorder.sessions[0];
+        // Since #326 the store also reads its high-water mark, on a
+        // connection of its own and before this transaction, so the recorder
+        // holds that session too. The feed read is the session that carries the
+        // feed statement.
+        const feedSessions = recorder.sessions.filter(session => session.includes(generated.sql));
+        expect(feedSessions.length).toBe(1);
+        const statements = feedSessions[0];
         expect(statements.length).toBe(5);
         expect(statements[0]).toBe('BEGIN');
         expect(statements[1]).toBe('SET LOCAL join_collapse_limit = 1');

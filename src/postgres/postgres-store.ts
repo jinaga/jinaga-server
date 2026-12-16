@@ -7,17 +7,21 @@ import {
     factReferenceEquals,
     FactSignature,
     FactTuple,
+    ExistentialCondition,
     getAllFactTypes,
     getAllRoles,
+    isExistentialCondition,
     PredecessorCollection,
     ProjectedResult,
     Specification,
     Storage,
     TopologicalSorter,
-    Trace
+    Trace,
+    uniqueFactReferences
 } from "jinaga";
 import { Pool, PoolClient } from "pg";
 
+import { compareBookmarkPositions, parseBookmarkPositions } from "../util/bookmark";
 import { distinct, flatten } from "../util/fn";
 import { ConnectionFactory, Row } from "./connection";
 import { EdgeRecord, makeEdgeRecords } from "./edge-record";
@@ -126,6 +130,70 @@ function loadFactTuple(labels: SpecificationLabel[], row: Row): FactTuple {
         facts,
         bookmark: bookmark.join(".")
     };
+}
+
+/**
+ * Whether an empty page of this feed may return the store's high-water mark
+ * in place of the bookmark it was given.
+ *
+ * An empty page says that no tuple past the given bookmark exists now. A
+ * tuple that does not exist now can come to exist only through a fact saved
+ * later, and a later save receives a larger `fact_id` than the mark, because
+ * the advisory lock above serializes the saves that assign them. That puts
+ * the tuple past `[H]` only when the fact is one of the feed's own outputs,
+ * so that its id lands in the tuple's bookmark.
+ *
+ * Every existential condition being negative and unnested is what makes that
+ * hold: a negative condition only ever removes tuples as facts arrive, so the
+ * only fact that can make a tuple appear is one in a match. A positive
+ * condition breaks it, because the fact that satisfies the condition is not a
+ * match and so is absent from the bookmark. So does a negation nested inside
+ * a negation, which restores a tuple when its innermost fact arrives.
+ *
+ * `buildFeeds` produces neither shape: it joins a positive condition's
+ * matches into the feed, and turns a nested negation into a restoring feed
+ * whose restoring fact is a match. No feed therefore loses the bound, and a
+ * specification that is not a feed keeps the bookmark it was given rather
+ * than being trusted with one.
+ *
+ * The condition shape is not the whole of it. The argument above holds only
+ * while every given is already stored, because a given is not an output
+ * either: a given that arrives after the read can complete a tuple made only
+ * of older facts. That half does not depend on the specification, so it is
+ * read against the store rather than decided here, in `readHighWaterMark`.
+ */
+export function feedMayAdvanceBookmark(specification: Specification): boolean {
+    const conditions = [
+        ...flatten(specification.given, given => given.conditions ?? []),
+        ...flatten(specification.matches, match => match.conditions)
+    ];
+    return conditions.every(condition =>
+        !isExistentialCondition(condition) ||
+        (!condition.exists && !nestsExistentialCondition(condition)));
+}
+
+function nestsExistentialCondition(condition: ExistentialCondition): boolean {
+    return condition.matches.some(match =>
+        match.conditions.some(nested => isExistentialCondition(nested)));
+}
+
+/**
+ * The bookmark an empty page returns: the high-water mark when there is one
+ * and it is past the bookmark the reader sent, and otherwise that bookmark
+ * unchanged. A returned bookmark never names a position before the one it was
+ * given, so a reader that takes it never re-reads a tuple it already has.
+ */
+function advanceBookmark(bookmark: string, highWaterMark: number | null): string {
+    if (highWaterMark === null) {
+        return bookmark;
+    }
+    const given = parseBookmarkPositions(bookmark);
+    if (given === null) {
+        return bookmark;
+    }
+    return compareBookmarkPositions([highWaterMark], given) > 0
+        ? `${highWaterMark}`
+        : bookmark;
 }
 
 /**
@@ -504,6 +572,18 @@ export class PostgresStore implements Storage {
             };
         }
 
+        // A page with no tuples used to return the bookmark it was given, so a
+        // reader of a feed that matches nothing kept the empty bookmark and
+        // walked the whole feed on every read. Read the high-water mark first,
+        // so that a fact committed between the two reads carries an id above
+        // it and the tuple that fact completes still sorts past the mark,
+        // whether or not the feed query saw it. It is read outside the feed's
+        // own transaction, which is where the next statement's join order is
+        // pinned, and needs no snapshot in common with it.
+        const highWaterMark = feedMayAdvanceBookmark(feed)
+            ? await this.readHighWaterMark(start, factTypes)
+            : null;
+
         const { rows } = await this.connectionFactory.withTransaction(async (connection) => {
             await connection.query('SET LOCAL join_collapse_limit = 1');
             await connection.query('SET LOCAL from_collapse_limit = 1');
@@ -512,8 +592,62 @@ export class PostgresStore implements Storage {
         const tuples = rows.map(row => loadFactTuple(sql.labels, row));
         return {
             tuples,
-            bookmark: tuples.length > 0 ? tuples[tuples.length - 1].bookmark : bookmark
+            bookmark: tuples.length > 0
+                ? tuples[tuples.length - 1].bookmark
+                : advanceBookmark(bookmark, highWaterMark)
         };
+    }
+
+    /**
+     * The largest `fact_id` a reader can see, or null when the store holds no
+     * facts, or when a given of this read is not stored.
+     *
+     * The last value of the sequence will not do. `readAsIfSaved` stages facts
+     * in a transaction that never commits, which consumes ids no reader ever
+     * sees, so the mark has to come from the rows themselves.
+     *
+     * A given is not an output, so its id lands in no tuple's bookmark. A
+     * reader may read a feed whose given is not stored yet, and when that fact
+     * arrives it can complete a tuple made only of facts already below the
+     * mark, which a reader holding the mark would then skip. The mark is
+     * therefore offered only when every given was already stored.
+     *
+     * Both are read in one statement, so that they share a snapshot. A given
+     * saved after that snapshot does not count as stored under a mark taken
+     * from it, and one that does count has an id at or below that mark. Were
+     * it read afterwards, a given could arrive between the two reads and count
+     * as stored under a mark that precedes it.
+     */
+    private async readHighWaterMark(start: FactReference[], factTypes: FactTypeMap): Promise<number | null> {
+        const givens = uniqueFactReferences(start);
+        // A type the store has never seen holds no facts, so a given of that
+        // type is not stored and no statement is needed to say so.
+        if (givens.some(given => getFactTypeId(factTypes, given.type) === undefined)) {
+            return null;
+        }
+        const factValues = givens.map((given, i) =>
+            `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
+        const factParameters = flatten(givens, (given) =>
+            [given.hash, getFactTypeId(factTypes, given.type)]);
+        const sql =
+            `SELECT (SELECT max(fact_id) FROM ${this.schema}.fact) AS high_water_mark` +
+            (givens.length === 0
+                ? ', 0 AS given_count'
+                : ', (SELECT count(DISTINCT (f.fact_type_id, f.hash))' +
+                  ` FROM ${this.schema}.fact f` +
+                  ' JOIN (VALUES ' + factValues.join(', ') + ') AS v (hash, fact_type_id)' +
+                  '   ON v.fact_type_id = f.fact_type_id AND v.hash = f.hash) AS given_count');
+        const { rows } = await this.connectionFactory.with(async (connection) => {
+            return await connection.query(sql, factParameters);
+        });
+        const row = rows[0];
+        if (!row || Number(row.given_count) !== givens.length) {
+            return null;
+        }
+        const highWaterMark = row.high_water_mark;
+        return highWaterMark === null || highWaterMark === undefined
+            ? null
+            : Number(highWaterMark);
     }
 
     async loadFactTypesFromFeed(feed: Specification): Promise<FactTypeMap> {
