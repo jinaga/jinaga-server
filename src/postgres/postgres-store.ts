@@ -16,7 +16,8 @@ import {
     Specification,
     Storage,
     TopologicalSorter,
-    Trace
+    Trace,
+    uniqueFactReferences
 } from "jinaga";
 import { Pool, PoolClient } from "pg";
 
@@ -154,6 +155,12 @@ function loadFactTuple(labels: SpecificationLabel[], row: Row): FactTuple {
  * whose restoring fact is a match. No feed therefore loses the bound, and a
  * specification that is not a feed keeps the bookmark it was given rather
  * than being trusted with one.
+ *
+ * The condition shape is not the whole of it. The argument above holds only
+ * while every given is already stored, because a given is not an output
+ * either: a given that arrives after the read can complete a tuple made only
+ * of older facts. That half does not depend on the specification, so it is
+ * read against the store rather than decided here, in `readHighWaterMark`.
  */
 export function feedMayAdvanceBookmark(specification: Specification): boolean {
     const conditions = [
@@ -574,7 +581,7 @@ export class PostgresStore implements Storage {
         // own transaction, which is where the next statement's join order is
         // pinned, and needs no snapshot in common with it.
         const highWaterMark = feedMayAdvanceBookmark(feed)
-            ? await this.readHighWaterMark()
+            ? await this.readHighWaterMark(start, factTypes)
             : null;
 
         const { rows } = await this.connectionFactory.withTransaction(async (connection) => {
@@ -593,18 +600,51 @@ export class PostgresStore implements Storage {
 
     /**
      * The largest `fact_id` a reader can see, or null when the store holds no
-     * facts.
+     * facts, or when a given of this read is not stored.
      *
      * The last value of the sequence will not do. `readAsIfSaved` stages facts
      * in a transaction that never commits, which consumes ids no reader ever
      * sees, so the mark has to come from the rows themselves.
+     *
+     * A given is not an output, so its id lands in no tuple's bookmark. A
+     * reader may read a feed whose given is not stored yet, and when that fact
+     * arrives it can complete a tuple made only of facts already below the
+     * mark, which a reader holding the mark would then skip. The mark is
+     * therefore offered only when every given was already stored.
+     *
+     * Both are read in one statement, so that they share a snapshot. A given
+     * saved after that snapshot does not count as stored under a mark taken
+     * from it, and one that does count has an id at or below that mark. Were
+     * it read afterwards, a given could arrive between the two reads and count
+     * as stored under a mark that precedes it.
      */
-    private async readHighWaterMark(): Promise<number | null> {
-        const sql = `SELECT max(fact_id) AS high_water_mark FROM ${this.schema}.fact`;
+    private async readHighWaterMark(start: FactReference[], factTypes: FactTypeMap): Promise<number | null> {
+        const givens = uniqueFactReferences(start);
+        // A type the store has never seen holds no facts, so a given of that
+        // type is not stored and no statement is needed to say so.
+        if (givens.some(given => getFactTypeId(factTypes, given.type) === undefined)) {
+            return null;
+        }
+        const factValues = givens.map((given, i) =>
+            `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
+        const factParameters = flatten(givens, (given) =>
+            [given.hash, getFactTypeId(factTypes, given.type)]);
+        const sql =
+            `SELECT (SELECT max(fact_id) FROM ${this.schema}.fact) AS high_water_mark` +
+            (givens.length === 0
+                ? ', 0 AS given_count'
+                : ', (SELECT count(DISTINCT (f.fact_type_id, f.hash))' +
+                  ` FROM ${this.schema}.fact f` +
+                  ' JOIN (VALUES ' + factValues.join(', ') + ') AS v (hash, fact_type_id)' +
+                  '   ON v.fact_type_id = f.fact_type_id AND v.hash = f.hash) AS given_count');
         const { rows } = await this.connectionFactory.with(async (connection) => {
-            return await connection.query(sql, []);
+            return await connection.query(sql, factParameters);
         });
-        const highWaterMark = rows[0]?.high_water_mark;
+        const row = rows[0];
+        if (!row || Number(row.given_count) !== givens.length) {
+            return null;
+        }
+        const highWaterMark = row.high_water_mark;
         return highWaterMark === null || highWaterMark === undefined
             ? null
             : Number(highWaterMark);

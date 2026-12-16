@@ -15,6 +15,12 @@ const { parseSpecification, recordingPool } = require('./test-helpers');
 // every fact that can make a tuple appear is an output, so its id lands in
 // that tuple's bookmark. The tuple therefore still sorts past the mark.
 //
+// That holds only while every given is already stored. A given is not an
+// output either, so a given that arrives after the read can complete a tuple
+// made only of facts already below the mark, and a reader holding the mark
+// would skip it. The store therefore offers the mark only when every given
+// was stored when it read the mark.
+//
 // Everything here needs a database. The mark comes from the `fact` table, the
 // claim that no tuple is skipped is about the ids a real save assigns, and the
 // bound of #206 shows up in the statement the store sends.
@@ -279,10 +285,16 @@ describe("Feed high-water mark (issue #326)", () => {
     }
 
     it("answers an empty page at the high-water mark, and bounds the next read by it", async () => {
-        // Acceptance criteria 1 and 2. The site is not saved yet, so the feed
-        // has no tuples. Before this change the reader kept the empty bookmark
-        // and its next read was sent unbounded.
+        // Acceptance criteria 1 and 2. The site is stored and has no posts, so
+        // the feed has no tuples. Before this change the reader kept the empty
+        // bookmark and its next read was sent unbounded.
+        //
+        // The site is saved before the read because criterion 9 puts a given
+        // that is not stored on the other side of the line: there the store
+        // returns the bookmark it was given, and the test below is what holds
+        // that case.
         const emptySite = site(`empty.${suffix}.example.com`);
+        await store.save(envelopesOf([emptySite]));
         const start = [dehydrateReference(emptySite)];
         const feed = feedOf("posts of a site");
 
@@ -295,7 +307,7 @@ describe("Feed high-water mark (issue #326)", () => {
 
         // A fact that completes a tuple of the feed, saved after the mark.
         const newPost = post(emptySite, "2026-03-01T00:00:00.000Z");
-        await store.save(envelopesOf([emptySite, newPost]));
+        await store.save(envelopesOf([newPost]));
 
         recording.reset();
         const second = await read(feed, start, first.bookmark);
@@ -473,6 +485,63 @@ describe("Feed high-water mark (issue #326)", () => {
             .toEqual([signature({ facts: [dehydrateReference(seedPost)] })]);
     });
 
+    it("returns the given bookmark for a read whose given is not stored", async () => {
+        // Acceptance criterion 9, and the gap that #328's first round fell
+        // into. A given is not an output of the feed, so its id lands in no
+        // tuple's bookmark. A reader may read a feed whose given has not been
+        // saved yet — `subscription-anchor-arrival.test.js` is a client doing
+        // exactly that — and when the given arrives it completes tuples made
+        // only of facts the store already held, every one of them below the
+        // mark. A reader that took the mark would never see them.
+        //
+        // The feed is the one the issue reproduced with: the post of a title,
+        // and that post's titles. The given title is not among its outputs.
+        const feed = feedOf("the post of a title, and that post's titles");
+        const seedSite = site(`unstoredgiven.${suffix}.example.com`);
+        const seedPost = post(seedSite, "2026-07-01T00:00:00.000Z");
+        const earlier = title(seedPost, "earlier title", []);
+        await store.save(envelopesOf([seedSite, seedPost, earlier]));
+
+        // A fact of this feed's own types that belongs to another post, saved
+        // after the outputs above. It is what gives this test its bite: with
+        // nothing saved between the earlier title and the given, the earlier
+        // title is itself the mark and a reader holding the mark receives it
+        // anyway, so the test would pass by coincidence.
+        const otherSite = site(`unstoredgiven-other.${suffix}.example.com`);
+        const otherPost = post(otherSite, "2026-07-02T00:00:00.000Z");
+        await store.save(envelopesOf([otherSite, otherPost, title(otherPost, "unrelated", [])]));
+
+        // The given, read before it is saved.
+        const arriving = title(seedPost, "arriving title", []);
+        const start = [dehydrateReference(arriving)];
+        const mark = await highWaterMark();
+        const unstored = await read(feed, start, '');
+        expect(unstored.tuples).toEqual([]);
+        expect(unstored.bookmark).toEqual('');
+
+        await store.save(envelopesOf([arriving]));
+
+        // What the mark would have cost. The tuple carrying the earlier title
+        // is made of the post and that title, both saved below the mark, so a
+        // reader holding the mark never receives it.
+        const fromMark = await readToEnd(feed, start, `${mark}`);
+        const whole = await readToEnd(feed, start, '');
+        const fromGiven = await readToEnd(feed, start, unstored.bookmark);
+
+        const expected = [
+            signature({ facts: [dehydrateReference(seedPost), dehydrateReference(earlier)] }),
+            signature({ facts: [dehydrateReference(seedPost), dehydrateReference(arriving)] })
+        ].sort();
+        expect(whole.tuples.map(signature).sort()).toEqual(expected);
+        expect(fromMark.tuples.map(signature).sort())
+            .toEqual([signature({ facts: [dehydrateReference(seedPost), dehydrateReference(arriving)] })]);
+
+        // Criterion 9 itself: the bookmark the store did return delivers every
+        // tuple a read from the start delivers.
+        expect(fromGiven.tuples.map(signature).sort())
+            .toEqual(whole.tuples.map(signature).sort());
+    });
+
     it("delivers every tuple to a reader that takes the bookmark of an empty page", async () => {
         // Acceptance criterion 6. For every feed of every specification, a
         // reader that alternates reads with saves, taking the bookmark it is
@@ -487,7 +556,8 @@ describe("Feed high-water mark (issue #326)", () => {
                 const { batches, titles } = monotoneBatches(seedSite);
                 // The seed the specification is read from. The last one reads
                 // from a title, which the batches have yet to save: a feed read
-                // from a fact that is not there yet simply has no tuples.
+                // from a given that is not there yet has no tuples, and keeps
+                // the bookmark it was given until the given is saved.
                 const start = specifications[name].given === "title"
                     ? [dehydrateReference(titles[0])]
                     : [dehydrateReference(seedSite)];
