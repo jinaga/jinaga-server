@@ -128,8 +128,11 @@ app.use(exceptContentRoutes(jinagaPath), express.text());
 app.use(jinagaPath, handler);
 ```
 
-Pass it the same path you mount the handler at, and nothing else needs to
-change if you serve it somewhere other than `/jinaga`. It knows where the
+Pass it the handler's full path from the app that mounts the parsers. Where
+the handler sits inside a nested router, as in
+`app.use('/api', api); api.use('/jinaga', handler)`, that is `/api/jinaga`, the
+mount paths joined, and not the `/jinaga` passed to the inner `use`. Nothing
+else needs to change if you serve it somewhere other than `/jinaga`. It knows where the
 content routes sit beneath that, so you do not have to spell them out, and the
 pattern it returns ignores case — Express matches routes case-insensitively, so
 a `PUT /JINAGA/CONTENT/...` reaches the content route and has to miss the
