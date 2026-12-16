@@ -619,6 +619,24 @@ describe("the content route behind a host's body parsers", () => {
         expect(await response.json()).toEqual({ code: "stored" });
     });
 
+    it("stores a member's matching bytes at a path with a doubled slash", async () => {
+        // Express reaches the content route through `/jinaga//content/...`
+        // too, so the exclusion has to miss it as well. An exclusion that
+        // expects exactly one slash lets the parsers run, the body is gone
+        // before the route sees it, and the upload is refused as a hash
+        // mismatch.
+        const response = await fetch(
+            `${baseUrl}${jinagaPath}//content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}`,
+            {
+                method: "PUT",
+                headers: { "Content-Type": "text/plain" },
+                body: new Uint8Array(plainBytes)
+            });
+
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual({ code: "stored" });
+    });
+
     it("leaves the parsers in place for the routes that read a body", async () => {
         // The other half of the pattern. One that skipped too much — all of
         // `/jinaga`, say — would leave `/read` without `express.text()`, and
