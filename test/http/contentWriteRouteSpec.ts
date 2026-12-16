@@ -637,6 +637,22 @@ describe("the content route behind a host's body parsers", () => {
         expect(await response.json()).toEqual({ code: "stored" });
     });
 
+    it("stores a member's matching bytes sent as application/json", async () => {
+        // The other parser. `express.json()` claims this content type, so
+        // were it to cover the route it would consume the body, or refuse it
+        // as malformed JSON, before the route read a byte.
+        const response = await fetch(
+            `${baseUrl}${jinagaPath}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}`,
+            {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: new Uint8Array(plainBytes)
+            });
+
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual({ code: "stored" });
+    });
+
     it("leaves the parsers in place for the routes that read a body", async () => {
         // The other half of the pattern. One that skipped too much — all of
         // `/jinaga`, say — would leave `/read` without `express.text()`, and
