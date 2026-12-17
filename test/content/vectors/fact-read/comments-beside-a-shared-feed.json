@@ -1,0 +1,134 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => {\n    comments = {\n        c: Comment [\n            c->doc: Document = d\n        ]\n    } => c\n    doc = d\n}\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}]},
+  {"save":
+   [{"type": "Comment",
+     "predecessors": [{"role": "doc", "id": 10}],
+     "id": 21}]},
+  {"read": {"user": 100, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"tuples": [[10]], "status": 200, "code": "ok"}},
+    {"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    c: Comment [\n        c->doc: Document = d\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}},
+  {"read": {"user": null, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n}\n",
+     "givens": [1],
+     "expected":
+     {"wwwAuthenticate": "Bearer", "status": 401, "code": "unauthenticated"}},
+    {"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    c: Comment [\n        c->doc: Document = d\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection":
+  {"type": "composite",
+   "components":
+   [{"type": "fact", "name": "doc", "label": "d"},
+    {"type": "specification",
+     "projection": {"type": "fact", "label": "c"},
+     "name": "comments",
+     "matches":
+     [{"unknown": {"type": "Comment", "name": "c"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+         "labelRight": "d"}]}]}]},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "jinaga-spec#93",
+ "rules":
+ [{"userText":
+   "(g: Group) {\n    m: Member [\n        m->group: Group = g\n        !E {\n            r: Removal [\n                r->member: Member = m\n                !E {\n                    s: Restore [\n                        s->removal: Removal = r\n                    ]\n                }\n            ]\n        }\n    ]\n    u: Jinaga.User [\n        u = m->user: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removal", "name": "r"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Member", "name": "member"}],
+            "labelRight": "m"},
+           {"type": "existential",
+            "matches":
+            [{"unknown": {"type": "Restore", "name": "s"},
+              "conditions":
+              [{"type": "path",
+                "rolesRight": [],
+                "rolesLeft":
+                [{"predecessorType": "Removal", "name": "removal"}],
+                "labelRight": "r"}]}],
+            "exists": false}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "user"}],
+        "rolesLeft": [],
+        "labelRight": "m"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "shareText":
+   "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => d\n",
+   "share":
+   {"projection": {"type": "fact", "label": "d"},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]}}],
+ "name": "comments-beside-a-shared-feed",
+ "description":
+ "The only rule shares a group's documents with its members. `(g: Group) { d: Document [d->group: Group = g] } => { doc = d comments = { c: Comment [c->doc: Document = d] } => c }` has that feed and a second, the documents with their comments, which no rule shares: Alice, a member, is refused the read, and of its feeds the feed endpoint serves her the first and refuses the second. jinaga.js's intersection (`intersectForSubscribe`) takes the rule because one feed matches, and lifts its user query into the whole specification; jinaga-server's router, as read from its source, serves her every feed of the result unchecked (`feedPreVerified`), the comment included (jinaga-spec#93). An anonymous reader is refused the read 403, with no challenge, since no rule has the second feed (`Policy.shares`), which no token would change; of its feeds, the first, which a rule with a user query has, is refused 401 with the challenge, and the second 403 (jinaga-spec#118)."}

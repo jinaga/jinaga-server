@@ -1,0 +1,237 @@
+{"text":
+ "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n    z: Document [\n        z->pair: Pair = q\n        z->group: Group = g1\n    ]\n    d: Deleted [\n        d->document: Document = z\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Pair",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "group", "id": 2}],
+     "id": 60}]},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "pair", "id": 60}, {"role": "group", "id": 1}],
+     "id": 61}]},
+  {"save":
+   [{"type": "Deleted",
+     "predecessors": [{"role": "document", "id": 61}],
+     "id": 62}]},
+  {"read": {"user": 100, "givens": [1, 2]},
+   "feeds":
+   [{"text":
+     "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n    z: Document [\n        z->pair: Pair = q\n        z->group: Group = g1\n    ]\n    d: Deleted [\n        d->document: Document = z\n    ]\n}\n",
+     "givens": [1, 2],
+     "expected": {"tuples": [[60, 61, 62]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [62], "children": []}], "code": "ok"}},
+  {"read": {"user": 101, "givens": [1, 2]},
+   "feeds":
+   [{"text":
+     "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n    z: Document [\n        z->pair: Pair = q\n        z->group: Group = g1\n    ]\n    d: Deleted [\n        d->document: Document = z\n    ]\n}\n",
+     "givens": [1, 2],
+     "expected": {"tuples": [[60, 61, 62]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [62], "children": []}], "code": "ok"}},
+  {"read": {"user": 102, "givens": [1, 2]},
+   "feeds":
+   [{"text":
+     "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n    z: Document [\n        z->pair: Pair = q\n        z->group: Group = g1\n    ]\n    d: Deleted [\n        d->document: Document = z\n    ]\n}\n",
+     "givens": [1, 2],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Pair", "name": "q"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g1"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g2"}]},
+   {"unknown": {"type": "Document", "name": "z"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Pair", "name": "pair"}],
+      "labelRight": "q"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g1"}]},
+   {"unknown": {"type": "Deleted", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+      "labelRight": "z"}]}],
+  "given":
+  [{"label": {"type": "Group", "name": "g1"}, "conditions": []},
+   {"label": {"type": "Group", "name": "g2"}, "conditions": []}]},
+ "source": "jinaga-spec#134",
+ "rules":
+ [{"userText":
+   "(a: Group, b: Group) {\n    m: Member [\n        m->group: Group = a\n        !E {\n            r: Removal [\n                r->member: Member = m\n                !E {\n                    s: Restore [\n                        s->removal: Removal = r\n                    ]\n                }\n            ]\n        }\n    ]\n    u: Jinaga.User [\n        u = m->user: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removal", "name": "r"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Member", "name": "member"}],
+            "labelRight": "m"},
+           {"type": "existential",
+            "matches":
+            [{"unknown": {"type": "Restore", "name": "s"},
+              "conditions":
+              [{"type": "path",
+                "rolesRight": [],
+                "rolesLeft":
+                [{"predecessorType": "Removal", "name": "removal"}],
+                "labelRight": "r"}]}],
+            "exists": false}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "user"}],
+        "rolesLeft": [],
+        "labelRight": "m"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "shareText":
+   "(a: Group, b: Group) {\n    p: Pair [\n        p->group: Group = a\n        p->group: Group = b\n    ]\n    x: Document [\n        x->pair: Pair = p\n        x->group: Group = a\n        !E {\n            dx: Deleted [\n                dx->document: Document = x\n            ]\n        }\n    ]\n    y: Document [\n        y->pair: Pair = p\n        y->group: Group = b\n        !E {\n            dy: Deleted [\n                dy->document: Document = y\n            ]\n        }\n    ]\n} => x\n",
+   "share":
+   {"projection": {"type": "fact", "label": "x"},
+    "matches":
+    [{"unknown": {"type": "Pair", "name": "p"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"}]},
+     {"unknown": {"type": "Document", "name": "x"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Pair", "name": "pair"}],
+        "labelRight": "p"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Deleted", "name": "dx"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+            "labelRight": "x"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Document", "name": "y"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Pair", "name": "pair"}],
+        "labelRight": "p"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Deleted", "name": "dy"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+            "labelRight": "y"}]}],
+        "exists": false}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Pair", "name": "pair"}],
+        "labelRight": "u2"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Deleted", "name": "u3"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+            "labelRight": "u0"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Document", "name": "u1"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Pair", "name": "pair"}],
+        "labelRight": "u2"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Deleted", "name": "u4"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+            "labelRight": "u1"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Pair", "name": "u2"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]}}],
+ "name": "swapped-rule-givens",
+ "description":
+ "The rule `pairedDocuments`: a pair of groups `a` and `b`, a document of each, each not deleted, shared with the members of `a`. Its feed that stops at `x`'s deletion and the one that stops at `y`'s are one feed only with `a` and `b` swapped, so both are established feeds (jinaga-spec#134). A document of group A in the pair, and its deletion, are saved, and Alice, a member of A, and Mallory, a member of B, read the deletion, `g1` as A and `g2` as B. Under the first feed `g1` is `a`, A, which names Alice; under the second `g1` is `b`, so `a` is B, which names Mallory. Both are served; Eve is refused. A replicator that keeps one rule feed of each class of isomorphism, ignoring which of the rule's givens each given is, keeps one of the two and refuses Alice or Mallory."}

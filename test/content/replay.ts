@@ -1,5 +1,5 @@
 import { FactEnvelope, FactReference, PredecessorCollection, computeHash } from "jinaga";
-import { ContentVector, FactId, VectorFact, VectorStep, isSaveStep } from "./vectors";
+import { ContentVector, FactId, SaveStep, VectorFact, VectorStep, isSaveStep } from "./vectors";
 
 /**
  * Replaying a content vector's saves onto a store.
@@ -10,7 +10,9 @@ import { ContentVector, FactId, VectorFact, VectorStep, isSaveStep } from "./vec
  * would collide — a vector's three users, or its two groups, would be one
  * fact. The `id` field carries the vector's own identity into the fact and
  * keeps the hashes distinct. A `Jinaga.User` also gets a `publicKey`, the field
- * every user fact in this system carries.
+ * every user fact in this system carries, or carries that key alone where the
+ * runner passes `userPublicKey`, so that the fact is the one its keystore
+ * answers with.
  *
  * The `vector` field keeps one vector's facts apart from another's. Two
  * vectors describe their own store, and most of them name a group `1` and a
@@ -20,16 +22,29 @@ import { ContentVector, FactId, VectorFact, VectorStep, isSaveStep } from "./vec
  * holds what every earlier test saved — needs that separation. A fact is
  * immutable, so there is no other way to take one back.
  *
- * Only a batch marked `fresh` and `closed` is stored: the oracle answers both
- * for the store as it stands before the batch, and a batch that is not both is
- * not stored at all (`vectors/README.md`, "content"). So the replayed store
- * holds exactly the facts the model's store holds at each step.
+ * A batch adds exactly the facts its `new` list names, and only when it is
+ * `closed` and `idsUnique`: the oracle answers all three for the store as it
+ * stands before the batch, and a batch that is not both is not stored at all
+ * (`vectors/README.md`, "content"). So the replayed store holds exactly the
+ * facts the model's store holds at each step.
  */
 export class VectorReplay {
     private readonly references = new Map<FactId, FactReference>();
 
-    /** @param name The vector's name, which keeps its facts apart from another vector's. */
-    constructor(private readonly name: string) { }
+    /**
+     * @param name The vector's name, which keeps its facts apart from another
+     * vector's.
+     * @param userPublicKey The public key of the user a vector id names, for a
+     * runner that identifies its readers through a keystore: a `Jinaga.User`
+     * then carries that key and nothing else, so the fact this builds is the
+     * one the keystore answers with. Omitted, a user fact carries the name and
+     * the id like every other fact, which is enough to keep the hashes apart
+     * where no reader has to be recognized.
+     */
+    constructor(
+        private readonly name: string,
+        private readonly userPublicKey?: (id: FactId) => string
+    ) { }
 
     /** The fact this vector id names, once a stored batch has carried it. */
     reference(id: FactId): FactReference | undefined {
@@ -74,6 +89,15 @@ export class VectorReplay {
      */
     declare(facts: VectorFact[]): void {
         for (const fact of facts) {
+            if (this.references.has(fact.id)) {
+                // The first declaration of an id wins. A batch that gives one
+                // id to two different facts is refused whole
+                // (`batch-ids-not-unique`), so the second fact never enters the
+                // store and the id goes on naming the first. Letting the later
+                // declaration overwrite would make this pass disagree with the
+                // store about which fact the id names.
+                continue;
+            }
             this.envelope(fact);
         }
     }
@@ -93,7 +117,9 @@ export class VectorReplay {
             predecessors[predecessor.role] = Array.isArray(role) ? [...role, reference] : [reference];
         }
         const fields = fact.type === "Jinaga.User"
-            ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
+            ? (this.userPublicKey === undefined
+                ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
+                : { publicKey: this.userPublicKey(fact.id) })
             : { vector: this.name, id: fact.id };
         const hash = computeHash(fields, predecessors);
         this.references.set(fact.id, { type: fact.type, hash });
@@ -122,11 +148,23 @@ export async function replayVector(
     for (let index = 0; index < vector.steps.length; index++) {
         const step = vector.steps[index];
         if (isSaveStep(step)) {
-            if (step.fresh && step.closed) {
-                await save(replay.envelopes(step.save));
+            if (step.closed && step.idsUnique) {
+                // Exactly the facts `new` names, in the batch's order: a fact
+                // the store already holds, or one the batch lists twice, is
+                // dropped rather than refused.
+                await save(replay.envelopes(step.new.map(id => factOf(step, id))));
             }
             continue;
         }
         await onStep({ index, step, replay });
     }
+}
+
+/** The fact of this batch that carries `id`, which `new` names. */
+function factOf(step: SaveStep, id: FactId): VectorFact {
+    const fact = step.save.find(candidate => candidate.id === id);
+    if (fact === undefined) {
+        throw new Error(`The batch's new list names fact ${id}, which the batch does not carry.`);
+    }
+    return fact;
 }

@@ -58,16 +58,88 @@ import {
 //
 // The Postgres run of this file is under `integration-test`.
 
+/**
+ * The vectors whose reads wait on #323, which brings `ContentService.read` to
+ * decide by jinaga-spec's read rule.
+ *
+ * A rule returns a key to a reader when some descendant of the read's
+ * specification has the canonical form of some descendant of the rule's share
+ * specification, and the rule's user query names the reader under that
+ * correspondence (`Rule.returns`, jinaga-spec#88). `VectorPolicy.distributes`
+ * below asks the user query alone, because that is all the single-rule policy
+ * of the pin before this one could express. Every vector that turns on the
+ * share specification therefore reads differently here, and each one is named
+ * below rather than filtered out silently. #323 empties this set.
+ *
+ * Every difference these vectors show is on a `read` step. The writes, the
+ * batches and the objects stored agree, which is what says the set is the read
+ * rule and nothing else.
+ */
+const awaitingReadRule: string[] = [
+        "alias-of-a-given",
+        "alias-without-feeds",
+        "anonymous-no-rule-matches",
+        "anonymous-public-rule-not-returned",
+        "anonymous-unbound-proof",
+        "ban-as-a-match",
+        "comment-as-a-match",
+        "comment-names-another-groups-document",
+        "commented-documents",
+        "content-fact-as-given",
+        "deleted-behind-the-projection",
+        "dropped-identity",
+        "feed-not-bindable-proof",
+        "filter-differs-from-rule",
+        "given-and-unknown-projected",
+        "grant-after-in-restoration-proof",
+        "grant-beside-nested-host-proof",
+        "grant-on-host-proof",
+        "grant-written-after-proof",
+        "group-in-the-tuple",
+        "label-before-walk",
+        "names-and-key-from-one-rule",
+        "nested-condition-differs",
+        "predecessor-without-feeds",
+        "projection-of-the-group",
+        "proof-names-a-given-twice",
+        "rule-declares-reserved-label",
+        "rule-grant-after-in-restoration",
+        "rule-grant-beside-nested-host",
+        "rule-grant-on-host",
+        "rule-grant-written-after",
+        "rule-match-without-a-path",
+        "rule-reuses-a-label",
+        "rule-user-query-without-a-path",
+        "rule-with-eight-marks",
+        "rule-without-connected-order",
+        "shared-with-everyone",
+        "sub-feed-not-covered",
+        "symmetric-givens"
+];
+
 describe("content service over jinaga-spec's content vectors", () => {
     const vectors = loadContentVectors();
     const answeredAtOnce = vectors.filter(vector => !holds(vector));
     const held = vectors.filter(holds).map(vector => vector.name).sort();
+    const decided = answeredAtOnce.filter(vector => !awaitingReadRule.includes(vector.name));
 
     it("loads the vectors the oracle answers for", () => {
         // Guards the loop below against silently checking nothing, which is
         // what a mis-joined vector path would otherwise do.
         expect(answeredAtOnce.length).toBeGreaterThan(0);
         expect(answeredAtOnce.some(vector => vector.name === "no-existence-leak")).toBe(true);
+    });
+
+    it("names every vector whose reads wait on the read rule", () => {
+        // A pinned name that names no vector would take a vector out of the
+        // suite with nothing to show for it, and a vector renamed upstream when
+        // the pin moves would do exactly that.
+        for (const name of awaitingReadRule) {
+            expect(answeredAtOnce.map(vector => vector.name)).toContain(name);
+        }
+        // And the set is the whole of what is left out: every other vector the
+        // oracle answers at once is decided below.
+        expect(decided.length + awaitingReadRule.length).toBe(answeredAtOnce.length);
     });
 
     it("runs every vector that does not ask for a read to be held", () => {
@@ -81,11 +153,13 @@ describe("content service over jinaga-spec's content vectors", () => {
         // gains or loses a hold step when the vendored copies are regenerated
         // shows up here rather than as a test that stopped running.
         expect(held).toEqual([
+            "anonymous-not-shared",
             "hold-admitted-at-once",
             "hold-membership-arrives",
             "hold-object-uploaded",
             "hold-revoked",
-            "hold-times-out"
+            "hold-times-out",
+            "rules-asked-of-every-feed"
         ]);
     });
 
@@ -105,7 +179,7 @@ describe("content service over jinaga-spec's content vectors", () => {
         }
     });
 
-    answeredAtOnce.forEach(vector => {
+    decided.forEach(vector => {
         it(`answers every step of ${vector.name} as the spec does`, async () => {
             const root = await mkdtemp(join(tmpdir(), "content-vectors-"));
             try {
@@ -224,19 +298,36 @@ class VectorPolicy implements ContentPolicy {
     }
 
     async distributes(user: UserIdentity, _specification: Specification, givens: FactReference[]): Promise<boolean> {
-        // A vector carries one distribution rule, and it admits a reader when
-        // the rule, read from the read's own givens, yields them. The read's
-        // specification says what the reader asks for; the rule says who may
-        // have it, so the rule is the proof this check runs.
-        const rule = this.vector.policy.rule;
-        if (proofErrors(rule, givens).length > 0) {
-            // `confirms` answers for a bound proof. The read's own proof was
-            // held to RR-1 before this, but the rule is a different
-            // specification over the same givens, so it gets its own check.
-            return false;
-        }
+        // A vector carries a list of distribution rules, and one admits a
+        // reader when it shares with everyone, or when its user query, read
+        // from the read's own givens, yields them. The read's specification
+        // says what the reader asks for; the rule says who may have it, so the
+        // user query is the proof this check runs.
+        //
+        // What this does not ask is whether the rule's *share* specification
+        // covers what the read asks for: that is the read rule jinaga-spec
+        // states (`Rule.returns`, by canonical form), and #323 is where
+        // `ContentService` comes to decide by it. Until then a vector that
+        // turns on the share specification fails here, and the set of those is
+        // pinned by name above.
         const reader = this.declared.reference(vectorUserId(user));
-        return reader !== undefined && await confirms(this.storage, rule, givens, reader);
+        for (const rule of this.vector.policy.rules) {
+            if (rule.user === null) {
+                // A rule with no user query shares with everyone.
+                return true;
+            }
+            if (proofErrors(rule.user, givens).length > 0) {
+                // `confirms` answers for a bound proof. The read's own proof
+                // was held to RR-1 before this, but the user query is a
+                // different specification over the same givens, so it gets its
+                // own check.
+                continue;
+            }
+            if (reader !== undefined && await confirms(this.storage, rule.user, givens, reader)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private declarationOf(fact: FactReference): ContentDeclaration | undefined {

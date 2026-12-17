@@ -1,0 +1,122 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}],
+   "new": [100, 101, 102, 1, 2, 40, 41],
+   "idsUnique": true,
+   "closed": true},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}],
+   "new": [10],
+   "idsUnique": true,
+   "closed": true},
+  {"write": {"user": 100, "key": 10, "bytes": "plan"},
+   "expected": {"status": 201, "code": "stored"}},
+  {"read": {"user": 100, "key": 10, "givens": [1]},
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "T6, jinaga-spec#104",
+ "policy":
+ {"writers":
+  [{"user": 100, "fact": 10},
+   {"user": 100, "fact": 12},
+   {"user": 100, "fact": 13},
+   {"user": 100, "fact": 14},
+   {"user": 100, "fact": 19},
+   {"user": 100, "fact": 20},
+   {"user": 100, "fact": 21},
+   {"user": 101, "fact": 11}],
+  "rules":
+  [{"userText": null,
+    "user": null,
+    "shareText":
+    "(g: Group, u: Jinaga.User) {\n    d: Document [\n        d->group: Group = g\n    ]\n    a: Author [\n        a->user: Jinaga.User = u\n        !E {\n            x: Ban [\n                x->author: Author = a\n            ]\n        }\n    ]\n} => d\n",
+    "share":
+    {"projection": {"type": "fact", "label": "d"},
+     "matches":
+     [{"unknown": {"type": "Document", "name": "d"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]},
+      {"unknown": {"type": "Author", "name": "a"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+         "labelRight": "u"},
+        {"type": "existential",
+         "matches":
+         [{"unknown": {"type": "Ban", "name": "x"},
+           "conditions":
+           [{"type": "path",
+             "rolesRight": [],
+             "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+             "labelRight": "a"}]}],
+         "exists": false}]}],
+     "given":
+     [{"label": {"type": "Group", "name": "g"}, "conditions": []},
+      {"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]},
+    "refusal": null,
+    "normalForm":
+    {"projection": {"type": "composite", "components": []},
+     "matches":
+     [{"unknown": {"type": "Author", "name": "u_0"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+         "labelRight": "u"},
+        {"type": "existential",
+         "matches":
+         [{"unknown": {"type": "Ban", "name": "u_2"},
+           "conditions":
+           [{"type": "path",
+             "rolesRight": [],
+             "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+             "labelRight": "u_0"}]}],
+         "exists": false}]},
+      {"unknown": {"type": "Document", "name": "u_1"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]}],
+     "given":
+     [{"label": {"type": "Group", "name": "g"}, "conditions": []},
+      {"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]}}],
+  "content":
+  [{"maxLength": 100, "hash": "#plan", "fact": 10},
+   {"maxLength": 100, "hash": "#plan", "fact": 11},
+   {"maxLength": 4, "hash": "#notes!", "fact": 12},
+   {"maxLength": 100, "hash": "#minutes", "fact": 13},
+   {"maxLength": 100, "hash": "#memo", "fact": 14},
+   {"maxLength": 100, "hash": "#rev", "fact": 19},
+   {"maxLength": 100, "hash": "#note", "fact": 21}]},
+ "name": "rule-without-connected-order",
+ "expected": {"objects": [{"key": 10, "bytes": "plan"}]},
+ "description":
+ "The rule shares, with everyone, a group's documents beside a user's authors not banned. Nothing joins a document to an author, so in either order the feed of both is a product: until jinaga-spec#165 T15 the rule had no writing that connected every feed, and a loader refused the policy as not connectable. Cut at what each condition depends on, the ban's feed holds only the author and the ban, joined, and the rule keeps it, dropping the product (`Rule.feeds`). The share is well formed and rooted, so the policy loads (`refusal` null, `Rule.check`). The content read matches rules by their canonical forms, and Alice's proof, a group's documents, has another: 403."}

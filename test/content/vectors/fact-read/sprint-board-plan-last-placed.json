@@ -1,0 +1,171 @@
+{"text":
+ "(p: Project, s: Sprint) {\n    t: Task [\n        t->project: Project = p\n        !E {\n            f: Freeze [\n                f->sprint: Sprint = s\n            ]\n        }\n        !E {\n            d: Done [\n                d->task: Task = t\n            ]\n        }\n    ]\n    l: Plan [\n        l->project: Project = p\n        l->sprint: Sprint = s\n    ]\n} => t\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save": [{"type": "Project", "predecessors": [], "id": 70}]},
+  {"save": [{"type": "Sprint", "predecessors": [], "id": 71}]},
+  {"save":
+   [{"type": "Plan",
+     "predecessors":
+     [{"role": "project", "id": 70}, {"role": "sprint", "id": 71}],
+     "id": 72}]},
+  {"save":
+   [{"type": "Task",
+     "predecessors": [{"role": "project", "id": 70}],
+     "id": 73}]},
+  {"read": {"user": 100, "givens": [70, 71]},
+   "feeds":
+   [{"text":
+     "(s: Sprint) {\n    given: Sprint [\n        given = s\n    ]\n    f: Freeze [\n        f->sprint: Sprint = s\n    ]\n}\n",
+     "givens": [71],
+     "expected": {"tuples": [], "status": 200, "code": "ok"}},
+    {"text":
+     "(p: Project, s: Sprint) {\n    given: Sprint [\n        given = s\n        !E {\n            f: Freeze [\n                f->sprint: Sprint = s\n            ]\n        }\n    ]\n    t: Task [\n        t->project: Project = p\n    ]\n    d: Done [\n        d->task: Task = t\n    ]\n}\n",
+     "givens": [70, 71],
+     "expected": {"status": 400, "code": "bad_request"}},
+    {"text":
+     "(p: Project, s: Sprint) {\n    given: Sprint [\n        given = s\n        !E {\n            f: Freeze [\n                f->sprint: Sprint = s\n            ]\n        }\n    ]\n    t: Task [\n        t->project: Project = p\n        !E {\n            d: Done [\n                d->task: Task = t\n            ]\n        }\n    ]\n    l: Plan [\n        l->project: Project = p\n        l->sprint: Sprint = given\n    ]\n}\n",
+     "givens": [70, 71],
+     "expected": {"status": 400, "code": "bad_request"}}],
+   "expected": {"status": 400, "code": "bad_request"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "t"},
+  "matches":
+  [{"unknown": {"type": "Task", "name": "t"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Project", "name": "project"}],
+      "labelRight": "p"},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Freeze", "name": "f"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Sprint", "name": "sprint"}],
+          "labelRight": "s"}]}],
+      "exists": false},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Done", "name": "d"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Task", "name": "task"}],
+          "labelRight": "t"}]}],
+      "exists": false}]},
+   {"unknown": {"type": "Plan", "name": "l"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Project", "name": "project"}],
+      "labelRight": "p"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Sprint", "name": "sprint"}],
+      "labelRight": "s"}]}],
+  "given":
+  [{"label": {"type": "Project", "name": "p"}, "conditions": []},
+   {"label": {"type": "Sprint", "name": "s"}, "conditions": []}]},
+ "source": "jinaga-spec#165",
+ "rules":
+ [{"userText": null,
+   "user": null,
+   "shareText":
+   "(p: Project, s: Sprint) {\n    t: Task [\n        t->project: Project = p\n        !E {\n            f: Freeze [\n                f->sprint: Sprint = s\n            ]\n        }\n        !E {\n            d: Done [\n                d->task: Task = t\n            ]\n        }\n    ]\n    l: Plan [\n        l->project: Project = p\n        l->sprint: Sprint = s\n    ]\n} => t\n",
+   "share":
+   {"projection": {"type": "fact", "label": "t"},
+    "matches":
+    [{"unknown": {"type": "Task", "name": "t"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Project", "name": "project"}],
+        "labelRight": "p"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Freeze", "name": "f"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Sprint", "name": "sprint"}],
+            "labelRight": "s"}]}],
+        "exists": false},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Done", "name": "d"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Task", "name": "task"}],
+            "labelRight": "t"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Plan", "name": "l"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Project", "name": "project"}],
+        "labelRight": "p"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Sprint", "name": "sprint"}],
+        "labelRight": "s"}]}],
+    "given":
+    [{"label": {"type": "Project", "name": "p"}, "conditions": []},
+     {"label": {"type": "Sprint", "name": "s"}, "conditions": []}]},
+   "refusal": "grantAfter",
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Plan", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Project", "name": "project"}],
+        "labelRight": "p"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Sprint", "name": "sprint"}],
+        "labelRight": "s"}]},
+     {"unknown": {"type": "Task", "name": "u1"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Project", "name": "project"}],
+        "labelRight": "p"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Done", "name": "u2"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Task", "name": "task"}],
+            "labelRight": "u1"}]}],
+        "exists": false},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Freeze", "name": "u3"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Sprint", "name": "sprint"}],
+            "labelRight": "s"}]}],
+        "exists": false}]}],
+    "given":
+    [{"label": {"type": "Project", "name": "p"}, "conditions": []},
+     {"label": {"type": "Sprint", "name": "s"}, "conditions": []}]}}],
+ "name": "sprint-board-plan-last-placed",
+ "description":
+ "The sprint board of `sprint-board-placed` with the plan written after the task (`sprintBoard true`, jinaga-spec#165 T14, example 1'), as rule and read. Written so, the read's feeds cut as written are products, so `isConnectedDeep` of the placed form, which also asks the feeds cut as written to be joined, refused it; `Proof.bound` asks the placed form only that every descendant be connected (`isConnectedEach`) and its feed form's feeds be joined, which they are once the freeze moves to a gate bound to the sprint. Alice was served the task. Since cut G (jinaga-spec#165 T18b) the proof is refused with 400: the plan joins the sprint, which the task does not reach, so it is a grant of the task, written after it (`isGrantsBefore`)."}
