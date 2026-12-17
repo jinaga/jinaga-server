@@ -87,6 +87,7 @@ export interface CreationAuthorizer {
 import { instanceKey } from "../feeds/feed-identity";
 import { Keystore } from "../keystore";
 import { DistributedFactCache } from "./distributed-fact-cache";
+import { projectsOutputs } from "./read-projection";
 
 function factKey(reference: FactReference): string {
     return `${reference.type}:${reference.hash}`;
@@ -162,12 +163,31 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async read(userIdentity: UserIdentity | null, start: FactReference[], specification: Specification) {
         if (this.distributionEngine) {
+            // Break the specification into feeds and check distribution.
+            const feeds = buildFeeds(specification);
+            // Two checks read the specification alone, so they run before the
+            // user fact is resolved and before any store read. Their refusal
+            // is the same for every reader and reveals nothing about what this
+            // replica holds (#321).
+            //
+            // `canDistributeToAll` fails only when some feed fails, so a
+            // specification that builds no feed passed it with no rule asked.
+            if (feeds.length === 0) {
+                throw new Forbidden("The specification has no feeds, so no distribution rule governs what it returns.");
+            }
+            // A feed is built only for a match that finds successors, so a
+            // projection can name a fact no feed delivers: a given, a label
+            // the matches equate with one, or one reached by walking to a
+            // predecessor. `projectsOutputs` is the check jinaga-spec proves
+            // admits only a fact bound to a label that is not an input, or an
+            // ancestor of one.
+            if (!projectsOutputs(specification)) {
+                throw new Forbidden("The specification projects a fact that no feed delivers.");
+            }
             const userReference: FactReference | null = userIdentity
                 ? await this.keystore.getUserFact(userIdentity)
                 : null;
             const namedStart = namedStartOf(specification, start);
-            // Break the specification into feeds and check distribution.
-            const feeds = buildFeeds(specification);
             const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
             if (canDistribute.type === "failure") {
                 throw new Forbidden(canDistribute.reason);
