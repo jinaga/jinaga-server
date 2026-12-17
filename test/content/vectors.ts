@@ -370,19 +370,23 @@ export function loadContentHashVectors(): ContentHashVector[] {
     return loadDirectory<ContentHashVector>(contentHashDirectory);
 }
 
+/** Why a content vector is left out of the replay. */
+export type NotReplayedReason = "read-rule" | "mistyped-key";
+
 /**
- * The content vectors whose reads wait on the read rule (#323), by name.
+ * The content vectors the replay leaves out, each by the reason it is left
+ * out for.
  *
  * The list is a file of its own because two runs hold it to the same set: the
  * Jest run in `contentVectorsSpec.ts` and the Postgres run in
  * `integration-test/jinaga-test/content-service.test.js`, which is plain
  * JavaScript in its own image and cannot import this module. `run.sh` copies
  * `test/content` into that image, so both read this one file rather than two
- * copies of it (Constitution, Article 4). `contentVectorsSpec.ts` carries why
- * each name is on it.
+ * copies of it (Constitution, Article 4). `contentVectorsSpec.ts` carries what
+ * each reason means.
  */
-export function loadVectorsAwaitingReadRule(): string[] {
-    return JSON.parse(readFileSync(join(__dirname, "vectors-awaiting-read-rule.json"), "utf8"));
+export function loadVectorsNotReplayed(): { [name: string]: NotReplayedReason } {
+    return JSON.parse(readFileSync(join(__dirname, "vectors-not-replayed.json"), "utf8"));
 }
 
 /** Every fact read vector, by file name. */

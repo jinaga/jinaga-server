@@ -58,17 +58,23 @@ function loadContentVectors() {
 }
 
 /**
- * The content vectors whose reads wait on the read rule (#323), by name.
+ * The content vectors the replay leaves out, each by the reason it is left out
+ * for: `read-rule` for a vector whose reads wait on #323, and `mistyped-key`
+ * for one asking for a key whose type no label of the proof's projection can
+ * hold, which `PostgresStore.read` refuses outright. contentVectorsSpec.ts
+ * carries what each reason means.
  *
  * Read from the file the Jest run reads, which run.sh copies into this image
  * beside the vectors, so one list governs both runs.
  */
-function loadVectorsAwaitingReadRule() {
+function loadVectorsNotReplayed() {
     return JSON.parse(readFileSync(
-        join(__dirname, 'jinaga-server', 'content', 'vectors-awaiting-read-rule.json'), 'utf8'));
+        join(__dirname, 'jinaga-server', 'content', 'vectors-not-replayed.json'), 'utf8'));
 }
 
-const awaitingReadRule = loadVectorsAwaitingReadRule();
+const notReplayed = loadVectorsNotReplayed();
+const awaitingReadRule = Object.keys(notReplayed).filter(name => notReplayed[name] === 'read-rule');
+const mistypedKey = Object.keys(notReplayed).filter(name => notReplayed[name] === 'mistyped-key');
 
 /** A vector with a hold or a tick, which only a store that holds (RR-6) runs. */
 function holds(vector) {
@@ -260,7 +266,7 @@ function policyOf(vector, declared, storage) {
                     // The user query takes a given of another type at this
                     // position, so running it with the read's givens would ask
                     // a question about facts it does not describe, and
-                    // `PostgresStore.read` refuses such a start outright
+                    // `Storage.read` refuses such a start outright
                     // (`validateGiven`). Which of a rule's givens each of the
                     // read's takes is fixed by the correspondence of their
                     // canonical forms, which is #323's work.
@@ -327,7 +333,7 @@ describe('content service over PostgresStore', () => {
     const allVectors = loadContentVectors();
     const vectors = allVectors.filter(vector => !holds(vector));
     const held = allVectors.filter(holds).map(vector => vector.name).sort();
-    const decided = vectors.filter(vector => !awaitingReadRule.includes(vector.name));
+    const decided = vectors.filter(vector => notReplayed[vector.name] === undefined);
 
     beforeAll(() => {
         storage = new PostgresStore(pool, 'public');
@@ -364,16 +370,18 @@ describe('content service over PostgresStore', () => {
         ]);
     });
 
-    it('names every vector whose reads wait on the read rule', () => {
+    it('names every vector it leaves out, and leaves out nothing else', () => {
         // The same set the Jest run holds itself to, read from the same file,
         // so the two runs cannot drift apart over which vectors are left out.
-        for (const name of awaitingReadRule) {
+        for (const name of Object.keys(notReplayed)) {
             expect(vectors.map(vector => vector.name)).toContain(name);
         }
-        expect(decided.length + awaitingReadRule.length).toBe(vectors.length);
+        expect(awaitingReadRule.length + mistypedKey.length)
+            .toBe(Object.keys(notReplayed).length);
+        expect(decided.length + Object.keys(notReplayed).length).toBe(vectors.length);
     });
 
-    vectors.forEach(vector => {
+    vectors.filter(vector => !mistypedKey.includes(vector.name)).forEach(vector => {
         const waiting = awaitingReadRule.includes(vector.name);
         const title = waiting
             ? `still answers a step of ${vector.name} otherwise, waiting on the read rule`

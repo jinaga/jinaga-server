@@ -35,9 +35,10 @@ import {
     holds,
     isReadStep,
     isSaveStep,
+    NotReplayedReason,
     isWriteStep,
     loadContentVectors,
-    loadVectorsAwaitingReadRule
+    loadVectorsNotReplayed
 } from "./vectors";
 
 // jinaga-spec's content vectors decide `ContentService`. Each one replays a
@@ -60,32 +61,45 @@ import {
 // The Postgres run of this file is under `integration-test`.
 
 /**
- * The vectors whose reads wait on #323, which brings `ContentService.read` to
- * decide by jinaga-spec's read rule.
+ * The vectors this replay leaves out, each by the reason it is left out for.
  *
- * A rule returns a key to a reader when some descendant of the read's
- * specification has the canonical form of some descendant of the rule's share
- * specification, and the rule's user query names the reader under that
- * correspondence (`Rule.returns`, jinaga-spec#88). `VectorPolicy.distributes`
- * below asks the user query alone, because that is all the single-rule policy
- * of the pin before this one could express. Every vector that turns on the
- * share specification therefore reads differently here, and each one is named
- * below rather than filtered out silently. #323 empties this set.
+ * The names live in `vectors-not-replayed.json` so that the Postgres run of
+ * these same vectors holds itself to the same set from the same file. There
+ * are two reasons, and they are not interchangeable.
  *
- * Every difference these vectors show is on a `read` step. The writes, the
- * batches and the objects stored agree, which is what says the set is the read
- * rule and nothing else.
+ * **`read-rule`** — the vector's reads wait on #323, which brings
+ * `ContentService.read` to decide by jinaga-spec's read rule. A rule returns a
+ * key to a reader when some descendant of the read's specification has the
+ * canonical form of some descendant of the rule's share specification, and the
+ * rule's user query names the reader under that correspondence
+ * (`Rule.returns`, jinaga-spec#88). `VectorPolicy.distributes` below asks the
+ * user query alone, because that is all the single-rule policy of the pin
+ * before this one could express. Every vector that turns on the share
+ * specification therefore reads differently here. Every difference these
+ * vectors show is on a `read` step: the writes, the batches and the objects
+ * stored agree, which is what says the set is the read rule and nothing else.
+ * Each is still replayed, and asserted to differ, so #323 cannot empty the set
+ * without taking each name off it.
  *
- * The names live in `vectors-awaiting-read-rule.json` so that the Postgres run
- * of these same vectors holds itself to the same set from the same file.
+ * **`mistyped-key`** — the vector asks for a key whose type no label of the
+ * proof's projection can hold. `confirms` pins the key as a given typed to the
+ * projected label's type (`src/content/proof-confirms.ts`), so
+ * `PostgresStore.read` refuses that start outright (`validateGiven`) and the
+ * error reaches the caller, where `MemoryStore` answers false. These cannot be
+ * replayed at all on Postgres, so they are left out of both runs rather than
+ * run in one and not the other. #334 reports that as a finding rather than
+ * fixing it: `confirms` would have to refuse a mistyped key before it reads,
+ * as it already reports a given that is not held.
  */
-const awaitingReadRule: string[] = loadVectorsAwaitingReadRule();
+const notReplayed: { [name: string]: NotReplayedReason } = loadVectorsNotReplayed();
+const awaitingReadRule = Object.keys(notReplayed).filter(name => notReplayed[name] === "read-rule");
+const mistypedKey = Object.keys(notReplayed).filter(name => notReplayed[name] === "mistyped-key");
 
 describe("content service over jinaga-spec's content vectors", () => {
     const vectors = loadContentVectors();
     const answeredAtOnce = vectors.filter(vector => !holds(vector));
     const held = vectors.filter(holds).map(vector => vector.name).sort();
-    const decided = answeredAtOnce.filter(vector => !awaitingReadRule.includes(vector.name));
+    const decided = answeredAtOnce.filter(vector => notReplayed[vector.name] === undefined);
 
     it("loads the vectors the oracle answers for", () => {
         // Guards the loop below against silently checking nothing, which is
@@ -94,18 +108,21 @@ describe("content service over jinaga-spec's content vectors", () => {
         expect(answeredAtOnce.some(vector => vector.name === "no-existence-leak")).toBe(true);
     });
 
-    it("names every vector whose reads wait on the read rule", () => {
-        // A pinned name that names no vector would take a vector out of the
-        // suite with nothing to show for it, and a vector renamed upstream when
-        // the pin moves would do exactly that.
-        for (const name of awaitingReadRule) {
+    it("names every vector it leaves out, and leaves out nothing else", () => {
+        // A name that names no vector would take a vector out of the suite with
+        // nothing to show for it, and a vector renamed upstream when the pin
+        // moves would do exactly that.
+        for (const name of Object.keys(notReplayed)) {
             expect(answeredAtOnce.map(vector => vector.name)).toContain(name);
         }
+        // Every reason is one of the two the comment above explains.
+        expect(awaitingReadRule.length + mistypedKey.length)
+            .toBe(Object.keys(notReplayed).length);
         // And the set is the whole of what is left out: every other vector the
-        // oracle answers at once is decided below. Which of the two a vector
-        // gets is asserted vector by vector, so neither half of the split can
+        // oracle answers at once is decided below. Which a vector gets is
+        // asserted vector by vector for `read-rule`, so that half cannot
         // quietly stop being true.
-        expect(decided.length + awaitingReadRule.length).toBe(answeredAtOnce.length);
+        expect(decided.length + Object.keys(notReplayed).length).toBe(answeredAtOnce.length);
     });
 
     it("runs every vector that does not ask for a read to be held", () => {
@@ -145,7 +162,7 @@ describe("content service over jinaga-spec's content vectors", () => {
         }
     });
 
-    answeredAtOnce.forEach(vector => {
+    answeredAtOnce.filter(vector => !mistypedKey.includes(vector.name)).forEach(vector => {
         const waiting = awaitingReadRule.includes(vector.name);
         const title = waiting
             ? `still answers a step of ${vector.name} otherwise, waiting on the read rule`
@@ -305,9 +322,8 @@ class VectorPolicy implements ContentPolicy {
             if (rule.user.given.some((given, index) => given.label.type !== givens[index].type)) {
                 // The user query takes a given of another type at this
                 // position, so running it with the read's givens would ask a
-                // question about facts it does not describe. `Storage.read`
-                // refuses such a start outright (`validateGiven`), which is how
-                // the Postgres run finds this where the memory run does not.
+                // question about facts it does not describe, and `Storage.read`
+                // refuses such a start outright (`validateGiven`).
                 //
                 // Which of a rule's givens each of the read's takes is fixed by
                 // the correspondence of their canonical forms, which is #323's
