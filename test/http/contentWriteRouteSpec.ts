@@ -491,7 +491,7 @@ describe("the content route's place in JinagaServer.create", () => {
     // Content configured without a keystore would run open, and openness would
     // arrive implicitly: `createKeystore` answers `null`, `createAuthorization`
     // installs the no-op whose `mayCreate` returns `true` for every user and
-    // whose `verifyDistributionOrIntersect` succeeds for every specification,
+    // whose `decideDistribution` answers authorized for every specification,
     // and the host is told nothing. `create` refuses rather than starting
     // there. Either setting alone is refused too, so the answer depends on the
     // keystore and not on which half of the content configuration is present.

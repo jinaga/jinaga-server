@@ -6,7 +6,6 @@ import {
     AuthorizationRules,
     ContentDeclarations,
     DistributionRules,
-    FactFeed,
     FactManager,
     FactReference,
     FeedCache,
@@ -37,7 +36,7 @@ import { Pool } from "pg";
 
 import { AuthenticationDevice } from "./authentication/authentication-device";
 import { AuthenticationSession } from "./authentication/authentication-session";
-import { AuthorizationKeystore, CreationAuthorizer, DistributionBranchesResult, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
+import { AuthorizationKeystore, CreationAuthorizer, FeedDistributionDecision, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
 import { ConfiguredContentPolicy } from "./content/content-policy";
 import { ContentPolicy, ContentService } from "./content/content-service";
 import { DeclaredContentPolicy } from "./content/declared-content-policy";
@@ -221,7 +220,7 @@ function validateContentDeclarations(
  * Without `pgKeystore`, `createKeystore` returns `null` and
  * `createAuthorization` installs {@link AuthorizationNoOpWithSubscriptions},
  * whose `mayCreate` answers `true` for every user and whose
- * `verifyDistributionOrIntersect` succeeds for every specification. Content
+ * `decideDistribution` answers authorized for every specification. Content
  * served over that would admit any caller's upload and hand any reader an
  * object, and it would arrive implicitly: a host that configured content and
  * forgot the keystore would be told nothing.
@@ -386,22 +385,18 @@ function createKeystore(config: JinagaServerConfig, pools: { [uri: string]: Pool
 }
 
 class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements SubscriptionAuthorizer, CreationAuthorizer {
-    async verifyDistributionOrIntersect(
+    async decideDistribution(
         _userIdentity: UserIdentity | null,
-        specification: Specification,
-        namedStart: ReferencesByName
-    ): Promise<DistributionBranchesResult> {
-        const start = specification.given.map(g => namedStart[g.label.name]);
-        return { type: "success", branches: [{ start, specification }] };
+        _specification: Specification,
+        _namedStart: ReferencesByName
+    ): Promise<FeedDistributionDecision> {
+        return { decision: "authorized", reason: "No distribution rules are configured." };
     }
 
-    feedPreVerified(
-        userIdentity: UserIdentity | null,
-        specification: Specification,
-        start: FactReference[],
-        bookmark: string
-    ): Promise<FactFeed> {
-        return this.feed(userIdentity!, specification, start, bookmark);
+    // No distribution rules are configured, so no page is ever refused and
+    // nothing has to wake a refused session.
+    distributionUserFactTypes(): string[] {
+        return [];
     }
 
     async feedWithDistribution(

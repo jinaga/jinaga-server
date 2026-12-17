@@ -5,7 +5,6 @@ import {
     buildFeeds,
     computeObjectHash,
     Declaration,
-    DistributionDenialCode,
     FactEnvelope,
     FactManager,
     FactRecord,
@@ -34,7 +33,7 @@ import {
     UserIdentity,
     verifyEnvelopes
 } from "jinaga";
-import { CreationAuthorizer, DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
+import { CreationAuthorizer, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
 import { ContentService, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
@@ -448,10 +447,6 @@ function startReferences(feedDefinition: FeedObject): FactReference[] {
     return feedDefinition.feed.given.map(g => feedDefinition.namedStart[g.label.name]);
 }
 
-function subscriptionOwnerKey(userIdentity: UserIdentity | null): string | null {
-    return userIdentity ? `${userIdentity.provider}|${userIdentity.id}` : null;
-}
-
 function serializeUserIdentity(user: RequestUser | null): UserIdentity | null {
     if (!user) {
         return null;
@@ -552,15 +547,6 @@ export interface RequestUser {
 
 export class HttpRouter {
     handler: Handler;
-    // Map from feed hash → owning user key, for feeds the server cleared
-    // via intersection. The cached spec self-filters by the lifted auth
-    // condition (the requesting user's fact is baked into start), so it
-    // is safe to skip the per-query distribution check — but ONLY for
-    // the same user who originally requested the subscription. Another
-    // authenticated user who somehow obtained the hash must go through
-    // the normal authorization.feed path, which will deny their request
-    // since the intersected spec is not authorizable in its own right.
-    private intersectedFeedOwners = new Map<string, string | null>();
 
     constructor(
         private factManager: FactManager,
@@ -809,22 +795,21 @@ export class HttpRouter {
                 [g.label.name]: start[index]
             }), {} as ReferencesByName);
 
-            // Resolve distribution. When the user is not authorized for the
-            // original spec but the distribution rules can rewrite it via
-            // intersection (jinaga.js#130), accept the subscription with
-            // empty results and let the inverse engine activate it later.
+            // Accept the subscription whatever the rules say about it today,
+            // and report what they say. Even when no rule applies at all, the
+            // per-page check inside streamFeed / feed answers "denied" and
+            // keeps the stream alive, so the client can be served the moment a
+            // rule names it. Failing /feeds here would force the client onto a
+            // re-subscribe poll loop.
             //
-            // Even when no rule applies at all, accept the subscription:
-            // the per-query distribution check inside streamFeed /
-            // feed returns "denied" and keeps the stream alive so the
-            // client can be notified the moment the authorizing fact
-            // arrives. Failing /feeds here would force the client to
-            // re-subscribe on a poll loop.
+            // The subscription registers the specification's own feeds. The
+            // reader is not part of them, and nothing about this decision
+            // reaches the page read: every page of every feed is read through
+            // `feedWithDistribution`, which checks that page for the reader
+            // who asks for it (issue #333).
             const userIdentity = serializeUserIdentity(user);
-            const intersectResult = await this.authorization.verifyDistributionOrIntersect(userIdentity, specification, namedStart);
-            let branches: DistributionIntersectionBranch[];
-            let intersected: boolean;
-            if (intersectResult.type === "denied") {
+            const distribution = await this.authorization.decideDistribution(userIdentity, specification, namedStart);
+            if (distribution.decision === "denied") {
                 // Structured, dashboard-observable signal that a feed was
                 // registered without an applicable distribution rule (issue
                 // #168 S3). The metric name is stable so a backend sees
@@ -834,93 +819,32 @@ export class HttpRouter {
                 // distinguishable from auth states (principal-excluded /
                 // not-authenticated) in CI and dashboards without grepping
                 // logs. The human-readable line is retained for correlation.
-                Trace.metric("distribution.unmatched", { [intersectResult.code]: 1 });
-                Trace.warn(`/feeds accepting spec without applicable distribution rule (${intersectResult.code}): ${intersectResult.reason}`);
-                branches = [{ start, specification }];
-                intersected = false;
-            } else {
-                branches = intersectResult.branches;
-                intersected = branches.length !== 1 || branches[0].specification !== specification;
+                Trace.metric("distribution.unmatched", { [distribution.code]: 1 });
+                Trace.warn(`/feeds accepting spec without applicable distribution rule (${distribution.code}): ${distribution.reason}`);
             }
 
             // Classify the spec's distribution decision once; it applies to
             // every feed hash the spec produces (issue #168 S1). Registration
             // and keep-alive are unchanged — reactive and denied feeds are
             // still accepted and served exactly as before; this only reports
-            // the decision. `reactive` is authorized-via-intersection: denied
-            // now, self-heals when the authorizing fact arrives.
+            // the decision.
             //
-            // S2: the decision is recomputed from verifyDistributionOrIntersect
-            // on every POST /feeds — it is NOT cached by feed hash — so a
-            // repeated request always returns the correct *per-user* decision.
-            // This matters because a non-intersected feed hash is shared across
-            // users (it excludes the requester's identity): the same hash is
+            // S2: the decision is recomputed on every POST /feeds — it is NOT
+            // cached by feed hash — so a repeated request always returns the
+            // correct *per-user* decision. A feed hash is shared across users,
+            // since it excludes the requester's identity: the same hash is
             // `authorized` for a permitted user and `denied` for another, and
-            // a `reactive` decision becomes `authorized` once the authorizing
-            // fact arrives. Caching the FeedDecision by hash would leak one
-            // user's decision to another. addFeeds stays idempotent on the
-            // hash; only the classification is per-request.
-            let decision: FeedDecision["decision"];
-            let decisionCode: DistributionDenialCode | undefined;
-            let decisionReason: string;
-            if (intersectResult.type === "denied") {
-                decision = "denied";
-                decisionCode = intersectResult.code;
-                decisionReason = intersectResult.reason;
-            } else if (intersected) {
-                decision = "reactive";
-                decisionCode = intersectResult.denial?.code;
-                decisionReason = intersectResult.denial?.reason
-                    ?? "Authorized via intersection; awaiting the authorizing fact.";
-            } else {
-                decision = "authorized";
-                decisionCode = undefined;
-                decisionReason = "Distribution authorized.";
-            }
-
-            const ownerKey = subscriptionOwnerKey(userIdentity);
-            const feedHashes: string[] = [];
-            const decisions: FeedDecision[] = [];
-            for (const branch of branches) {
-                const branchNamedStart = branch.specification.given.reduce((map, g, index) => ({
-                    ...map,
-                    [g.label.name]: branch.start[index]
-                }), {} as ReferencesByName);
-                const branchFeeds = buildFeeds(branch.specification);
-                const branchHashes = this.feedCache.addFeeds(branchFeeds, branchNamedStart);
-                feedHashes.push(...branchHashes);
-                for (const hash of branchHashes) {
-                    decisions.push({
-                        feed: hash,
-                        decision,
-                        ...(decisionCode !== undefined ? { code: decisionCode } : {}),
-                        reason: decisionReason
-                    });
-                }
-                if (intersected) {
-                    for (const hash of branchHashes) {
-                        // Bind the hash to its owner so a different
-                        // authenticated user who obtains it cannot reuse
-                        // the cached spec — which carries the original
-                        // owner's user fact in its start — to fetch
-                        // facts authorized for that owner.
-                        //
-                        // The map allows only one owner per hash, which
-                        // relies on the invariant that intersected specs
-                        // bind the requesting user's fact into start —
-                        // making the hash user-specific. If two distinct
-                        // owners ever collide on the same hash, that
-                        // invariant has broken in intersectForSubscribe;
-                        // warn so we notice instead of silently
-                        // overwriting.
-                        const existing = this.intersectedFeedOwners.get(hash);
-                        if (existing !== undefined && existing !== ownerKey) {
-                            Trace.warn(`Intersected feed hash ${hash} re-bound from owner ${existing} to ${ownerKey}; intersection invariant may be broken`);
-                        }
-                        this.intersectedFeedOwners.set(hash, ownerKey);
-                    }
-                }
-            }
+            // a `reactive` decision becomes `authorized` once a rule names the
+            // reader. Caching the FeedDecision by hash would leak one user's
+            // decision to another. addFeeds stays idempotent on the hash; only
+            // the classification is per-request.
+            const feedHashes = this.feedCache.addFeeds(buildFeeds(specification), namedStart);
+            const decisions: FeedDecision[] = feedHashes.map(hash => ({
+                feed: hash,
+                decision: distribution.decision,
+                ...(distribution.code !== undefined ? { code: distribution.code } : {}),
+                reason: distribution.reason
+            }));
 
             return {
                 feeds: feedHashes,
@@ -943,16 +867,9 @@ export class HttpRouter {
         const keys = feedKeys(feedDefinition);
         const startedAt = Date.now();
         try {
-            const cachedOwner = this.intersectedFeedOwners.get(feedHash);
-            const requesterOwner = subscriptionOwnerKey(userIdentity);
-            if (cachedOwner !== undefined && cachedOwner === requesterOwner) {
-                const feed = await this.authorization.feedPreVerified(userIdentity, specification, start, bookmark);
-                return { type: "success", feed };
-            }
-            // For everyone else (different user, anonymous mismatch, or a
-            // non-intersected hash) go through the normal distribution-checked
-            // path. A "denied" result means the streaming / polling caller
-            // serves an empty page and keeps the subscription alive.
+            // One path, for every reader of every feed. A "denied" result
+            // means the streaming / polling caller serves an empty page and
+            // keeps the subscription alive.
             return await this.authorization.feedWithDistribution(userIdentity, specification, start, bookmark);
         }
         finally {
@@ -1049,7 +966,10 @@ export class HttpRouter {
             bookmark,
             connectionId,
             this.feedStreamConfig,
-            this.feedUsage
+            this.feedUsage,
+            // What can change this reader's standing under the rules, so a
+            // refused page is retried when it does (issue #333).
+            this.authorization.distributionUserFactTypes()
         );
 
         stream.done(() => session.dispose());

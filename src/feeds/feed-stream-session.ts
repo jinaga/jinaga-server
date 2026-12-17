@@ -96,6 +96,17 @@ export class FeedStreamSession {
     private needsCycle = false;
     private shuttingDown = false;
 
+    // Whether the last page this session asked for was served. A session that
+    // was not served is the only one a save of a user-specification fact type
+    // has anything to tell, so this is what the wake listeners below read
+    // (issue #333).
+    //
+    // It starts false, before any query has run, and that is not a guess about
+    // the first one: a save that lands while the first query is in flight is
+    // invisible to that query, and gating it on a refusal this session has not
+    // recorded yet would drop the only wake-up it was going to get.
+    private lastQueryServed = false;
+
     private listeners: SpecificationListener[] = [];
     private readonly telemetry: FeedStreamSessionTelemetry = {
         initialPages: 0,
@@ -119,7 +130,13 @@ export class FeedStreamSession {
         // Accounting for what this feed instance costs. A session reports
         // the streaming reads its cycle runs, the time it is open, and the
         // inverse matches its listeners are handed.
-        private readonly feedUsage: FeedAccounting | null = null
+        private readonly feedUsage: FeedAccounting | null = null,
+        // The fact types a distribution rule's user specification reads. A
+        // save of one of them can change which rules name this reader, so it
+        // is what wakes this session when its last page was refused. Empty
+        // where no rule has a user specification, and so nothing can change a
+        // refusal.
+        private readonly wakeFactTypes: string[] = []
     ) {
         this.bookmark = initialBookmark;
         this.config = { ...defaultFeedStreamSessionConfig, ...config };
@@ -145,6 +162,7 @@ export class FeedStreamSession {
         }
         this.registerInverseListeners();
         this.registerAnchorListeners();
+        this.registerDenialWakeListeners();
         // Kick off the initial backfill. Errors are isolated so a failed
         // cycle never rejects the caller's setup path.
         this.wake();
@@ -247,12 +265,14 @@ export class FeedStreamSession {
                 }
                 if (result.type === "denied") {
                     // Distribution denied at query time. Keep the stream
-                    // alive (an authorizing fact may arrive later and wake a
-                    // new cycle) but stop the loop without emitting SYNC,
-                    // since we are not actually caught up.
+                    // alive (a save may later bring this reader within a
+                    // rule and wake a new cycle) but stop the loop without
+                    // emitting SYNC, since we are not actually caught up.
+                    this.lastQueryServed = false;
                     Trace.info(`Feed stream session ${this.connectionId} query denied: ${result.reason}`);
                     break;
                 }
+                this.lastQueryServed = true;
 
                 const feed = result.feed;
                 if (feed.tuples.length > 0) {
@@ -377,6 +397,51 @@ export class FeedStreamSession {
                         matching.flatMap(pr => Object.values(pr.tuple)));
                     this.onInverseMatch(references);
                 });
+            this.listeners.push(listener);
+        }
+    }
+
+    /**
+     * Wake a refused session when a fact arrives that can change which rules
+     * name its reader.
+     *
+     * A session whose page was denied hears nothing from the listeners above:
+     * the feed's own inverses fire for a descendant of its given, and the
+     * anchor listeners fire for the given itself. Neither fires when the fact
+     * that admits the reader — a membership, a role, a restore — is saved,
+     * because that fact is in no feed of the subscription.
+     *
+     * So listen where every save lands, for the fact types a rule's user
+     * specification reads, and let a session that was not served query again.
+     * A save that reaches a session whose last page was served tells it
+     * nothing, because the feed's own inverses already carry what it reads.
+     * One that reaches a session which was not served loses nothing by
+     * querying: the query it then runs is the checked one, so waking more
+     * often than strictly needed costs a query and leaks nothing.
+     *
+     * `wake` is what decides when the cycle runs, so a save that arrives while
+     * a query is in flight goes to it rather than being dropped here: it marks
+     * `needsCycle`, and the cycle that then returns refused starts a fresh one
+     * from its own `finally`. Deciding here that an in-flight query will serve
+     * the page would be a second answer to a question only that query answers.
+     *
+     * The types over-approximate `Policy.wakesFeed`, which reads canonical-
+     * form correspondences that jinaga.js does not export yet. Replacing this
+     * with the proven rule is a later issue.
+     */
+    private registerDenialWakeListeners(): void {
+        for (const type of this.wakeFactTypes) {
+            const wakeSpec: Specification = {
+                given: [{ label: { name: "x", type }, conditions: [] }],
+                matches: [],
+                projection: { type: "fact", label: "x" }
+            };
+            const listener = this.factManager.addSpecificationListener(wakeSpec, async () => {
+                if (this.shuttingDown || this.lastQueryServed) {
+                    return;
+                }
+                this.wake();
+            });
             this.listeners.push(listener);
         }
     }

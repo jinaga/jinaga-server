@@ -220,15 +220,11 @@ describe("late-auth subscription recovery", () => {
         }
     });
 
-    it("does not let another authenticated user reuse an intersected feed hash", async () => {
+    it("serves one feed hash to a permitted reader and denies it to another", async () => {
         const h = await makeHarness();
         const company = new Company(h.creator, "Acme");
         const companyRef = dehydrateFact(company).find(f => f.type === Company.Type)!;
 
-        // Alice (the subscriber) gets an authorizing Administrator and an
-        // existing Office. Without intersection she would already be
-        // authorized — but we want the *cached* intersected hash, so we
-        // build it before saving the Administrator.
         const office = new Office(company, "HQ");
         await h.factManager.save(dehydrateFact(office).map(f => ({ fact: f, signatures: [] })));
 
@@ -240,44 +236,33 @@ describe("late-auth subscription recovery", () => {
             `    ]\n` +
             `} => o`;
 
-        const aliceResponse = await (h.router as any).feeds(h.requestUser, input);
-        const intersectedHash: string = aliceResponse.feeds[0];
-
-        // Now grant Alice the Administrator role so the lifted spec
-        // actually produces rows when queried as Alice.
+        // Grant Alice the Administrator role, so a rule names her as a reader
+        // of the company's offices.
         const admin = new Administrator(company, h.subscriber, new Date("2026-05-27"));
         await h.factManager.save(dehydrateFact(admin).map(f => ({ fact: f, signatures: [] })));
 
-        // Alice can read her own intersected feed and sees the office.
-        const alicePage = await (h.router as any).feed(h.requestUser, { hash: intersectedHash }, {});
-        expect(alicePage.references.some((r: any) => r.type === Office.Type)).toBe(true);
-
-        // Mallory authenticates as a different user, then attempts to
-        // reuse the hash she obtained out of band. She must not be able
-        // to read Alice's data: the cached spec carries Alice's user
-        // fact, so allowing feedPreVerified would leak across users.
-        const malloryIdentity = { provider: "mock", id: "mallory" };
-        // Register Mallory with the keystore so getUserFact succeeds.
-        const malloryKeystore = (h.factManager as any); // unused; just to satisfy types
-        void malloryKeystore;
-        // The harness keystore is private; the lookup happens via the
-        // authorization keystore which the router holds. Re-using the
-        // harness keystore: get a fact for Mallory directly.
-        // (We rely on the keystore being shared with authorization.)
         const malloryRequest: RequestUser = {
-            provider: malloryIdentity.provider,
-            id: malloryIdentity.id,
+            provider: "mock",
+            id: "mallory",
             profile: {} as any
         };
-
-        // First make Mallory exist in the keystore via a login-style call.
+        // Register Mallory with the keystore so getUserFact succeeds.
         await (h.router as any).login(malloryRequest);
 
-        const malloryPage = await (h.router as any).feed(malloryRequest, { hash: intersectedHash }, {});
-        // The router must NOT have served Alice's data to Mallory. With
-        // the bind-to-owner fix in place, queryFeed routes Mallory
-        // through the normal distribution check, which fails, and the
-        // polling path returns an empty page.
+        const aliceResponse = await (h.router as any).feeds(h.requestUser, input);
+        const malloryResponse = await (h.router as any).feeds(malloryRequest, input);
+
+        // The hash names the feed, not the reader, so both get the same one.
+        expect(aliceResponse.feeds).toEqual(malloryResponse.feeds);
+        const feedHash: string = aliceResponse.feeds[0];
+
+        // Alice is named by the rule and is served the office.
+        const alicePage = await (h.router as any).feed(h.requestUser, { hash: feedHash }, {});
+        expect(alicePage.references.some((r: any) => r.type === Office.Type)).toBe(true);
+
+        // Mallory holds the very same hash and is refused by distribution on
+        // the page itself, which the polling path answers as an empty page.
+        const malloryPage = await (h.router as any).feed(malloryRequest, { hash: feedHash }, {});
         expect(malloryPage.references.filter((r: any) => r.type === Office.Type)).toHaveLength(0);
     });
 
@@ -383,12 +368,13 @@ describe("late-auth subscription recovery", () => {
         const malloryResponse = await (h.router as any).feeds(malloryRequest, input);
 
         // Same spec, different user: the decision is computed for Mallory, not
-        // reused from the subscriber. Mallory is not authorized, so the spec is
-        // rewritten via intersection into a reactive, user-specific feed.
+        // reused from the subscriber. A rule's shape matches the spec and no
+        // rule names Mallory yet, so her decision is reactive.
         expect(malloryResponse.decisions.every((d: any) => d.decision === "reactive")).toBe(true);
-        // The reactive rewrite yields a distinct, owner-bound hash — never the
-        // subscriber's authorized pass-through hash.
-        expect(malloryResponse.feeds).not.toEqual(subscriberResponse.feeds);
+        // The hash names the feed and not the reader, so it is the same one.
+        // What differs between the two readers is the decision, and the page
+        // check that every read of that hash runs (issue #333).
+        expect(malloryResponse.feeds).toEqual(subscriberResponse.feeds);
     });
 
     it("S3: emits a structured distribution.unmatched metric tagged by code on denial", async () => {
