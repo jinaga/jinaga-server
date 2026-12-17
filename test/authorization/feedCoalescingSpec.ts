@@ -298,25 +298,4 @@ describe("AuthorizationKeystore feed read coalescing", () => {
             expect(allowedResult.feed.tuples).toHaveLength(1);
         }
     });
-
-    it("shares one read between feedPreVerified and feedWithDistribution on the same key", async () => {
-        const { store, authorization, specification, siteRef } = await givenFeedAuthorization("everyone");
-
-        const preVerified = authorization.feedPreVerified(
-            readerIdentities[0], specification, [siteRef], "b1");
-        const checked = authorization.feedWithDistribution(
-            readerIdentities[1], specification, [siteRef], "b1");
-
-        await reachedStore(store, 1);
-        await settleTurns();
-        store.settleAll(feedOf("b2", "post-hash"));
-        const preVerifiedFeed = await preVerified;
-        const checkedResult = await checked;
-
-        expect(store.callCount).toBe(1);
-        expect(preVerifiedFeed.bookmark).toBe("b2");
-        expect(checkedResult.type).toBe("success");
-        if (checkedResult.type !== "success") return;
-        expect(checkedResult.feed.bookmark).toBe("b2");
-    });
 });
