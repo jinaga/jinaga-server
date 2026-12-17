@@ -78,35 +78,39 @@ describe("Specification conditions", () => {
             // The SQL should include an EXISTS clause for the condition on the given
             expect(query.sql).toContain('EXISTS');
             expect(query.sql).toEqual(
-                'SELECT f2.hash as hash2, ' +
-                'sort(array[f2.fact_id], \'desc\') as bookmark ' +
+                'SELECT f1.hash as hash1, f2.hash as hash2, f1.hash as hash1, f3.hash as hash3, sort(array[f1.fact_id, f2.fact_id, f1.fact_id, f3.fact_id], \'desc\') as bookmark ' +
                 'FROM public.fact f1 ' +
-                'JOIN public.edge e1 ON e1.predecessor_fact_id = f1.fact_id AND e1.role_id = $3 ' +
+                'JOIN public.edge e1 ON e1.predecessor_fact_id = f1.fact_id ' +
+                'AND e1.role_id = $3 ' +
                 'JOIN public.fact f2 ON f2.fact_id = e1.successor_fact_id ' +
-                'WHERE f1.fact_type_id = $1 AND f1.hash = $2 ' +
-                'AND EXISTS (' +
-                    'SELECT 1 ' +
-                    'FROM public.edge e2 ' +
-                    'JOIN public.fact f3 ON f3.fact_id = e2.successor_fact_id ' +
-                    'WHERE e2.predecessor_fact_id = f1.fact_id AND e2.role_id = $4' +
-                ') ' +
-                'AND sort(array[f2.fact_id], \'desc\') > $5 ' +
+                'JOIN public.edge e2 ON e2.predecessor_fact_id = f1.fact_id ' +
+                'AND e2.role_id = $4 ' +
+                'JOIN public.fact f3 ON f3.fact_id = e2.successor_fact_id ' +
+                'WHERE f1.fact_type_id = $1 ' +
+                'AND f1.hash = $2 ' +
+                'AND EXISTS (SELECT 1 ' +
+                'FROM public.edge e3 ' +
+                'WHERE e3.predecessor_fact_id = f1.fact_id ' +
+                'AND e3.successor_fact_id = f2.fact_id ' +
+                'AND e3.role_id = $5) ' +
+                'AND sort(array[f1.fact_id, f2.fact_id, f1.fact_id, f3.fact_id], \'desc\') > $6 ' +
                 'ORDER BY bookmark ASC ' +
-                'LIMIT $6'
+                'LIMIT $7'
             );
             expect(query.parameters).toEqual([
                 getFactTypeId(factTypes, 'Root'),
                 rootHash,
+                roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Project', 'root'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
                 [],
                 100
             ]);
             expect(query.labels).toEqual([
-                {
-                    type: 'MyApplication.Project',
-                    index: 2
-                }
+                { type: 'Root', index: 1 },
+                { type: 'MyApplication.Tag', index: 2 },
+                { type: 'Root', index: 1 },
+                { type: 'MyApplication.Project', index: 3 }
             ]);
         });
         it("should generate SQL for multiple conditions on same given", () => {
@@ -141,31 +145,38 @@ describe("Specification conditions", () => {
             
             // Verify the complete SQL structure with both EXISTS clauses
             expect(query.sql).toEqual(
-                'SELECT f2.hash as hash2, ' +
-                'sort(array[f2.fact_id], \'desc\') as bookmark ' +
+                'SELECT f1.hash as hash1, f2.hash as hash2, f3.hash as hash3, f1.hash as hash1, f4.hash as hash4, sort(array[f1.fact_id, f2.fact_id, f3.fact_id, f1.fact_id, f4.fact_id], \'desc\') as bookmark ' +
                 'FROM public.fact f1 ' +
-                'JOIN public.edge e1 ON e1.predecessor_fact_id = f1.fact_id AND e1.role_id = $3 ' +
+                'JOIN public.edge e1 ON e1.predecessor_fact_id = f1.fact_id ' +
+                'AND e1.role_id = $3 ' +
                 'JOIN public.fact f2 ON f2.fact_id = e1.successor_fact_id ' +
-                'WHERE f1.fact_type_id = $1 AND f1.hash = $2 ' +
-                'AND EXISTS (' +
-                    'SELECT 1 ' +
-                    'FROM public.edge e2 ' +
-                    'JOIN public.fact f3 ON f3.fact_id = e2.successor_fact_id ' +
-                    'WHERE e2.predecessor_fact_id = f1.fact_id AND e2.role_id = $4' +
-                ') ' +
-                'AND EXISTS (' +
-                    'SELECT 1 ' +
-                    'FROM public.edge e3 ' +
-                    'JOIN public.fact f4 ON f4.fact_id = e3.successor_fact_id ' +
-                    'WHERE e3.predecessor_fact_id = f1.fact_id AND e3.role_id = $5' +
-                ') ' +
-                'AND sort(array[f2.fact_id], \'desc\') > $6 ' +
+                'JOIN public.edge e2 ON e2.predecessor_fact_id = f1.fact_id ' +
+                'AND e2.role_id = $4 ' +
+                'JOIN public.fact f3 ON f3.fact_id = e2.successor_fact_id ' +
+                'JOIN public.edge e3 ON e3.predecessor_fact_id = f1.fact_id ' +
+                'AND e3.role_id = $5 ' +
+                'JOIN public.fact f4 ON f4.fact_id = e3.successor_fact_id ' +
+                'WHERE f1.fact_type_id = $1 ' +
+                'AND f1.hash = $2 ' +
+                'AND EXISTS (SELECT 1 ' +
+                'FROM public.edge e4 ' +
+                'WHERE e4.predecessor_fact_id = f1.fact_id ' +
+                'AND e4.successor_fact_id = f2.fact_id ' +
+                'AND e4.role_id = $6) ' +
+                'AND EXISTS (SELECT 1 ' +
+                'FROM public.edge e5 ' +
+                'WHERE e5.predecessor_fact_id = f1.fact_id ' +
+                'AND e5.successor_fact_id = f3.fact_id ' +
+                'AND e5.role_id = $7) ' +
+                'AND sort(array[f1.fact_id, f2.fact_id, f3.fact_id, f1.fact_id, f4.fact_id], \'desc\') > $8 ' +
                 'ORDER BY bookmark ASC ' +
-                'LIMIT $7'
+                'LIMIT $9'
             );
             expect(query.parameters).toEqual([
                 getFactTypeId(factTypes, 'Root'),
                 rootHash,
+                roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
+                roleParameter(roleMap, factTypes, 'MyApplication.Category', 'root'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Project', 'root'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Category', 'root'),
@@ -173,10 +184,11 @@ describe("Specification conditions", () => {
                 100
             ]);
             expect(query.labels).toEqual([
-                {
-                    type: 'MyApplication.Project',
-                    index: 2
-                }
+                { type: 'Root', index: 1 },
+                { type: 'MyApplication.Tag', index: 2 },
+                { type: 'MyApplication.Category', index: 3 },
+                { type: 'Root', index: 1 },
+                { type: 'MyApplication.Project', index: 4 }
             ]);
         });
         
@@ -218,38 +230,49 @@ describe("Specification conditions", () => {
             
             // Verify the complete SQL structure
             expect(query.sql).toEqual(
-                'SELECT f2.hash as hash2, ' +
-                'sort(array[f2.fact_id], \'desc\') as bookmark ' +
+                'SELECT f1.hash as hash1, f2.hash as hash2, f3.hash as hash3, f4.hash as hash4, f1.hash as hash1, f5.hash as hash5, sort(array[f1.fact_id, f2.fact_id, f3.fact_id, f4.fact_id, f1.fact_id, f5.fact_id], \'desc\') as bookmark ' +
                 'FROM public.fact f1 ' +
-                'JOIN public.edge e1 ON e1.predecessor_fact_id = f1.fact_id AND e1.role_id = $3 ' +
+                'JOIN public.edge e1 ON e1.predecessor_fact_id = f1.fact_id ' +
+                'AND e1.role_id = $3 ' +
                 'JOIN public.fact f2 ON f2.fact_id = e1.successor_fact_id ' +
-                'JOIN public.edge e2 ON e2.successor_fact_id = f2.fact_id AND e2.role_id = $6 ' +
-                'JOIN public.fact f3 ON f3.fact_id = e2.predecessor_fact_id ' +
-                'WHERE f1.fact_type_id = $1 AND f1.hash = $2 ' +
-                'AND f3.fact_type_id = $4 AND f3.hash = $5 ' +
-                'AND EXISTS (' +
-                    'SELECT 1 ' +
-                    'FROM public.edge e3 ' +
-                    'JOIN public.fact f4 ON f4.fact_id = e3.successor_fact_id ' +
-                    'WHERE e3.predecessor_fact_id = f1.fact_id AND e3.role_id = $7' +
-                ') ' +
-                'AND EXISTS (' +
-                    'SELECT 1 ' +
-                    'FROM public.edge e4 ' +
-                    'JOIN public.fact f5 ON f5.fact_id = e4.successor_fact_id ' +
-                    'WHERE e4.predecessor_fact_id = f3.fact_id AND e4.role_id = $8' +
-                ') ' +
-                'AND sort(array[f2.fact_id], \'desc\') > $9 ' +
+                'CROSS ' +
+                'JOIN public.fact f3 ' +
+                'JOIN public.edge e2 ON e2.predecessor_fact_id = f3.fact_id ' +
+                'AND e2.role_id = $6 ' +
+                'JOIN public.fact f4 ON f4.fact_id = e2.successor_fact_id ' +
+                'JOIN public.edge e3 ON e3.predecessor_fact_id = f1.fact_id ' +
+                'AND e3.role_id = $7 ' +
+                'JOIN public.fact f5 ON f5.fact_id = e3.successor_fact_id ' +
+                'JOIN public.edge e4 ON e4.predecessor_fact_id = f3.fact_id ' +
+                'AND e4.successor_fact_id = f5.fact_id ' +
+                'AND e4.role_id = $8 ' +
+                'WHERE f1.fact_type_id = $1 ' +
+                'AND f1.hash = $2 ' +
+                'AND f3.fact_type_id = $4 ' +
+                'AND f3.hash = $5 ' +
+                'AND EXISTS (SELECT 1 ' +
+                'FROM public.edge e5 ' +
+                'WHERE e5.predecessor_fact_id = f1.fact_id ' +
+                'AND e5.successor_fact_id = f2.fact_id ' +
+                'AND e5.role_id = $9) ' +
+                'AND EXISTS (SELECT 1 ' +
+                'FROM public.edge e6 ' +
+                'WHERE e6.predecessor_fact_id = f3.fact_id ' +
+                'AND e6.successor_fact_id = f4.fact_id ' +
+                'AND e6.role_id = $10) ' +
+                'AND sort(array[f1.fact_id, f2.fact_id, f3.fact_id, f4.fact_id, f1.fact_id, f5.fact_id], \'desc\') > $11 ' +
                 'ORDER BY bookmark ASC ' +
-                'LIMIT $10'
+                'LIMIT $12'
             );
             
             expect(query.parameters).toEqual([
                 getFactTypeId(factTypes, 'Root'),
                 rootHash,
-                roleParameter(roleMap, factTypes, 'MyApplication.Project', 'root1'),
+                roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
                 getFactTypeId(factTypes, 'Root'),
                 rootHash,
+                roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
+                roleParameter(roleMap, factTypes, 'MyApplication.Project', 'root1'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Project', 'root2'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
                 roleParameter(roleMap, factTypes, 'MyApplication.Tag', 'root'),
@@ -258,10 +281,12 @@ describe("Specification conditions", () => {
             ]);
             
             expect(query.labels).toEqual([
-                {
-                    type: 'MyApplication.Project',
-                    index: 2
-                }
+                { type: 'Root', index: 1 },
+                { type: 'MyApplication.Tag', index: 2 },
+                { type: 'Root', index: 3 },
+                { type: 'MyApplication.Tag', index: 4 },
+                { type: 'Root', index: 1 },
+                { type: 'MyApplication.Project', index: 5 }
             ]);
         });
     });
