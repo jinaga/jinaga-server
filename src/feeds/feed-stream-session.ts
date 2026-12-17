@@ -96,11 +96,16 @@ export class FeedStreamSession {
     private needsCycle = false;
     private shuttingDown = false;
 
-    // Whether the last page this session asked for was refused by
-    // distribution. A refused session is the only one a save of a
-    // user-specification fact type has anything to tell, so this is what the
-    // wake listeners below read (issue #333).
-    private lastQueryDenied = false;
+    // Whether the last page this session asked for was served. A session that
+    // was not served is the only one a save of a user-specification fact type
+    // has anything to tell, so this is what the wake listeners below read
+    // (issue #333).
+    //
+    // It starts false, before any query has run, and that is not a guess about
+    // the first one: a save that lands while the first query is in flight is
+    // invisible to that query, and gating it on a refusal this session has not
+    // recorded yet would drop the only wake-up it was going to get.
+    private lastQueryServed = false;
 
     private listeners: SpecificationListener[] = [];
     private readonly telemetry: FeedStreamSessionTelemetry = {
@@ -263,11 +268,11 @@ export class FeedStreamSession {
                     // alive (a save may later bring this reader within a
                     // rule and wake a new cycle) but stop the loop without
                     // emitting SYNC, since we are not actually caught up.
-                    this.lastQueryDenied = true;
+                    this.lastQueryServed = false;
                     Trace.info(`Feed stream session ${this.connectionId} query denied: ${result.reason}`);
                     break;
                 }
-                this.lastQueryDenied = false;
+                this.lastQueryServed = true;
 
                 const feed = result.feed;
                 if (feed.tuples.length > 0) {
@@ -407,11 +412,18 @@ export class FeedStreamSession {
      * because that fact is in no feed of the subscription.
      *
      * So listen where every save lands, for the fact types a rule's user
-     * specification reads, and let a denied session query again. A save that
-     * reaches a session which is not denied tells it nothing, and a session
-     * that is denied loses nothing by querying: the query it then runs is the
-     * checked one, so waking more often than strictly needed costs a query
-     * and leaks nothing.
+     * specification reads, and let a session that was not served query again.
+     * A save that reaches a session whose last page was served tells it
+     * nothing, because the feed's own inverses already carry what it reads.
+     * One that reaches a session which was not served loses nothing by
+     * querying: the query it then runs is the checked one, so waking more
+     * often than strictly needed costs a query and leaks nothing.
+     *
+     * `wake` is what decides when the cycle runs, so a save that arrives while
+     * a query is in flight goes to it rather than being dropped here: it marks
+     * `needsCycle`, and the cycle that then returns refused starts a fresh one
+     * from its own `finally`. Deciding here that an in-flight query will serve
+     * the page would be a second answer to a question only that query answers.
      *
      * The types over-approximate `Policy.wakesFeed`, which reads canonical-
      * form correspondences that jinaga.js does not export yet. Replacing this
@@ -425,7 +437,7 @@ export class FeedStreamSession {
                 projection: { type: "fact", label: "x" }
             };
             const listener = this.factManager.addSpecificationListener(wakeSpec, async () => {
-                if (this.shuttingDown || !this.lastQueryDenied) {
+                if (this.shuttingDown || this.lastQueryServed) {
                     return;
                 }
                 this.wake();

@@ -89,6 +89,7 @@ function makeSession(
         config?: ConstructorParameters<typeof FeedStreamSession>[8];
         stream?: Stream<FeedResponse>;
         factManager?: FakeFactManager;
+        wakeFactTypes?: string[];
     } = {}
 ): { session: FeedStreamSession; stream: Stream<FeedResponse>; received: FeedResponse[]; factManager: FakeFactManager } {
     const { feedDefinition, givenHash } = buildFeedDefinition();
@@ -106,7 +107,9 @@ function makeSession(
         stream,
         options.initialBookmark ?? "",
         "test-conn",
-        options.config ?? {}
+        options.config ?? {},
+        null,
+        options.wakeFactTypes ?? []
     );
     return { session, stream, received, factManager };
 }
@@ -374,4 +377,92 @@ describe("FeedStreamSession", () => {
         await settle();
         expect(query).not.toHaveBeenCalled();
     });
+
+    // The wake listeners a refused session registers (issue #333). Their
+    // specification has one given, the fact type, and no matches, so the
+    // listener fires for every save of that type.
+    const membershipType = "Test.Membership";
+
+    function wakeListeners(factManager: FakeFactManager) {
+        return factManager.listeners.filter(l =>
+            l.specification.given.length === 1 &&
+            l.specification.given[0].label.type === membershipType &&
+            l.specification.matches.length === 0);
+    }
+
+    async function fireWake(factManager: FakeFactManager): Promise<void> {
+        for (const listener of wakeListeners(factManager)) {
+            await listener.onResult([]);
+        }
+    }
+
+    it("queries again when a wake fact is saved while the refused query is in flight", async () => {
+        // The save lands after the query has read the store and before it
+        // answers, so the query cannot see it and answers refused. Nothing
+        // else will arrive: the feed's inverses fire for a descendant of the
+        // given and the anchor listeners for the given itself, and a
+        // membership is neither.
+        const bookmarksQueried: string[] = [];
+        let releaseFirst: (result: FeedResult) => void = () => { };
+        const query = (bookmark: string) => {
+            bookmarksQueried.push(bookmark);
+            if (bookmarksQueried.length === 1) {
+                return new Promise<FeedResult>(resolve => { releaseFirst = resolve; });
+            }
+            return Promise.resolve(emptyPage("bm1"));
+        };
+        const { session, factManager } = makeSession(query, { wakeFactTypes: [membershipType] });
+
+        session.start();
+        await settle();
+        expect(bookmarksQueried).toHaveLength(1);
+
+        await fireWake(factManager);
+        releaseFirst({ type: "denied", reason: "no rule names this reader" });
+        await settle();
+
+        expect(bookmarksQueried).toHaveLength(2);
+        session.dispose();
+    });
+
+    it("queries again when a wake fact is saved after a refused query answered", async () => {
+        const bookmarksQueried: string[] = [];
+        const query = (bookmark: string) => {
+            bookmarksQueried.push(bookmark);
+            return Promise.resolve<FeedResult>({ type: "denied", reason: "no rule names this reader" });
+        };
+        const { session, factManager } = makeSession(query, { wakeFactTypes: [membershipType] });
+
+        session.start();
+        await settle();
+        expect(bookmarksQueried).toHaveLength(1);
+
+        await fireWake(factManager);
+        await settle();
+
+        expect(bookmarksQueried).toHaveLength(2);
+        session.dispose();
+    });
+
+    it("does not query again when a wake fact is saved after a page was served", async () => {
+        // A session whose page was served hears what it reads from the feed's
+        // own inverses, so a membership save has nothing to tell it.
+        const bookmarksQueried: string[] = [];
+        const query = (bookmark: string) => {
+            bookmarksQueried.push(bookmark);
+            return Promise.resolve(emptyPage("bm1"));
+        };
+        const { session, factManager } = makeSession(query, { wakeFactTypes: [membershipType] });
+
+        session.start();
+        await settle();
+        expect(bookmarksQueried).toHaveLength(1);
+
+        await fireWake(factManager);
+        await settle();
+
+        expect(bookmarksQueried).toHaveLength(1);
+        session.dispose();
+    });
+
 });
