@@ -253,7 +253,7 @@ function policyOf(vector, declared, storage) {
             // that is the read rule jinaga-spec states, and #323 is where
             // `ContentService` comes to decide by it. Until then a vector that
             // turns on the share specification reads differently here, and
-            // those are pinned in vectors-awaiting-read-rule.json.
+            // those are pinned in vectors-not-replayed.json under `read-rule`.
             const reader = declared.reference(vectorUserId(user));
             for (const rule of vector.policy.rules) {
                 if (rule.user === null) {
