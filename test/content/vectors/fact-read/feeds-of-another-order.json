@@ -1,0 +1,222 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    t: Tag [\n        t->doc: Document = d\n        !E {\n            x: Removed [\n                x->tag: Tag = t\n            ]\n        }\n    ]\n    c: Comment [\n        c->doc: Document = d\n        !E {\n            h: Hidden [\n                h->comment: Comment = c\n            ]\n        }\n    ]\n} => {\n    comment = c\n    tag = t\n}\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}]},
+  {"read": {"user": 100, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    t: Tag [\n        t->doc: Document = d\n    ]\n    x: Removed [\n        x->tag: Tag = t\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"tuples": [], "status": 200, "code": "ok"}},
+    {"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    c: Comment [\n        c->doc: Document = d\n    ]\n    h: Hidden [\n        h->comment: Comment = c\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"tuples": [], "status": 200, "code": "ok"}},
+    {"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    t: Tag [\n        t->doc: Document = d\n        !E {\n            x: Removed [\n                x->tag: Tag = t\n            ]\n        }\n    ]\n    c: Comment [\n        c->doc: Document = d\n        !E {\n            h: Hidden [\n                h->comment: Comment = c\n            ]\n        }\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"tuples": [], "status": 200, "code": "ok"}}],
+   "expected": {"status": 200, "results": [], "code": "ok"}},
+  {"read": {"user": 102, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    t: Tag [\n        t->doc: Document = d\n    ]\n    x: Removed [\n        x->tag: Tag = t\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}},
+    {"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    c: Comment [\n        c->doc: Document = d\n    ]\n    h: Hidden [\n        h->comment: Comment = c\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}},
+    {"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    t: Tag [\n        t->doc: Document = d\n        !E {\n            x: Removed [\n                x->tag: Tag = t\n            ]\n        }\n    ]\n    c: Comment [\n        c->doc: Document = d\n        !E {\n            h: Hidden [\n                h->comment: Comment = c\n            ]\n        }\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection":
+  {"type": "composite",
+   "components":
+   [{"type": "fact", "name": "comment", "label": "c"},
+    {"type": "fact", "name": "tag", "label": "t"}]},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]},
+   {"unknown": {"type": "Tag", "name": "t"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+      "labelRight": "d"},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Removed", "name": "x"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Tag", "name": "tag"}],
+          "labelRight": "t"}]}],
+      "exists": false}]},
+   {"unknown": {"type": "Comment", "name": "c"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+      "labelRight": "d"},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Hidden", "name": "h"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Comment", "name": "comment"}],
+          "labelRight": "c"}]}],
+      "exists": false}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "jinaga-spec#104",
+ "rules":
+ [{"userText":
+   "(g: Group) {\n    m: Member [\n        m->group: Group = g\n        !E {\n            r: Removal [\n                r->member: Member = m\n                !E {\n                    s: Restore [\n                        s->removal: Removal = r\n                    ]\n                }\n            ]\n        }\n    ]\n    u: Jinaga.User [\n        u = m->user: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removal", "name": "r"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Member", "name": "member"}],
+            "labelRight": "m"},
+           {"type": "existential",
+            "matches":
+            [{"unknown": {"type": "Restore", "name": "s"},
+              "conditions":
+              [{"type": "path",
+                "rolesRight": [],
+                "rolesLeft":
+                [{"predecessorType": "Removal", "name": "removal"}],
+                "labelRight": "r"}]}],
+            "exists": false}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "user"}],
+        "rolesLeft": [],
+        "labelRight": "m"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "shareText":
+   "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    c: Comment [\n        c->doc: Document = d\n        !E {\n            h: Hidden [\n                h->comment: Comment = c\n            ]\n        }\n    ]\n    t: Tag [\n        t->doc: Document = d\n        !E {\n            x: Removed [\n                x->tag: Tag = t\n            ]\n        }\n    ]\n} => {\n    comment = c\n    tag = t\n}\n",
+   "share":
+   {"projection":
+    {"type": "composite",
+     "components":
+     [{"type": "fact", "name": "comment", "label": "c"},
+      {"type": "fact", "name": "tag", "label": "t"}]},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]},
+     {"unknown": {"type": "Comment", "name": "c"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+        "labelRight": "d"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Hidden", "name": "h"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Comment", "name": "comment"}],
+            "labelRight": "c"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Tag", "name": "t"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+        "labelRight": "d"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removed", "name": "x"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Tag", "name": "tag"}],
+            "labelRight": "t"}]}],
+        "exists": false}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Comment", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+        "labelRight": "u1"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Hidden", "name": "u3"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Comment", "name": "comment"}],
+            "labelRight": "u0"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Document", "name": "u1"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]},
+     {"unknown": {"type": "Tag", "name": "u2"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+        "labelRight": "u1"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removed", "name": "u4"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Tag", "name": "tag"}],
+            "labelRight": "u2"}]}],
+        "exists": false}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]}}],
+ "name": "feeds-of-another-order",
+ "description":
+ "The rule shares a group's documents' comments not hidden beside their tags not removed, comments first, with the group's members. Alice reads the same, tags first. Cut as written, the two orders' feeds differ: comments first, the feed that stops at the hidden comments holds no tag; tags first, the one that stops at the removed tags holds no comment. Cut at what each condition depends on (jinaga-spec#165 T15), each condition's feed holds what it depends on whichever order the matches are written in (`Specification.feedsBy_reorders`, of the dependent cut; cut G, production since jinaga-spec#165 T18b, keeps it here, the comments and the tags joining no given the other does not), so the rule establishes each of Alice's feeds and she is served; Eve is refused. A replicator that cuts the rule as it is written refuses Alice."}

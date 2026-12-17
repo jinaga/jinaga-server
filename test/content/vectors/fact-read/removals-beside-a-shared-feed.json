@@ -1,0 +1,116 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}]},
+  {"save":
+   [{"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 102}],
+     "id": 45}]},
+  {"save":
+   [{"type": "Removal",
+     "predecessors": [{"role": "member", "id": 45}],
+     "id": 46}]},
+  {"read": {"user": 101, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}},
+  {"read": {"user": 102, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "jinaga-spec#93",
+ "rules":
+ [{"userText":
+   "(g: Group) {\n    m: Member [\n        m->group: Group = g\n        !E {\n            r: Removal [\n                r->member: Member = m\n                !E {\n                    s: Restore [\n                        s->removal: Removal = r\n                    ]\n                }\n            ]\n        }\n    ]\n    u: Jinaga.User [\n        u = m->user: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removal", "name": "r"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Member", "name": "member"}],
+            "labelRight": "m"},
+           {"type": "existential",
+            "matches":
+            [{"unknown": {"type": "Restore", "name": "s"},
+              "conditions":
+              [{"type": "path",
+                "rolesRight": [],
+                "rolesLeft":
+                [{"predecessorType": "Removal", "name": "removal"}],
+                "labelRight": "r"}]}],
+            "exists": false}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "user"}],
+        "rolesLeft": [],
+        "labelRight": "m"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "shareText":
+   "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => d\n",
+   "share":
+   {"projection": {"type": "fact", "label": "d"},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]}}],
+ "name": "removals-beside-a-shared-feed",
+ "description":
+ "The only rule shares a group's documents with its members that no unrestored `Removal` revokes. Eve was a member of group A and is removed. Mallory, a member of group B, and Eve ask for group A's documents: each is refused the read and its one feed. jinaga.js's intersection (`intersectForSubscribe`) lifts the rule's user query into the specification; the feed of its negative condition, group A's memberships with their removals, has no `distributionUser`, so it holds Eve's membership and its removal whoever asks, and jinaga-server's router, as read from its source, serves it to Mallory unchecked (`feedPreVerified`) (jinaga-spec#93)."}

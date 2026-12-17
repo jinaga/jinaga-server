@@ -1,0 +1,130 @@
+{"text":
+ "(u: Jinaga.User) {\n    d: Document [\n        d->owner: Jinaga.User = u\n        !E {\n            x: Ban [\n                x->user: Jinaga.User = u\n                !E {\n                    r: Unban [\n                        r->ban: Ban = x\n                    ]\n                }\n            ]\n        }\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}],
+   "new": [100, 101, 102, 1, 2, 40, 41],
+   "idsUnique": true,
+   "closed": true},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "owner", "id": 100}],
+     "id": 14}],
+   "new": [14],
+   "idsUnique": true,
+   "closed": true},
+  {"write": {"user": 100, "key": 14, "bytes": "memo"},
+   "expected": {"status": 201, "code": "stored"}},
+  {"read": {"user": 100, "key": 14, "givens": [100]},
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+      "labelRight": "u"},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Ban", "name": "x"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+          "labelRight": "u"},
+         {"type": "existential",
+          "matches":
+          [{"unknown": {"type": "Unban", "name": "r"},
+            "conditions":
+            [{"type": "path",
+              "rolesRight": [],
+              "rolesLeft": [{"predecessorType": "Ban", "name": "ban"}],
+              "labelRight": "x"}]}],
+          "exists": false}]}],
+      "exists": false}]}],
+  "given": [{"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]},
+ "source": "RR-3, jinaga-spec#88",
+ "policy":
+ {"writers":
+  [{"user": 100, "fact": 10},
+   {"user": 100, "fact": 12},
+   {"user": 100, "fact": 13},
+   {"user": 100, "fact": 14},
+   {"user": 100, "fact": 19},
+   {"user": 100, "fact": 20},
+   {"user": 100, "fact": 21},
+   {"user": 101, "fact": 11}],
+  "rules":
+  [{"userText": "(u: Jinaga.User) {\n} => u\n",
+    "user":
+    {"projection": {"type": "fact", "label": "u"},
+     "matches": [],
+     "given":
+     [{"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]},
+    "shareText":
+    "(u: Jinaga.User) {\n    d: Document [\n        d->owner: Jinaga.User = u\n        !E {\n            x: Ban [\n                x->user: Jinaga.User = u\n            ]\n        }\n    ]\n} => d\n",
+    "share":
+    {"projection": {"type": "fact", "label": "d"},
+     "matches":
+     [{"unknown": {"type": "Document", "name": "d"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+         "labelRight": "u"},
+        {"type": "existential",
+         "matches":
+         [{"unknown": {"type": "Ban", "name": "x"},
+           "conditions":
+           [{"type": "path",
+             "rolesRight": [],
+             "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+             "labelRight": "u"}]}],
+         "exists": false}]}],
+     "given":
+     [{"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]},
+    "refusal": null,
+    "normalForm":
+    {"projection": {"type": "composite", "components": []},
+     "matches":
+     [{"unknown": {"type": "Document", "name": "u_0"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+         "labelRight": "u"},
+        {"type": "existential",
+         "matches":
+         [{"unknown": {"type": "Ban", "name": "u_1"},
+           "conditions":
+           [{"type": "path",
+             "rolesRight": [],
+             "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+             "labelRight": "u"}]}],
+         "exists": false}]}],
+     "given":
+     [{"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]}}],
+  "content":
+  [{"maxLength": 100, "hash": "#plan", "fact": 10},
+   {"maxLength": 100, "hash": "#plan", "fact": 11},
+   {"maxLength": 4, "hash": "#notes!", "fact": 12},
+   {"maxLength": 100, "hash": "#minutes", "fact": 13},
+   {"maxLength": 100, "hash": "#memo", "fact": 14},
+   {"maxLength": 100, "hash": "#rev", "fact": 19},
+   {"maxLength": 100, "hash": "#note", "fact": 21}]},
+ "name": "nested-condition-differs",
+ "expected": {"objects": [{"key": 14, "bytes": "memo"}]},
+ "description":
+ "The proof is Alice's documents with no ban against her that is not undone. The only rule shares her documents with no ban against her at all: the same, but for the condition inside its condition. The canonical forms differ there: 403, before any ban. A comparison that ignores conditions inside conditions admits her."}

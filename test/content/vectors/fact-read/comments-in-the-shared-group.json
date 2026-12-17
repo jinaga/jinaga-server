@@ -1,0 +1,178 @@
+{"text":
+ "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        !E {\n            x: Flag [\n                x->document: Document = d\n                x->group: Group = b\n            ]\n        }\n    ]\n    e: Comment [\n        e->doc: Document = d\n        e->group: Group = b\n    ]\n} => e\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Group", "predecessors": [{"role": "owner", "id": 100}], "id": 4},
+    {"type": "Group", "predecessors": [{"role": "owner", "id": 101}], "id": 5},
+    {"type": "Group", "predecessors": [{"role": "owner", "id": 101}], "id": 8},
+    {"type": "Document",
+     "predecessors": [{"role": "primary", "id": 5}],
+     "id": 18},
+    {"type": "Comment",
+     "predecessors": [{"role": "doc", "id": 18}, {"role": "group", "id": 8}],
+     "id": 25},
+    {"type": "Comment",
+     "predecessors": [{"role": "doc", "id": 18}, {"role": "group", "id": 4}],
+     "id": 26}]},
+  {"read": {"user": 100, "givens": [5, 4]},
+   "feeds":
+   [{"text":
+     "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n    ]\n    x: Flag [\n        x->document: Document = d\n        x->group: Group = b\n    ]\n}\n",
+     "givens": [5, 4],
+     "expected": {"tuples": [], "status": 200, "code": "ok"}},
+    {"text":
+     "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        !E {\n            x: Flag [\n                x->document: Document = d\n                x->group: Group = b\n            ]\n        }\n    ]\n    e: Comment [\n        e->doc: Document = d\n        e->group: Group = b\n    ]\n}\n",
+     "givens": [5, 4],
+     "expected": {"tuples": [[18, 26]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [26], "children": []}], "code": "ok"}},
+  {"read": {"user": 101, "givens": [5, 4]},
+   "feeds":
+   [{"text":
+     "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n    ]\n    x: Flag [\n        x->document: Document = d\n        x->group: Group = b\n    ]\n}\n",
+     "givens": [5, 4],
+     "expected": {"status": 403, "code": "forbidden"}},
+    {"text":
+     "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        !E {\n            x: Flag [\n                x->document: Document = d\n                x->group: Group = b\n            ]\n        }\n    ]\n    e: Comment [\n        e->doc: Document = d\n        e->group: Group = b\n    ]\n}\n",
+     "givens": [5, 4],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "e"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "primary"}],
+      "labelRight": "a"},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Flag", "name": "x"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+          "labelRight": "d"},
+         {"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+          "labelRight": "b"}]}],
+      "exists": false}]},
+   {"unknown": {"type": "Comment", "name": "e"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+      "labelRight": "d"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "b"}]}],
+  "given":
+  [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+   {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+ "source": "jinaga-spec#83",
+ "rules":
+ [{"userText":
+   "(a: Group, b: Group) {\n    u: Jinaga.User [\n        u = b->owner: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+        "rolesLeft": [],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "shareText":
+   "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        !E {\n            x: Flag [\n                x->document: Document = d\n                x->group: Group = b\n            ]\n        }\n    ]\n    e: Comment [\n        e->doc: Document = d\n        e->group: Group = b\n    ]\n} => e\n",
+   "share":
+   {"projection": {"type": "fact", "label": "e"},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "primary"}],
+        "labelRight": "a"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Flag", "name": "x"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+            "labelRight": "d"},
+           {"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+            "labelRight": "b"}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Comment", "name": "e"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+        "labelRight": "d"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Comment", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+        "labelRight": "u1"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"}]},
+     {"unknown": {"type": "Document", "name": "u1"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "primary"}],
+        "labelRight": "a"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Flag", "name": "u2"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Document", "name": "document"}],
+            "labelRight": "u1"},
+           {"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+            "labelRight": "b"}]}],
+        "exists": false}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]}}],
+ "name": "comments-in-the-shared-group",
+ "description":
+ "The rule's own specification, with the comment in `b`, group 4: Alice, its owner, reads her comment; Mallory is refused."}

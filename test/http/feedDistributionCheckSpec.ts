@@ -19,22 +19,26 @@ import { HttpRouter, RequestUser } from "../../src/http/router";
 import { Stream } from "../../src/http/stream";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
-// The model, the rule and the facts of two jinaga-spec `vectors/fact-read/`
-// vectors, read at jinaga-spec commit
-// 49268c49bc0a74f0296e59713f3c3efba8e94641:
+// The wake listener and the decision mapping of `POST /feeds`, over a store
+// and a rule of the shape jinaga-spec's `vectors/fact-read/` vectors use: a
+// group's documents, shared with the group's members that no unrestored
+// `Removal` revokes.
 //
-//   - `comments-beside-a-shared-feed`: one feed selects the rule, and every
-//     feed of the specification was served.
-//   - `removals-beside-a-shared-feed`: the lifted user query's own feeds were
-//     served to whoever asked.
+// What each of those vectors answers is not asserted here. Two of them,
+// `comments-beside-a-shared-feed` and `removals-beside-a-shared-feed`, were
+// transcribed into this file while the vectors were not vendored; #334
+// vendored them, and `test/content/factReadVectorsSpec.ts` now replays every
+// fact read vector's reads and feeds from the vendored files. A second copy
+// here could only drift from the first, so it is gone.
 //
-// Both vectors share one rule and one shape of store, so they share the model
-// below. The vectors identify their facts by an integer `id`; a fact with no
-// fields and no predecessors hashes to one value, so each type here carries an
-// `identifier` field to keep the two groups (and the documents) distinct. The
-// expected outcome asserted here is the property the issue states — no page
-// holds the named fact — rather than a copy of each vector's whole expected
-// answer, which #334's replay covers.
+// The tests that remain are not vectors. A vector states what a feed page
+// answers; these state when a denied stream wakes, which fact types wake it,
+// and what `POST /feeds` reports as its decision — none of which the vectors
+// model.
+//
+// A fact with no fields and no predecessors hashes to one value, so each type
+// here carries an `identifier` field to keep the two groups (and the
+// documents) distinct.
 
 class Group {
     public static Type = "fr.Group" as const;
@@ -116,7 +120,6 @@ const distributionRules = DistributionRules.loadFromDescription(`distribution {
 `);
 
 const aliceIdentity = { provider: "mock", id: "alice" };
-const malloryIdentity = { provider: "mock", id: "mallory" };
 const eveIdentity = { provider: "mock", id: "eve" };
 
 function requestUserFor(identity: { provider: string; id: string }): RequestUser {
@@ -127,7 +130,6 @@ interface Harness {
     router: HttpRouter;
     factManager: FactManager;
     alice: User;
-    mallory: User;
     eve: User;
     save(fact: {}): Promise<void>;
     reference(fact: {}, type: string): { type: string; hash: string };
@@ -137,7 +139,6 @@ async function makeHarness(): Promise<Harness> {
     const storage = new MemoryStore();
     const keystore = new MemoryKeystore();
     const alice = new User((await keystore.getOrCreateUserFact(aliceIdentity)).fields.publicKey);
-    const mallory = new User((await keystore.getOrCreateUserFact(malloryIdentity)).fields.publicKey);
     const eve = new User((await keystore.getOrCreateUserFact(eveIdentity)).fields.publicKey);
 
     const fork = new PassThroughFork(storage);
@@ -162,7 +163,6 @@ async function makeHarness(): Promise<Harness> {
         router,
         factManager,
         alice,
-        mallory,
         eve,
         async save(fact: {}) {
             await factManager.save(dehydrateFact(fact).map(f => ({ fact: f, signatures: [] })));
@@ -188,97 +188,7 @@ function documentsSpec(groupHash: string): string {
         `} => d`;
 }
 
-function documentsWithCommentsSpec(groupHash: string): string {
-    return `let g: ${Group.Type} = #${groupHash}\n` +
-        `(g: ${Group.Type}) {\n` +
-        `    d: ${Document.Type} [\n` +
-        `        d->group: ${Group.Type} = g\n` +
-        `    ]\n` +
-        `} => {\n` +
-        `    comments = {\n` +
-        `        c: ${Comment.Type} [\n` +
-        `            c->doc: ${Document.Type} = d\n` +
-        `        ]\n` +
-        `    } => c\n` +
-        `    doc = d\n` +
-        `}`;
-}
-
-/** Every fact reference every registered feed hash serves to this reader. */
-async function readEveryFeed(
-    router: HttpRouter,
-    reader: RequestUser | null,
-    feedHashes: string[]
-): Promise<{ type: string; hash: string }[]> {
-    const references: { type: string; hash: string }[] = [];
-    for (const hash of feedHashes) {
-        const page: FeedResponse = await (router as any).feed(reader, { hash }, {});
-        references.push(...page.references);
-    }
-    return references;
-}
-
 describe("distribution of every feed page", () => {
-    it("withholds a comment beside a shared feed from a member who asks for both", async () => {
-        // jinaga-spec vector `comments-beside-a-shared-feed`.
-        const h = await makeHarness();
-        const groupA = new Group("A");
-        const groupB = new Group("B");
-        await h.save(new Member(groupA, h.alice));
-        await h.save(new Member(groupB, h.mallory));
-        const document = new Document(groupA, "10");
-        await h.save(document);
-        const comment = new Comment(document, "21");
-        await h.save(comment);
-
-        const groupARef = h.reference(groupA, Group.Type);
-        const documentRef = h.reference(document, Document.Type);
-        const commentRef = h.reference(comment, Comment.Type);
-
-        const response = await (h.router as any).feeds(
-            requestUserFor(aliceIdentity), documentsWithCommentsSpec(groupARef.hash));
-        expect(response.feeds.length).toBeGreaterThan(0);
-
-        const references = await readEveryFeed(
-            h.router, requestUserFor(aliceIdentity), response.feeds);
-
-        // The rule shares the group's documents with Alice, so that feed is
-        // served; no rule shares the comments, so no feed holds Comment 21.
-        expect(references.map(r => r.hash)).toContain(documentRef.hash);
-        expect(references.filter(r => r.type === Comment.Type)).toEqual([]);
-        expect(references.map(r => r.hash)).not.toContain(commentRef.hash);
-    });
-
-    it("withholds a removed membership from a reader the rule does not name", async () => {
-        // jinaga-spec vector `removals-beside-a-shared-feed`.
-        const h = await makeHarness();
-        const groupA = new Group("A");
-        const groupB = new Group("B");
-        await h.save(new Member(groupA, h.alice));
-        await h.save(new Member(groupB, h.mallory));
-        await h.save(new Document(groupA, "10"));
-        const eveMembership = new Member(groupA, h.eve);
-        await h.save(eveMembership);
-        const removal = new Removal(eveMembership);
-        await h.save(removal);
-
-        const groupARef = h.reference(groupA, Group.Type);
-        const membershipRef = h.reference(eveMembership, Member.Type);
-        const removalRef = h.reference(removal, Removal.Type);
-
-        // Mallory is a member of group B, so the rule does not name her as a
-        // reader of group A.
-        const mallory = requestUserFor(malloryIdentity);
-        const response = await (h.router as any).feeds(
-            mallory, documentsSpec(groupARef.hash));
-        expect(response.feeds.length).toBeGreaterThan(0);
-
-        const references = await readEveryFeed(h.router, mallory, response.feeds);
-
-        expect(references.map(r => r.hash)).not.toContain(membershipRef.hash);
-        expect(references.map(r => r.hash)).not.toContain(removalRef.hash);
-    });
-
     it("serves a denied stream its documents within one cycle of the membership arriving", async () => {
         const h = await makeHarness();
         const groupA = new Group("A");

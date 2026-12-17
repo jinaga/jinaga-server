@@ -1,0 +1,182 @@
+{"text":
+ "(g: Group, u: Jinaga.User) {\n    a: Author [\n        a->user: Jinaga.User = u\n        !E {\n            x: Ban [\n                x->author: Author = a\n            ]\n        }\n    ]\n    d: Document [\n        d->group: Group = g\n    ]\n    c: Comment [\n        c->doc: Document = d\n        c->author: Author = a\n    ]\n} => c\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}],
+   "new": [100, 101, 102, 1, 2, 40, 41],
+   "idsUnique": true,
+   "closed": true},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}],
+   "new": [10],
+   "idsUnique": true,
+   "closed": true},
+  {"write": {"user": 100, "key": 10, "bytes": "plan"},
+   "expected": {"status": 201, "code": "stored"}},
+  {"save":
+   [{"type": "Author", "predecessors": [{"role": "user", "id": 100}], "id": 9},
+    {"type": "Comment",
+     "predecessors": [{"role": "doc", "id": 10}, {"role": "author", "id": 9}],
+     "id": 27}],
+   "new": [9, 27],
+   "idsUnique": true,
+   "closed": true},
+  {"write": {"user": 100, "key": 27, "bytes": "reply"},
+   "expected": {"status": 201, "code": "stored"}},
+  {"read": {"user": 100, "key": 27, "givens": [1, 100]},
+   "expected": {"status": 200, "code": "ok", "bytes": "reply"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "c"},
+  "matches":
+  [{"unknown": {"type": "Author", "name": "a"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+      "labelRight": "u"},
+     {"type": "existential",
+      "matches":
+      [{"unknown": {"type": "Ban", "name": "x"},
+        "conditions":
+        [{"type": "path",
+          "rolesRight": [],
+          "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+          "labelRight": "a"}]}],
+      "exists": false}]},
+   {"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]},
+   {"unknown": {"type": "Comment", "name": "c"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+      "labelRight": "d"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+      "labelRight": "a"}]}],
+  "given":
+  [{"label": {"type": "Group", "name": "g"}, "conditions": []},
+   {"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]},
+ "source": "RR-4, jinaga-spec#94",
+ "policy":
+ {"writers":
+  [{"user": 100, "fact": 10},
+   {"user": 100, "fact": 12},
+   {"user": 100, "fact": 13},
+   {"user": 100, "fact": 14},
+   {"user": 100, "fact": 19},
+   {"user": 100, "fact": 20},
+   {"user": 100, "fact": 21},
+   {"user": 101, "fact": 11},
+   {"user": 100, "fact": 27}],
+  "rules":
+  [{"userText": null,
+    "user": null,
+    "shareText":
+    "(g: Group, u: Jinaga.User) {\n    d: Document [\n        d->group: Group = g\n    ]\n    a: Author [\n        a->user: Jinaga.User = u\n        !E {\n            x: Ban [\n                x->author: Author = a\n            ]\n        }\n    ]\n    c: Comment [\n        c->doc: Document = d\n        c->author: Author = a\n    ]\n} => c\n",
+    "share":
+    {"projection": {"type": "fact", "label": "c"},
+     "matches":
+     [{"unknown": {"type": "Document", "name": "d"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]},
+      {"unknown": {"type": "Author", "name": "a"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+         "labelRight": "u"},
+        {"type": "existential",
+         "matches":
+         [{"unknown": {"type": "Ban", "name": "x"},
+           "conditions":
+           [{"type": "path",
+             "rolesRight": [],
+             "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+             "labelRight": "a"}]}],
+         "exists": false}]},
+      {"unknown": {"type": "Comment", "name": "c"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+         "labelRight": "d"},
+        {"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+         "labelRight": "a"}]}],
+     "given":
+     [{"label": {"type": "Group", "name": "g"}, "conditions": []},
+      {"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]},
+    "refusal": null,
+    "normalForm":
+    {"projection": {"type": "composite", "components": []},
+     "matches":
+     [{"unknown": {"type": "Author", "name": "u_0"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Jinaga.User", "name": "user"}],
+         "labelRight": "u"},
+        {"type": "existential",
+         "matches":
+         [{"unknown": {"type": "Ban", "name": "u_3"},
+           "conditions":
+           [{"type": "path",
+             "rolesRight": [],
+             "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+             "labelRight": "u_0"}]}],
+         "exists": false}]},
+      {"unknown": {"type": "Comment", "name": "u_1"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Author", "name": "author"}],
+         "labelRight": "u_0"},
+        {"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Document", "name": "doc"}],
+         "labelRight": "u_2"}]},
+      {"unknown": {"type": "Document", "name": "u_2"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]}],
+     "given":
+     [{"label": {"type": "Group", "name": "g"}, "conditions": []},
+      {"label": {"type": "Jinaga.User", "name": "u"}, "conditions": []}]}}],
+  "content":
+  [{"maxLength": 100, "hash": "#plan", "fact": 10},
+   {"maxLength": 100, "hash": "#plan", "fact": 11},
+   {"maxLength": 4, "hash": "#notes!", "fact": 12},
+   {"maxLength": 100, "hash": "#minutes", "fact": 13},
+   {"maxLength": 100, "hash": "#memo", "fact": 14},
+   {"maxLength": 100, "hash": "#rev", "fact": 19},
+   {"maxLength": 100, "hash": "#note", "fact": 21},
+   {"maxLength": 100, "hash": "#reply", "fact": 27}]},
+ "name": "rule-feed-not-joined",
+ "expected":
+ {"objects": [{"key": 10, "bytes": "plan"}, {"key": 27, "bytes": "reply"}]},
+ "description":
+ "The rule shares, with everyone, the comments on a group's documents by a user's authors not banned, its document match written before its author match. In that order the feed that stops at the ban holds a document and an author with nothing joining them, so the rule's specification, as feeds, is not connected. Alice's proof writes the author first: the same canonical form, connected in that order, and bound. The content read evaluates the rule's specification and never serves it as feeds, and the order of its matches is not part of its meaning, so the rule returns her reply to the plan, as it does written author first: 200. Her fact read of the same proof is not in this vector: since cut G (jinaga-spec#165 T18b) it is refused. The document and the author each join a given the other does not, a pure product, so the match written first is the grant (`GrantCtx.grants`), and the rule written document first cuts other feeds than the proof written author first; the rule written author first serves it. Before T18b the rule's feeds did not depend on that order up to keys (`Specification.feedsBy_reorders`, of the dependent cut), and the fact read was served under both writings."}

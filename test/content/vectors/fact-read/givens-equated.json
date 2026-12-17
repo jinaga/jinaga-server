@@ -1,0 +1,117 @@
+{"text":
+ "(a: Group, b: Group) {\n    x: Group [\n        x = a\n        x = b\n    ]\n    d: Document [\n        d->group: Group = x\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Group", "predecessors": [{"role": "owner", "id": 100}], "id": 4},
+    {"type": "Group", "predecessors": [{"role": "owner", "id": 101}], "id": 5},
+    {"type": "Document",
+     "predecessors":
+     [{"role": "primary", "id": 4}, {"role": "secondary", "id": 5}],
+     "id": 15},
+    {"type": "Archive", "predecessors": [{"role": "group", "id": 4}], "id": 6},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 4}, {"role": "archive", "id": 6}],
+     "id": 16},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 5}, {"role": "archive", "id": 6}],
+     "id": 17}]},
+  {"read": {"user": 100, "givens": [4, 4]},
+   "feeds":
+   [{"text":
+     "(a: Group, b: Group) {\n    x: Group [\n        x = a\n        x = b\n    ]\n    d: Document [\n        d->group: Group = x\n    ]\n}\n",
+     "givens": [4, 4],
+     "expected": {"tuples": [[4, 16]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [16], "children": []}], "code": "ok"}},
+  {"read": {"user": 101, "givens": [5, 4]},
+   "feeds":
+   [{"text":
+     "(a: Group, b: Group) {\n    x: Group [\n        x = a\n        x = b\n    ]\n    d: Document [\n        d->group: Group = x\n    ]\n}\n",
+     "givens": [5, 4],
+     "expected": {"tuples": [], "status": 200, "code": "ok"}}],
+   "expected": {"status": 200, "results": [], "code": "ok"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Group", "name": "x"},
+    "conditions":
+    [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "a"},
+     {"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "b"}]},
+   {"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "x"}]}],
+  "given":
+  [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+   {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+ "source": "jinaga-spec#83",
+ "rules":
+ [{"userText":
+   "(a: Group, b: Group) {\n    u: Jinaga.User [\n        u = b->owner: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+        "rolesLeft": [],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "shareText":
+   "(a: Group, b: Group) {\n    x: Group [\n        x = a\n        x = b\n    ]\n    d: Document [\n        d->group: Group = x\n    ]\n} => d\n",
+   "share":
+   {"projection": {"type": "fact", "label": "d"},
+    "matches":
+    [{"unknown": {"type": "Group", "name": "x"},
+      "conditions":
+      [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "a"},
+       {"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "b"}]},
+     {"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "x"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "u1"}]},
+     {"unknown": {"type": "Group", "name": "u1"},
+      "conditions":
+      [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]}}],
+ "name": "givens-equated",
+ "description":
+ "`(a: Group, b: Group) { x: Group [x = a, x = b] d: Document [d->group: Group = x] } => d`, under a rule with the same share specification shared with the owner of `b`. The two givens stay two facts of the canonical form, so the rule's user query takes both: Alice, with group 4 for both, reads its documents; Mallory, with 5 and 4, is refused. Merging the givens binds only `a`, and refuses Alice."}
