@@ -36,7 +36,8 @@ import {
     isReadStep,
     isSaveStep,
     isWriteStep,
-    loadContentVectors
+    loadContentVectors,
+    loadVectorsAwaitingReadRule
 } from "./vectors";
 
 // jinaga-spec's content vectors decide `ContentService`. Each one replays a
@@ -74,48 +75,11 @@ import {
  * Every difference these vectors show is on a `read` step. The writes, the
  * batches and the objects stored agree, which is what says the set is the read
  * rule and nothing else.
+ *
+ * The names live in `vectors-awaiting-read-rule.json` so that the Postgres run
+ * of these same vectors holds itself to the same set from the same file.
  */
-const awaitingReadRule: string[] = [
-        "alias-of-a-given",
-        "alias-without-feeds",
-        "anonymous-no-rule-matches",
-        "anonymous-public-rule-not-returned",
-        "anonymous-unbound-proof",
-        "ban-as-a-match",
-        "comment-as-a-match",
-        "comment-names-another-groups-document",
-        "commented-documents",
-        "content-fact-as-given",
-        "deleted-behind-the-projection",
-        "dropped-identity",
-        "feed-not-bindable-proof",
-        "filter-differs-from-rule",
-        "given-and-unknown-projected",
-        "grant-after-in-restoration-proof",
-        "grant-beside-nested-host-proof",
-        "grant-on-host-proof",
-        "grant-written-after-proof",
-        "group-in-the-tuple",
-        "label-before-walk",
-        "names-and-key-from-one-rule",
-        "nested-condition-differs",
-        "predecessor-without-feeds",
-        "projection-of-the-group",
-        "proof-names-a-given-twice",
-        "rule-declares-reserved-label",
-        "rule-grant-after-in-restoration",
-        "rule-grant-beside-nested-host",
-        "rule-grant-on-host",
-        "rule-grant-written-after",
-        "rule-match-without-a-path",
-        "rule-reuses-a-label",
-        "rule-user-query-without-a-path",
-        "rule-with-eight-marks",
-        "rule-without-connected-order",
-        "shared-with-everyone",
-        "sub-feed-not-covered",
-        "symmetric-givens"
-];
+const awaitingReadRule: string[] = loadVectorsAwaitingReadRule();
 
 describe("content service over jinaga-spec's content vectors", () => {
     const vectors = loadContentVectors();

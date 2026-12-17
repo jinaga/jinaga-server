@@ -6,8 +6,7 @@ const { Pool } = require('pg');
 const { computeHash, factReferenceEquals } = require('jinaga');
 const { PostgresStore } = require('./jinaga-server');
 // The content modules are not part of the package's public API (#276), so they
-// are reached by their compiled paths, as content-confirms.test.js reaches
-// `confirms`.
+// are reached by their compiled paths.
 const { ContentService, statusOf } = require('./jinaga-server/dist/content/content-service');
 const { FileSystemObjectStore, contentHash: hashOfBytes } = require('./jinaga-server/dist/content/object-store');
 const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-content-index');
@@ -25,7 +24,14 @@ const { confirms } = require('./jinaga-server/dist/content/proof-confirms');
 // test/content into the image beside dist, so this run and the Jest run read
 // the same files rather than two copies of them. The replay and the vector
 // policy are written again here because this package is plain JavaScript in
-// its own image and cannot import the TypeScript ones.
+// its own image and cannot import the TypeScript ones; the set of vectors left
+// out, and the vectors themselves, are read from files rather than written
+// again.
+//
+// This is also the Postgres coverage of `confirms`, which `policyOf` calls for
+// every read of every vector below. content-confirms.test.js checked it
+// against the per-read `yields` oracle until jinaga-spec#88 replaced the
+// criterion and that field went with it.
 
 const host = "db";
 // const host = "localhost";
@@ -50,6 +56,19 @@ function loadContentVectors() {
         .sort()
         .map(file => JSON.parse(readFileSync(join(vectorDirectory, file), 'utf8')));
 }
+
+/**
+ * The content vectors whose reads wait on the read rule (#323), by name.
+ *
+ * Read from the file the Jest run reads, which run.sh copies into this image
+ * beside the vectors, so one list governs both runs.
+ */
+function loadVectorsAwaitingReadRule() {
+    return JSON.parse(readFileSync(
+        join(__dirname, 'jinaga-server', 'content', 'vectors-awaiting-read-rule.json'), 'utf8'));
+}
+
+const awaitingReadRule = loadVectorsAwaitingReadRule();
 
 /** A vector with a hold or a tick, which only a store that holds (RR-6) runs. */
 function holds(vector) {
@@ -95,6 +114,13 @@ function newReferences(name) {
          */
         declare(facts) {
             for (const fact of facts) {
+                if (references.has(fact.id)) {
+                    // The first declaration of an id wins. A batch that gives
+                    // one id to two different facts is refused whole
+                    // (`batch-ids-not-unique`), so the second never enters the
+                    // store and the id goes on naming the first.
+                    continue;
+                }
                 record(fact);
             }
         },
@@ -214,14 +240,27 @@ function policyOf(vector, declared, storage) {
             return vector.policy.writers.some(rule => rule.user === reader && names(rule.fact, fact));
         },
         async distributes(user, _specification, givens) {
-            // A vector carries one distribution rule, and it admits a reader
-            // when the rule, read from the read's own givens, yields them.
-            const rule = vector.policy.rule;
-            if (proofErrors(rule, givens).length > 0) {
-                return false;
-            }
+            // A vector carries a list of rules, and one admits a reader when it
+            // shares with everyone, or when its user query, read from the
+            // read's own givens, yields them. What this does not ask is whether
+            // the rule's share specification covers what the read asks for:
+            // that is the read rule jinaga-spec states, and #323 is where
+            // `ContentService` comes to decide by it. Until then a vector that
+            // turns on the share specification reads differently here, and
+            // those are pinned in vectors-awaiting-read-rule.json.
             const reader = declared.reference(vectorUserId(user));
-            return reader !== undefined && await confirms(storage, rule, givens, reader);
+            for (const rule of vector.policy.rules) {
+                if (rule.user === null) {
+                    return true;
+                }
+                if (proofErrors(rule.user, givens).length > 0) {
+                    continue;
+                }
+                if (reader !== undefined && await confirms(storage, rule.user, givens, reader)) {
+                    return true;
+                }
+            }
+            return false;
         }
     };
 }
@@ -278,6 +317,7 @@ describe('content service over PostgresStore', () => {
     const allVectors = loadContentVectors();
     const vectors = allVectors.filter(vector => !holds(vector));
     const held = allVectors.filter(holds).map(vector => vector.name).sort();
+    const decided = vectors.filter(vector => !awaitingReadRule.includes(vector.name));
 
     beforeAll(() => {
         storage = new PostgresStore(pool, 'public');
@@ -304,15 +344,26 @@ describe('content service over PostgresStore', () => {
         // regenerated, would take cases out of this suite with nothing to show
         // for it.
         expect(held).toEqual([
+            'anonymous-not-shared',
             'hold-admitted-at-once',
             'hold-membership-arrives',
             'hold-object-uploaded',
             'hold-revoked',
-            'hold-times-out'
+            'hold-times-out',
+            'rules-asked-of-every-feed'
         ]);
     });
 
-    vectors.forEach(vector => {
+    it('names every vector whose reads wait on the read rule', () => {
+        // The same set the Jest run holds itself to, read from the same file,
+        // so the two runs cannot drift apart over which vectors are left out.
+        for (const name of awaitingReadRule) {
+            expect(vectors.map(vector => vector.name)).toContain(name);
+        }
+        expect(decided.length + awaitingReadRule.length).toBe(vectors.length);
+    });
+
+    decided.forEach(vector => {
         it(`answers every step of ${vector.name} as the spec does`, async () => {
             const root = mkdtempSync(join(tmpdir(), 'content-vectors-'));
             try {
@@ -337,12 +388,19 @@ describe('content service over PostgresStore', () => {
                 for (let at = 0; at < vector.steps.length; at++) {
                     const step = vector.steps[at];
                     if ('save' in step) {
-                        // Only a batch the model stores is stored here: the
-                        // oracle answers `fresh` and `closed` for the store
-                        // before it, and a batch that is not both is not
-                        // stored at all.
-                        if (step.fresh && step.closed) {
-                            await storage.save(stored.envelopes(step.save));
+                        // A batch adds exactly the facts its `new` list names,
+                        // and only when it is `closed` and `idsUnique`: the
+                        // oracle answers all three for the store before it, and
+                        // a batch that is not both is not stored at all.
+                        if (step.closed && step.idsUnique) {
+                            await storage.save(stored.envelopes(step.new.map(id => {
+                                const fact = step.save.find(candidate => candidate.id === id);
+                                if (fact === undefined) {
+                                    throw new Error(
+                                        `The batch's new list names fact ${id}, which the batch does not carry.`);
+                                }
+                                return fact;
+                            })));
                         }
                         continue;
                     }

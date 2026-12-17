@@ -3,7 +3,8 @@ const { Pool } = require('pg');
 const { dehydrateFact } = require('jinaga');
 const { PostgresStore } = require('./jinaga-server');
 // The content index is not part of the package's public API (#276), so it is
-// reached by its compiled path, as content-confirms.test.js reaches `confirms`.
+// reached by its compiled path, as content-service.test.js reaches
+// `ContentService`.
 const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-content-index');
 
 // Issue #276, ST-1. The Postgres content index answers the same questions the
