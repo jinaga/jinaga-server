@@ -644,19 +644,34 @@ function resultAt(
  * refuses it.
  *
  * `POST /read` parses the specification from the request body with this same
- * parser, and the router classifies any parse failure as `Invalid`, which it
- * answers 400. A specification it refuses therefore has no feeds either: a
- * client can neither read it nor subscribe to a feed of it.
+ * parser and then calls `expectEnd`, so text left over after the specification
+ * is a refusal there and is one here. The router classifies any parse failure
+ * as `Invalid`, which it answers 400. A specification it refuses therefore has
+ * no feeds either: a client can neither read it nor subscribe to a feed of it.
  */
 function parseSpecification(text: string): Specification | undefined {
     try {
-        const parser = new SpecificationParser(text);
-        parser.skipWhitespace();
-        return parser.parseSpecification();
+        return parseWholeOf(text);
     }
     catch (error) {
         return undefined;
     }
+}
+
+/**
+ * One specification, parsed from the whole of `text`.
+ *
+ * The parser is the one the read endpoint uses, and `expectEnd` is the rest of
+ * that endpoint's contract: without it a vector whose text gained a second
+ * specification, or lost a brace, would be replayed as whatever prefix parsed
+ * rather than refused the way a request carrying it would be.
+ */
+function parseWholeOf(text: string): Specification {
+    const parser = new SpecificationParser(text);
+    parser.skipWhitespace();
+    const specification = parser.parseSpecification();
+    parser.expectEnd();
+    return specification;
 }
 
 /**
@@ -677,7 +692,5 @@ function rulesOf(vector: FactReadVector): DistributionRules {
 }
 
 function parseRule(text: string): Specification {
-    const parser = new SpecificationParser(text);
-    parser.skipWhitespace();
-    return parser.parseSpecification();
+    return parseWholeOf(text);
 }
