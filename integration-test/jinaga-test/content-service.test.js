@@ -256,6 +256,16 @@ function policyOf(vector, declared, storage) {
                 if (proofErrors(rule.user, givens).length > 0) {
                     continue;
                 }
+                if (rule.user.given.some((given, index) => given.label.type !== givens[index].type)) {
+                    // The user query takes a given of another type at this
+                    // position, so running it with the read's givens would ask
+                    // a question about facts it does not describe, and
+                    // `PostgresStore.read` refuses such a start outright
+                    // (`validateGiven`). Which of a rule's givens each of the
+                    // read's takes is fixed by the correspondence of their
+                    // canonical forms, which is #323's work.
+                    continue;
+                }
                 if (reader !== undefined && await confirms(storage, rule.user, givens, reader)) {
                     return true;
                 }
@@ -363,8 +373,12 @@ describe('content service over PostgresStore', () => {
         expect(decided.length + awaitingReadRule.length).toBe(vectors.length);
     });
 
-    decided.forEach(vector => {
-        it(`answers every step of ${vector.name} as the spec does`, async () => {
+    vectors.forEach(vector => {
+        const waiting = awaitingReadRule.includes(vector.name);
+        const title = waiting
+            ? `still answers a step of ${vector.name} otherwise, waiting on the read rule`
+            : `answers every step of ${vector.name} as the spec does`;
+        it(title, async () => {
             const root = mkdtempSync(join(tmpdir(), 'content-vectors-'));
             try {
                 const name = `${vector.name}-${run}`;
@@ -436,6 +450,14 @@ describe('content service over PostgresStore', () => {
                             `Step ${at} of ${vector.name} is neither a write nor a read, ` +
                             'so this runner cannot replay it.');
                     }
+                }
+
+                if (waiting) {
+                    // Pinned: the read rule is #323's, so some step of this
+                    // vector is still answered otherwise. Asserting that keeps
+                    // the set honest in both directions, as the Jest run does.
+                    expect(observed).not.toEqual(expected);
+                    return;
                 }
 
                 expect(observed).toEqual(expected);

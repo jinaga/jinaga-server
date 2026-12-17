@@ -102,7 +102,9 @@ describe("content service over jinaga-spec's content vectors", () => {
             expect(answeredAtOnce.map(vector => vector.name)).toContain(name);
         }
         // And the set is the whole of what is left out: every other vector the
-        // oracle answers at once is decided below.
+        // oracle answers at once is decided below. Which of the two a vector
+        // gets is asserted vector by vector, so neither half of the split can
+        // quietly stop being true.
         expect(decided.length + awaitingReadRule.length).toBe(answeredAtOnce.length);
     });
 
@@ -143,8 +145,12 @@ describe("content service over jinaga-spec's content vectors", () => {
         }
     });
 
-    decided.forEach(vector => {
-        it(`answers every step of ${vector.name} as the spec does`, async () => {
+    answeredAtOnce.forEach(vector => {
+        const waiting = awaitingReadRule.includes(vector.name);
+        const title = waiting
+            ? `still answers a step of ${vector.name} otherwise, waiting on the read rule`
+            : `answers every step of ${vector.name} as the spec does`;
+        it(title, async () => {
             const root = await mkdtemp(join(tmpdir(), "content-vectors-"));
             try {
                 const storage = new MemoryStore();
@@ -198,6 +204,15 @@ describe("content service over jinaga-spec's content vectors", () => {
                     }
                 });
 
+                if (waiting) {
+                    // Pinned: the read rule is #323's, so some step of this
+                    // vector is still answered otherwise. Asserting that keeps
+                    // the set honest in both directions — a vector that starts
+                    // agreeing fails here and comes off the list, rather than
+                    // sitting on it unchecked.
+                    expect(observed).not.toEqual(expected);
+                    return;
+                }
                 expect(observed).toEqual(expected);
                 await expectObjectsStored(vector, declared, objects, index, root);
             } finally {
@@ -285,6 +300,19 @@ class VectorPolicy implements ContentPolicy {
                 // was held to RR-1 before this, but the user query is a
                 // different specification over the same givens, so it gets its
                 // own check.
+                continue;
+            }
+            if (rule.user.given.some((given, index) => given.label.type !== givens[index].type)) {
+                // The user query takes a given of another type at this
+                // position, so running it with the read's givens would ask a
+                // question about facts it does not describe. `Storage.read`
+                // refuses such a start outright (`validateGiven`), which is how
+                // the Postgres run finds this where the memory run does not.
+                //
+                // Which of a rule's givens each of the read's takes is fixed by
+                // the correspondence of their canonical forms, which is #323's
+                // work; until then a rule whose givens do not line up by
+                // position is passed over.
                 continue;
             }
             if (reader !== undefined && await confirms(this.storage, rule.user, givens, reader)) {
