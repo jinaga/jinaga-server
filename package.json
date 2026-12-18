@@ -57,7 +57,7 @@
   "dependencies": {
     "csv-stringify": "^6.6.0",
     "express": "^4.21.2",
-    "jinaga": "^6.19.0",
+    "jinaga": "^6.19.1",
     "pg": "^8.13.1"
   }
 }
