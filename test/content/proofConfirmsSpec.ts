@@ -28,10 +28,11 @@ import { loadContentVectors } from "./vectors";
 // against a field that is not there. #334 reports that as a finding; #323 is
 // where `ContentService` comes to ask the new question.
 //
-// What still drives `confirms` is `test/content/contentVectorsSpec.ts`: its
-// `VectorPolicy.distributes` calls it for every read of every content vector
-// that file decides. What is lost is the per-read answer, which named the step
-// a disagreement was at.
+// What still drives `confirms` is `test/content/contentVectorsSpec.ts`: the
+// read rule its `VectorPolicy` asks calls `confirms` for every read of every
+// content vector that file decides, once for a rule's user query and once for
+// the rule's own specification over the content key. What is lost is the
+// per-read answer, which named the step a disagreement was at.
 
 describe("the oracle confirms was decided against", () => {
     it("is not published by the vectors at this pin", () => {

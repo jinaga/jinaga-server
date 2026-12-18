@@ -15,9 +15,9 @@ import { ContentPolicy } from "./content-service";
  * about an object is stored beside the fact that names it — every answer below
  * is derived from the fact and its one declaration.
  *
- * `mayCreate` and `distributes` are not here. They come from the configured
- * authorization and distribution rules, which {@link ConfiguredContentPolicy}
- * answers from.
+ * `mayCreate` and the three questions of the read rule are not here. They come
+ * from the configured authorization and distribution rules, which
+ * {@link ConfiguredContentPolicy} answers from.
  */
 export class DeclaredContentPolicy implements Pick<ContentPolicy, "contentHash" | "maxBytes" | "mediaType"> {
     constructor(

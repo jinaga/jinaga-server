@@ -150,7 +150,8 @@ export class JinagaServer {
         const purgeConditions = createPurgeConditions(config);
         const factManager = new FactManager(fork, source, store, network, purgeConditions);
         const authorization = createAuthorization(authorizationRules, distributionRules, factManager, store, keystore);
-        const contentService = createContentService(config, store, pool, schema, authorization);
+        const contentService = createContentService(
+            config, store, pool, schema, authorization, keystore, distributionRules);
         // `undefined` for `feedUsage` so its default stays stated in one place,
         // on the constructor.
         const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService);
@@ -271,33 +272,47 @@ function validateContentKeystore(config: JinagaServerConfig) {
  * fact says about its object (#281), and the configured rules answer who may
  * create a content fact (#280).
  *
- * `CreationAuthorizer` is the whole of what the configured rules are asked
- * here. #280 narrowed `ConfiguredContentPolicy` to that one question: its
- * `distributes` now refuses every read without reading a rule, because the
- * rule it would ask needs a comparison jinaga.js does not expose yet
- * (jinaga/jinaga.js#479). So the parameter is no longer the wider
- * `ContentAuthorization`, which carried `verifyDistribution` beside
- * `mayCreate` and no longer exists.
+ * `CreationAuthorizer` answers who may create a content fact (#280). Who may
+ * read one is answered from the configured distribution rules themselves,
+ * which `ConfiguredContentPolicy` compares with a read's proof by canonical
+ * form (#323): the rules reach it as they were configured, and the keystore
+ * gives it the fact that stands for a reader, as it does for every other
+ * decision about a caller.
+ *
+ * The keystore is non-null wherever this returns a service: `validateContent`
+ * above refuses a server configured to hold objects without one, so there is
+ * no content service that cannot say who a caller is.
  */
 function createContentService(
     config: JinagaServerConfig,
     store: Storage,
     pool: Pool | undefined,
     schema: string,
-    authorization: CreationAuthorizer
+    authorization: CreationAuthorizer,
+    keystore: Keystore | null,
+    distributionRules: DistributionRules | null
 ): ContentService | undefined {
     const { contentDirectory, contentDeclarations } = config;
     if (contentDirectory === undefined || contentDeclarations === undefined) {
         return undefined;
     }
+    if (keystore === null) {
+        throw new Error(
+            "This server is configured to serve content, but has no keystore, so it " +
+            "cannot say which fact a reader is. `validateContent` is meant to have " +
+            "refused this configuration already.");
+    }
     const declared = new DeclaredContentPolicy(contentDeclarations);
-    const configured = new ConfiguredContentPolicy(authorization);
+    const configured = new ConfiguredContentPolicy(
+        authorization, store, keystore, distributionRules);
     const policy: ContentPolicy = {
         contentHash: fact => declared.contentHash(fact),
         maxBytes: fact => declared.maxBytes(fact),
         mediaType: fact => declared.mediaType(fact),
         mayCreate: (user, fact) => configured.mayCreate(user, fact),
-        distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+        matches: proof => configured.matches(proof),
+        matchesNamed: proof => configured.matchesNamed(proof),
+        admits: (user, key, proof) => configured.admits(user, key, proof)
     };
     return new ContentService(
         store,

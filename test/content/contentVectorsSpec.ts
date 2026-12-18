@@ -13,6 +13,7 @@ import {
     factReferenceEquals
 } from "jinaga";
 
+import { ContentReadRule } from "../../src/content/content-read-rule";
 import {
     ContentPolicy,
     ContentService,
@@ -23,7 +24,6 @@ import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { ContentIndex } from "../../src/content/content-index";
 import { FileSystemObjectStore, ObjectStore, contentHash as hashOfBytes } from "../../src/content/object-store";
 import { proofErrors } from "../../src/content/proof-bound";
-import { confirms } from "../../src/content/proof-confirms";
 import { VectorReplay, replayVector } from "./replay";
 import {
     ContentDeclaration,
@@ -48,9 +48,10 @@ import {
 //
 // The policy is the vector's own `policy`, as data: the content declarations
 // give the hash and the size limit, the writer rules give `mayCreate`, and the
-// one distribution rule gives `distributes`. That is the whole point of
+// distribution rules are what the read rule asks. That is the whole point of
 // parameterizing the service over a policy — the vectors and production run
-// the same code, with the policy derived from different places.
+// the same code, with the policy derived from different places, and since #323
+// the read rule itself is one implementation both of them ask.
 //
 // Each vector fails a specific wrong order, which is what makes this a test of
 // the order rather than of the outcomes alone. `writer-not-authorized` and
@@ -65,25 +66,15 @@ import {
  * it differs for.
  *
  * The names live in `vectors-not-replayed.json` so that the Postgres run of
- * these same vectors holds itself to the same set from the same file. There
- * are two reasons, and they are not interchangeable. Every vector on the list
- * is replayed, in both runs, and asserted to differ, so neither reason can be
- * emptied without taking each name off it. The file keeps the name it was
- * given when a third reason named vectors that could not be replayed at all.
+ * these same vectors holds itself to the same set from the same file. Every
+ * vector on the list is replayed, in both runs, and asserted to differ, so the
+ * reason cannot be emptied without taking each name off it. The file keeps the
+ * name it was given when a reason named vectors that could not be replayed at
+ * all.
  *
- * **`read-rule`** — the vector's reads wait on #323, which brings
- * `ContentService.read` to decide by jinaga-spec's read rule. A rule returns a
- * key to a reader when some descendant of the read's specification has the
- * canonical form of some descendant of the rule's share specification, and the
- * rule's user query names the reader under that correspondence
- * (`Rule.returns`, jinaga-spec#88). `VectorPolicy.distributes` below asks the
- * user query alone, because that is all the single-rule policy of the pin
- * before this one could express. Every vector that turns on the share
- * specification therefore reads differently here. Every difference these
- * vectors show is on a `read` step: the writes, the batches and the objects
- * stored agree, which is what says the set is the read rule and nothing else.
- * Each is still replayed, and asserted to differ, so #323 cannot empty the set
- * without taking each name off it.
+ * One reason is left. The set that waited on the read rule is gone: #323
+ * brought `ContentService.read` to decide by jinaga-spec's rule, and every
+ * vector that turned on a rule's share specification answers as the spec does.
  *
  * **`proof-bound`** — the vector's read is one RR-1 refuses, and
  * `src/content/proof-bound.ts` finds no error in it, so the read is evaluated
@@ -93,15 +84,13 @@ import {
  * on the same terms as the set above.
  */
 const notReplayed: { [name: string]: NotReplayedReason } = loadVectorsNotReplayed();
-const awaitingReadRule = Object.keys(notReplayed).filter(name => notReplayed[name] === "read-rule");
 const awaitingProofBound = Object.keys(notReplayed).filter(name => notReplayed[name] === "proof-bound");
 
 /** The title of a vector's test, which says what its answer is still waiting on. */
 function titleOf(name: string): string {
-    const reason = notReplayed[name];
-    return reason === undefined ? `answers every step of ${name} as the spec does`
-        : reason === "read-rule" ? `still answers a step of ${name} otherwise, waiting on the read rule`
-            : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
+    return notReplayed[name] === undefined
+        ? `answers every step of ${name} as the spec does`
+        : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
 }
 
 describe("content service over jinaga-spec's content vectors", () => {
@@ -124,9 +113,8 @@ describe("content service over jinaga-spec's content vectors", () => {
         for (const name of Object.keys(notReplayed)) {
             expect(answeredAtOnce.map(vector => vector.name)).toContain(name);
         }
-        // Every reason is one of the two the comment above explains.
-        expect(awaitingReadRule.length + awaitingProofBound.length)
-            .toBe(Object.keys(notReplayed).length);
+        // Every reason is the one the comment above explains.
+        expect(awaitingProofBound.length).toBe(Object.keys(notReplayed).length);
         // And the set is the whole of what still differs: every other vector
         // the oracle answers at once is decided below. Which a vector gets is
         // asserted vector by vector, so neither half can quietly stop being
@@ -301,11 +289,28 @@ interface StepResponse {
  * answers from the model instead.
  */
 class VectorPolicy implements ContentPolicy {
+    /**
+     * The read rule over the vector's own rules.
+     *
+     * It is the implementation production asks
+     * (`src/content/content-read-rule.ts`, through
+     * `ConfiguredContentPolicy`), given the vector's rules instead of the
+     * configured ones. The vectors decide the rule, so a second
+     * implementation of it here would decide nothing (Constitution,
+     * Article 4).
+     */
+    private readonly rule: ContentReadRule;
+
     constructor(
         private readonly vector: ContentVector,
         private readonly declared: VectorReplay,
         private readonly storage: Storage
-    ) { }
+    ) {
+        this.rule = new ContentReadRule(storage, vector.policy.rules.map(rule => ({
+            share: rule.share,
+            user: rule.user
+        })));
+    }
 
     contentHash(fact: FactRecord): string | undefined {
         const declaration = this.declarationOf(fact);
@@ -331,49 +336,23 @@ class VectorPolicy implements ContentPolicy {
             rule.user === reader && this.names(rule.fact, fact)));
     }
 
-    async distributes(user: UserIdentity, _specification: Specification, givens: FactReference[]): Promise<boolean> {
-        // A vector carries a list of distribution rules, and one admits a
-        // reader when it shares with everyone, or when its user query, read
-        // from the read's own givens, yields them. The read's specification
-        // says what the reader asks for; the rule says who may have it, so the
-        // user query is the proof this check runs.
-        //
-        // What this does not ask is whether the rule's *share* specification
-        // covers what the read asks for: that is the read rule jinaga-spec
-        // states (`Rule.returns`, by canonical form), and #323 is where
-        // `ContentService` comes to decide by it. Until then a vector that
-        // turns on the share specification fails here, and the set of those is
-        // pinned by name above.
-        const reader = this.declared.reference(vectorUserId(user));
-        for (const rule of this.vector.policy.rules) {
-            if (rule.user === null) {
-                // A rule with no user query shares with everyone.
-                return true;
-            }
-            if (proofErrors(rule.user, givens).length > 0) {
-                // `confirms` answers for a bound proof. The read's own proof
-                // was held to RR-1 before this, but the user query is a
-                // different specification over the same givens, so it gets its
-                // own check.
-                continue;
-            }
-            if (rule.user.given.some((given, index) => given.label.type !== givens[index].type)) {
-                // The user query takes a given of another type at this
-                // position, so running it with the read's givens would ask a
-                // question about facts it does not describe, and `Storage.read`
-                // refuses such a start outright (`validateGiven`).
-                //
-                // Which of a rule's givens each of the read's takes is fixed by
-                // the correspondence of their canonical forms, which is #323's
-                // work; until then a rule whose givens do not line up by
-                // position is passed over.
-                continue;
-            }
-            if (reader !== undefined && await confirms(this.storage, rule.user, givens, reader)) {
-                return true;
-            }
-        }
-        return false;
+    matches(proof: Proof): boolean {
+        return this.rule.matches(proof);
+    }
+
+    matchesNamed(proof: Proof): boolean {
+        return this.rule.matchesNamed(proof);
+    }
+
+    admits(user: UserIdentity | null, key: FactReference, proof: Proof): Promise<boolean> {
+        // A vector names its reader by id, and the replay knows which fact
+        // that id stands for. A reader whose id no batch declares has no fact,
+        // and is no more named by a rule's user query than an anonymous
+        // reader is.
+        const reader = user === null
+            ? undefined
+            : this.declared.reference(vectorUserId(user));
+        return this.rule.admits(reader ?? null, key, proof);
     }
 
     private declarationOf(fact: FactReference): ContentDeclaration | undefined {
