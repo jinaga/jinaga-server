@@ -7,7 +7,6 @@ import {
     FactRecord,
     FactReference,
     MemoryStore,
-    Specification,
     Storage,
     UserIdentity,
     factReferenceEquals
@@ -304,7 +303,7 @@ class VectorPolicy implements ContentPolicy {
     constructor(
         private readonly vector: ContentVector,
         private readonly declared: VectorReplay,
-        private readonly storage: Storage
+        storage: Storage
     ) {
         this.rule = new ContentReadRule(storage, vector.policy.rules.map(rule => ({
             share: rule.share,
