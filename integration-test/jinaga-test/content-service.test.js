@@ -10,8 +10,7 @@ const { PostgresStore } = require('./jinaga-server');
 const { ContentService, statusOf } = require('./jinaga-server/dist/content/content-service');
 const { FileSystemObjectStore, contentHash: hashOfBytes } = require('./jinaga-server/dist/content/object-store');
 const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-content-index');
-const { proofErrors } = require('./jinaga-server/dist/content/proof-bound');
-const { confirms } = require('./jinaga-server/dist/content/proof-confirms');
+const { ContentReadRule } = require('./jinaga-server/dist/content/content-read-rule');
 
 // The same conformance run as test/content/contentVectorsSpec.ts, against the
 // Postgres stack: `PostgresStore` for the facts and `PostgresContentIndex` for
@@ -59,11 +58,10 @@ function loadContentVectors() {
 
 /**
  * The content vectors whose answer still differs from the spec's, each by the
- * reason it differs for: `read-rule` for a vector whose reads wait on #323,
- * and `proof-bound` for one whose read RR-1 refuses whereas
- * src/content/proof-bound.ts finds no error in it. contentVectorsSpec.ts
- * carries what each reason means. Every vector on the list is replayed here
- * and asserted to differ, as it is in the Jest run.
+ * reason it differs for: `proof-bound`, a vector whose read RR-1 refuses
+ * whereas src/content/proof-bound.ts finds no error in it.
+ * contentVectorsSpec.ts carries what the reason means. Every vector on the
+ * list is replayed here and asserted to differ, as it is in the Jest run.
  *
  * Read from the file the Jest run reads, which run.sh copies into this image
  * beside the vectors, so one list governs both runs.
@@ -74,15 +72,13 @@ function loadVectorsNotReplayed() {
 }
 
 const notReplayed = loadVectorsNotReplayed();
-const awaitingReadRule = Object.keys(notReplayed).filter(name => notReplayed[name] === 'read-rule');
 const awaitingProofBound = Object.keys(notReplayed).filter(name => notReplayed[name] === 'proof-bound');
 
 /** The title of a vector's test, which says what its answer is still waiting on. */
 function titleOf(name) {
-    const reason = notReplayed[name];
-    return reason === undefined ? `answers every step of ${name} as the spec does`
-        : reason === 'read-rule' ? `still answers a step of ${name} otherwise, waiting on the read rule`
-            : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
+    return notReplayed[name] === undefined
+        ? `answers every step of ${name} as the spec does`
+        : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
 }
 
 /** A vector with a hold or a tick, which only a store that holds (RR-6) runs. */
@@ -229,6 +225,13 @@ function declaredBytes(declaration) {
 
 /** The vector's policy, as the service asks for it. Nothing here is configured. */
 function policyOf(vector, declared, storage) {
+    // The read rule production asks (`src/content/content-read-rule.ts`),
+    // given the vector's rules instead of the configured ones. The vectors
+    // decide the rule, so neither run states it again.
+    const readRule = new ContentReadRule(storage, vector.policy.rules.map(r => ({
+        share: r.share,
+        user: r.user
+    })));
     function names(id, fact) {
         const reference = declared.reference(id);
         return reference !== undefined && factReferenceEquals(reference)(fact);
@@ -254,38 +257,19 @@ function policyOf(vector, declared, storage) {
             const reader = vectorUserId(user);
             return vector.policy.writers.some(rule => rule.user === reader && names(rule.fact, fact));
         },
-        async distributes(user, _specification, givens) {
-            // A vector carries a list of rules, and one admits a reader when it
-            // shares with everyone, or when its user query, read from the
-            // read's own givens, yields them. What this does not ask is whether
-            // the rule's share specification covers what the read asks for:
-            // that is the read rule jinaga-spec states, and #323 is where
-            // `ContentService` comes to decide by it. Until then a vector that
-            // turns on the share specification reads differently here, and
-            // those are pinned in vectors-not-replayed.json under `read-rule`.
-            const reader = declared.reference(vectorUserId(user));
-            for (const rule of vector.policy.rules) {
-                if (rule.user === null) {
-                    return true;
-                }
-                if (proofErrors(rule.user, givens).length > 0) {
-                    continue;
-                }
-                if (rule.user.given.some((given, index) => given.label.type !== givens[index].type)) {
-                    // The user query takes a given of another type at this
-                    // position, so running it with the read's givens would ask
-                    // a question about facts it does not describe, and
-                    // `Storage.read` refuses such a start outright
-                    // (`validateGiven`). Which of a rule's givens each of the
-                    // read's takes is fixed by the correspondence of their
-                    // canonical forms, which is #323's work.
-                    continue;
-                }
-                if (reader !== undefined && await confirms(storage, rule.user, givens, reader)) {
-                    return true;
-                }
-            }
-            return false;
+        matches(proof) {
+            return readRule.matches(proof);
+        },
+        matchesNamed(proof) {
+            return readRule.matchesNamed(proof);
+        },
+        admits(user, key, proof) {
+            // A vector names its reader by id, and the replay knows which fact
+            // that id stands for. A reader whose id no batch declares has no
+            // fact, and is no more named by a rule's user query than an
+            // anonymous reader is.
+            const reader = user === null ? undefined : declared.reference(vectorUserId(user));
+            return readRule.admits(reader === undefined ? null : reader, key, proof);
         }
     };
 }
@@ -385,8 +369,7 @@ describe('content service over PostgresStore', () => {
         for (const name of Object.keys(notReplayed)) {
             expect(vectors.map(vector => vector.name)).toContain(name);
         }
-        expect(awaitingReadRule.length + awaitingProofBound.length)
-            .toBe(Object.keys(notReplayed).length);
+        expect(awaitingProofBound.length).toBe(Object.keys(notReplayed).length);
         expect(decided.length + Object.keys(notReplayed).length).toBe(vectors.length);
     });
 

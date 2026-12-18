@@ -199,7 +199,8 @@ async function buildFixture(directory: string): Promise<Fixture> {
     const authorizationKeystore = new AuthorizationKeystore(
         factManager, storage, keystore, authorization(new AuthorizationRules(model)), new DistributionRules([]));
     const declared = new DeclaredContentPolicy(contentDeclarations);
-    const configured = new ConfiguredContentPolicy(authorizationKeystore);
+    const configured = new ConfiguredContentPolicy(
+        authorizationKeystore, storage, keystore, new DistributionRules([]));
     // The production policy, not a double: the declarations answer what a
     // fact says about its object, and the configured rules answer what a
     // user may do.
@@ -208,7 +209,9 @@ async function buildFixture(directory: string): Promise<Fixture> {
         maxBytes: fact => declared.maxBytes(fact),
         mediaType: fact => declared.mediaType(fact),
         mayCreate: (user, fact) => configured.mayCreate(user, fact),
-        distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+        matches: proof => configured.matches(proof),
+        matchesNamed: proof => configured.matchesNamed(proof),
+        admits: (user, key, proof) => configured.admits(user, key, proof)
     };
     const contentService = new ContentService(
         storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);

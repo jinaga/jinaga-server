@@ -371,7 +371,7 @@ export function loadContentHashVectors(): ContentHashVector[] {
 }
 
 /** Why a content vector's answer still differs from the spec's. */
-export type NotReplayedReason = "read-rule" | "proof-bound";
+export type NotReplayedReason = "proof-bound";
 
 /**
  * The content vectors whose answer still differs from the spec's, each by the
