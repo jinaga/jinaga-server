@@ -370,12 +370,12 @@ export function loadContentHashVectors(): ContentHashVector[] {
     return loadDirectory<ContentHashVector>(contentHashDirectory);
 }
 
-/** Why a content vector is left out of the replay. */
-export type NotReplayedReason = "read-rule" | "mistyped-key";
+/** Why a content vector's answer still differs from the spec's. */
+export type NotReplayedReason = "read-rule" | "proof-bound";
 
 /**
- * The content vectors the replay leaves out, each by the reason it is left
- * out for.
+ * The content vectors whose answer still differs from the spec's, each by the
+ * reason it differs for.
  *
  * The list is a file of its own because two runs hold it to the same set: the
  * Jest run in `contentVectorsSpec.ts` and the Postgres run in

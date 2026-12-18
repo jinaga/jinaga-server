@@ -58,11 +58,12 @@ function loadContentVectors() {
 }
 
 /**
- * The content vectors the replay leaves out, each by the reason it is left out
- * for: `read-rule` for a vector whose reads wait on #323, and `mistyped-key`
- * for one asking for a key whose type no label of the proof's projection can
- * hold, which `PostgresStore.read` refuses outright. contentVectorsSpec.ts
- * carries what each reason means.
+ * The content vectors whose answer still differs from the spec's, each by the
+ * reason it differs for: `read-rule` for a vector whose reads wait on #323,
+ * and `proof-bound` for one whose read RR-1 refuses whereas
+ * src/content/proof-bound.ts finds no error in it. contentVectorsSpec.ts
+ * carries what each reason means. Every vector on the list is replayed here
+ * and asserted to differ, as it is in the Jest run.
  *
  * Read from the file the Jest run reads, which run.sh copies into this image
  * beside the vectors, so one list governs both runs.
@@ -74,7 +75,15 @@ function loadVectorsNotReplayed() {
 
 const notReplayed = loadVectorsNotReplayed();
 const awaitingReadRule = Object.keys(notReplayed).filter(name => notReplayed[name] === 'read-rule');
-const mistypedKey = Object.keys(notReplayed).filter(name => notReplayed[name] === 'mistyped-key');
+const awaitingProofBound = Object.keys(notReplayed).filter(name => notReplayed[name] === 'proof-bound');
+
+/** The title of a vector's test, which says what its answer is still waiting on. */
+function titleOf(name) {
+    const reason = notReplayed[name];
+    return reason === undefined ? `answers every step of ${name} as the spec does`
+        : reason === 'read-rule' ? `still answers a step of ${name} otherwise, waiting on the read rule`
+            : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
+}
 
 /** A vector with a hold or a tick, which only a store that holds (RR-6) runs. */
 function holds(vector) {
@@ -376,17 +385,14 @@ describe('content service over PostgresStore', () => {
         for (const name of Object.keys(notReplayed)) {
             expect(vectors.map(vector => vector.name)).toContain(name);
         }
-        expect(awaitingReadRule.length + mistypedKey.length)
+        expect(awaitingReadRule.length + awaitingProofBound.length)
             .toBe(Object.keys(notReplayed).length);
         expect(decided.length + Object.keys(notReplayed).length).toBe(vectors.length);
     });
 
-    vectors.filter(vector => !mistypedKey.includes(vector.name)).forEach(vector => {
-        const waiting = awaitingReadRule.includes(vector.name);
-        const title = waiting
-            ? `still answers a step of ${vector.name} otherwise, waiting on the read rule`
-            : `answers every step of ${vector.name} as the spec does`;
-        it(title, async () => {
+    vectors.forEach(vector => {
+        const waiting = notReplayed[vector.name] !== undefined;
+        it(titleOf(vector.name), async () => {
             const root = mkdtempSync(join(tmpdir(), 'content-vectors-'));
             try {
                 const name = `${vector.name}-${run}`;
@@ -461,9 +467,10 @@ describe('content service over PostgresStore', () => {
                 }
 
                 if (waiting) {
-                    // Pinned: the read rule is #323's, so some step of this
-                    // vector is still answered otherwise. Asserting that keeps
-                    // the set honest in both directions, as the Jest run does.
+                    // Pinned: the work this vector waits on is still ahead, so
+                    // some step of it is answered otherwise. Asserting that
+                    // keeps the set honest in both directions, as the Jest run
+                    // does.
                     expect(observed).not.toEqual(expected);
                     return;
                 }
