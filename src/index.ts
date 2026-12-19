@@ -5,6 +5,7 @@ export { DistributedFactCache } from "./authorization/distributed-fact-cache";
 export { FeedKeys, feedKeys, instanceKey, shapeKey } from "./feeds/feed-identity";
 export { FeedStreamSession, FeedStreamSessionConfig, defaultFeedStreamSessionConfig } from "./feeds/feed-stream-session";
 export { FeedAccounting, FeedUsage, feedUsageWindowMilliseconds, traceFeedUsage } from "./feeds/feed-usage";
+export { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
 export { PayloadTooLarge } from "./http/errors";
 export { createLineReader, LineReaderOptions, validateMaxLineBytes } from "./http/line-reader";
 export { exceptContentRoutes, FeedNotFound, HttpRouter, RequestUser } from "./http/router";
