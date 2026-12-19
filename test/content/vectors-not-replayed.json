@@ -1,9 +1,0 @@
-{
-    "feed-not-bindable-proof": "proof-bound",
-    "grant-after-in-restoration-proof": "proof-bound",
-    "grant-beside-nested-host-proof": "proof-bound",
-    "grant-on-host-proof": "proof-bound",
-    "grant-written-after-proof": "proof-bound",
-    "label-before-walk": "proof-bound",
-    "proof-names-a-given-twice": "proof-bound"
-}

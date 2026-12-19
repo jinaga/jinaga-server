@@ -17,8 +17,7 @@ content {
     Content.Document {
         hash contentHash
         maxBytes 1024
-        mediaTypes "text/plain"
-        mediaType mediaType
+        mediaType field mediaType
     }
 }
 `).contentDeclarations;
@@ -88,5 +87,38 @@ describe("content declaration configuration", () => {
 
         expect(instance.handler).toBeDefined();
         await instance.close();
+    });
+
+    it("never starts from a policy file that still carries a mediaTypes line", () => {
+        // `mediaTypes` was the clause that bounded what a fact's media type
+        // field could say. jinaga 7.0.0 replaced it and the separate
+        // `mediaType <field>` line with one `mediaType` clause, and refuses the
+        // old spelling rather than ignoring it: a policy file written against
+        // the old grammar would otherwise load with its bound silently dropped,
+        // admitting objects of any media type the field happened to carry.
+        //
+        // The refusal comes from the parse, so the declarations never reach
+        // `JinagaServer.create` and no server starts. The message is jinaga's,
+        // read back from the parse rather than quoted here, and it has to name
+        // the clause that replaced the one it refuses, or an operator is told
+        // only that their file is wrong.
+        let message = "";
+        try {
+            RuleSet.loadFromDescription(`
+content {
+    Content.Document {
+        hash contentHash
+        maxBytes 1024
+        mediaTypes "text/plain"
+    }
+}
+`);
+        } catch (error) {
+            message = (error as Error).message;
+        }
+
+        expect(message).toMatch(/Content\.Document/);
+        expect(message).toMatch(/mediaTypes/);
+        expect(message).toMatch(/mediaType field <field>/);
     });
 });

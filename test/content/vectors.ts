@@ -370,25 +370,6 @@ export function loadContentHashVectors(): ContentHashVector[] {
     return loadDirectory<ContentHashVector>(contentHashDirectory);
 }
 
-/** Why a content vector's answer still differs from the spec's. */
-export type NotReplayedReason = "proof-bound";
-
-/**
- * The content vectors whose answer still differs from the spec's, each by the
- * reason it differs for.
- *
- * The list is a file of its own because two runs hold it to the same set: the
- * Jest run in `contentVectorsSpec.ts` and the Postgres run in
- * `integration-test/jinaga-test/content-service.test.js`, which is plain
- * JavaScript in its own image and cannot import this module. `run.sh` copies
- * `test/content` into that image, so both read this one file rather than two
- * copies of it (Constitution, Article 4). `contentVectorsSpec.ts` carries what
- * each reason means.
- */
-export function loadVectorsNotReplayed(): { [name: string]: NotReplayedReason } {
-    return JSON.parse(readFileSync(join(__dirname, "vectors-not-replayed.json"), "utf8"));
-}
-
 /** Every fact read vector, by file name. */
 export function loadFactReadVectors(): FactReadVector[] {
     return loadDirectory<FactReadVector>(factReadDirectory);
