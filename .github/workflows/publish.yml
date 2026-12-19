@@ -20,6 +20,8 @@ jobs:
       # Force NODE_AUTH_TOKEN empty so .npmrc has no static token and npm
       # falls through to OIDC trusted publishing. setup-node defaults this
       # to GITHUB_TOKEN, which the npm registry rejects (masked as 404).
-      - run: npm publish --provenance
+      # This is the 3.9 maintenance line. Publish under its own tag so that
+      # `latest` stays on the newest release rather than moving back to 3.9.
+      - run: npm publish --provenance --tag release-3.9
         env:
           NODE_AUTH_TOKEN: ''
