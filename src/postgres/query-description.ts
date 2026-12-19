@@ -1,4 +1,4 @@
-import { FactReference, Label, Match, PathCondition, SpecificationGiven } from "jinaga";
+import { ExistentialCondition, FactReference, Label, Match, PathCondition, SpecificationGiven } from "jinaga";
 import { FactTypeMap, RoleMap, getFactTypeId, getRoleId } from "./maps";
 
 export interface FactDescription {
@@ -466,18 +466,7 @@ export class QueryDescriptionBuilder {
                     ({queryDescription, knownFacts} = this.addPathCondition(queryDescription, given, start, knownFacts, path, match.unknown, "", condition, factCountBeforeMatch));
                 }
                 else if (condition.type === "existential") {
-                    // Apply the where clause and continue with the tuple where it is true.
-                    // The path describes which not-exists condition we are currently building on.
-                    // Because the path is not empty, labeled facts will be included in the output.
-                    const { query: queryDescriptionWithExistential, path: conditionalPath } = queryDescription.withExistentialCondition(condition.exists, path);
-                    const { queryDescription: queryDescriptionConditional } = this.addEdges(queryDescriptionWithExistential, given, start, knownFacts, conditionalPath, condition.matches);
-
-                    // If the negative existential condition is not satisfiable, then
-                    // that means that the condition will always be true.
-                    // We can therefore skip the branch for the negative existential condition.
-                    if (queryDescriptionConditional.isSatisfiable()) {
-                        queryDescription = queryDescriptionConditional;
-                    }
+                    ({ queryDescription } = this.addCondition(queryDescription, given, start, knownFacts, path, condition));
                 }
                 if (!queryDescription.isSatisfiable()) {
                     break;
@@ -491,6 +480,26 @@ export class QueryDescriptionBuilder {
             queryDescription,
             knownFacts
         };
+    }
+
+    /**
+     * Add one existential condition beneath `path`.
+     *
+     * A condition names a fact type and roles that the store may never have
+     * seen, and then no fact satisfies it. A NEGATIVE condition holds of every
+     * tuple in that case, so the description goes on without it. A POSITIVE
+     * condition holds of none, so the description becomes unsatisfiable, and
+     * the same rule then decides the condition or the match that encloses it.
+     */
+    public addCondition(queryDescription: QueryDescription, given: Label[], start: FactReference[], knownFacts: FactByLabel, path: number[], condition: ExistentialCondition): { queryDescription: QueryDescription } {
+        // The path describes which condition we are currently building on.
+        // Because the path is not empty, labeled facts will be included in the output.
+        const { query, path: conditionalPath } = queryDescription.withExistentialCondition(condition.exists, path);
+        const { queryDescription: conditional } = this.addEdges(query, given, start, knownFacts, conditionalPath, condition.matches);
+        if (conditional.isSatisfiable()) {
+            return { queryDescription: conditional };
+        }
+        return { queryDescription: condition.exists ? QueryDescription.unsatisfiable : queryDescription };
     }
 
     private addPathCondition(queryDescription: QueryDescription, given: Label[], start: FactReference[], knownFacts: FactByLabel, path: number[], unknown: Label, prefix: string, condition: PathCondition, factCountBeforeMatch: number): { queryDescription: QueryDescription, knownFacts: FactByLabel } {
@@ -663,16 +672,9 @@ export class QueryDescriptionBuilder {
 
 /**
  * Applies the existential conditions on a specification's givens to a query
- * description.
+ * description, each by the rule of `QueryDescriptionBuilder.addCondition`.
  *
- * A condition whose fact type or role the store has never seen builds an
- * unsatisfiable description, and what that means depends on the condition's
- * sign. A negative condition is then true of every tuple, because no fact
- * exists to contradict it, so the condition is dropped. A positive one is
- * false of every tuple, because no fact exists to satisfy it, so no tuple
- * matches and the whole description is unsatisfiable.
- *
- * Both SQL builders reach this rule through this function, so a feed and a
+ * Both SQL builders reach the givens through this function, so a feed and a
  * read of the same specification answer alike whichever fact types the store
  * happens to hold.
  */
@@ -686,21 +688,10 @@ export function addGivenConditions(
 ): QueryDescription {
     for (const givenItem of given) {
         for (const condition of givenItem.conditions ?? []) {
-            const { query: queryDescriptionWithExistential, path: conditionalPath } =
-                queryDescription.withExistentialCondition(condition.exists, []);
-            const { queryDescription: queryDescriptionConditional } = queryDescriptionBuilder.addEdges(
-                queryDescriptionWithExistential,
-                labels,
-                start,
-                knownFacts,
-                conditionalPath,
-                condition.matches);
-
-            if (queryDescriptionConditional.isSatisfiable()) {
-                queryDescription = queryDescriptionConditional;
-            }
-            else if (condition.exists) {
-                return QueryDescription.unsatisfiable;
+            ({ queryDescription } = queryDescriptionBuilder.addCondition(
+                queryDescription, labels, start, knownFacts, [], condition));
+            if (!queryDescription.isSatisfiable()) {
+                return queryDescription;
             }
         }
     }
