@@ -17,9 +17,12 @@ import {
     GraphSerializer,
     MemoryStore,
     NetworkNoOp,
+    NoOpTracer,
     ObservableSource,
     PassThroughFork,
     RuleSet,
+    Trace,
+    Tracer,
     User,
     buildModel,
     dehydrateFact
@@ -31,6 +34,7 @@ import { ContentPolicy, ContentService } from "../../src/content/content-service
 import { DeclaredContentPolicy } from "../../src/content/declared-content-policy";
 import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { FileSystemObjectStore, contentHash } from "../../src/content/object-store";
+import { ContentRateLimiter } from "../../src/http/content-rate-limit";
 import { exceptContentRoutes, HttpRouter, RequestUser } from "../../src/http/router";
 import { JinagaServer } from "../../src/jinaga-server";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
@@ -150,6 +154,10 @@ function documentWhoseFactHashHolds(group: Group, character: string): { bytes: B
  */
 interface Fixture {
     router: HttpRouter;
+    // The service the router was built over, so a case can count the calls
+    // that reached it. A request the rate limiter refused is one that never
+    // did (#284).
+    contentService: ContentService;
     plainBytes: Buffer;
     plainDocument: FactReference;
     slashHashBytes: Buffer;
@@ -158,7 +166,10 @@ interface Fixture {
     absentDocument: FactReference;
 }
 
-async function buildFixture(directory: string): Promise<Fixture> {
+async function buildFixture(
+    directory: string,
+    contentRateLimiter?: ContentRateLimiter
+): Promise<Fixture> {
     const storage = new MemoryStore();
     const keystore = new MemoryKeystore();
     const ownerFact = await keystore.getOrCreateUserFact(ownerIdentity);
@@ -218,7 +229,9 @@ async function buildFixture(directory: string): Promise<Fixture> {
 
     return {
         router: new HttpRouter(
-            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService),
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined,
+            contentService, contentRateLimiter),
+        contentService,
         plainBytes,
         plainDocument: documentNaming(contentHash(plainBytes)),
         slashHashBytes: slashHashed.bytes,
@@ -229,6 +242,56 @@ async function buildFixture(directory: string): Promise<Fixture> {
             dehydrateFact(new Document(group, contentHash(Buffer.from("absent", "utf8")), "text/plain")),
             Document.Type)
     };
+}
+
+/**
+ * Records every line `Trace` forwards, so a case can say which level a line
+ * arrived at and read back everything that reached the sink.
+ *
+ * `dependency` still runs its operation, so the code under test behaves as it
+ * does in production, and it records nothing into `lines`: what the content
+ * cases assert on is the lines, and a dependency name is not one.
+ */
+class CapturingTracer extends NoOpTracer implements Tracer {
+    readonly lines: { level: string; message: string }[] = [];
+
+    debug(message: string): void {
+        this.lines.push({ level: "debug", message });
+    }
+
+    info(message: string): void {
+        this.lines.push({ level: "info", message });
+    }
+
+    warn(message: string): void {
+        this.lines.push({ level: "warn", message });
+    }
+
+    error(error: any): void {
+        this.lines.push({ level: "error", message: String(error) });
+    }
+
+    dependency<T>(name: string, data: string, operation: () => Promise<T>): Promise<T> {
+        return operation();
+    }
+
+    /**
+     * The lines this route writes, told apart from anything else the request
+     * traced. The prefix is the route's own, so a line from the storage layer
+     * or from `handleError` does not answer for it.
+     */
+    contentWrites(): { level: string; message: string }[] {
+        return this.lines.filter(line => line.message.startsWith("content write:"));
+    }
+}
+
+async function withTracer<T>(tracer: Tracer, action: () => Promise<T>): Promise<T> {
+    Trace.configure(tracer);
+    try {
+        return await action();
+    } finally {
+        Trace.configure(new NoOpTracer());
+    }
 }
 
 // Attaches whatever identity the case under test has set, as the
@@ -868,5 +931,238 @@ describe("an upload that does not run to completion", () => {
         } finally {
             await new Promise<void>(resolve => failingServer.close(() => resolve()));
         }
+    });
+});
+
+// NF-3 (#284). A write's code went to the client and nowhere else, so a
+// refused or failed upload left the operator no record of it, and a caller
+// could send uploads at any rate. These cases cover the write route; the read
+// route's half is #341, which waits on #283.
+describe("PUT /content/:factType/:factHash logging", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let currentUser: RequestUser | null;
+    let plainBytes: Buffer;
+    let plainDocument: FactReference;
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-log-"));
+        const fixture = await buildFixture(directory);
+        ({ plainBytes, plainDocument } = fixture);
+
+        currentUser = requestUserOf(memberIdentity);
+        const app = express();
+        app.use(attachIdentity(() => currentUser));
+        app.use(fixture.router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    async function put(fact: FactReference, body: Buffer): Promise<Response> {
+        return await fetch(
+            `${baseUrl}/content/${encodeURIComponent(fact.type)}/${encodeURIComponent(fact.hash)}`,
+            { method: "PUT", body: new Uint8Array(body) });
+    }
+
+    it("warns once for a refused write, naming the user, the key and the code", async () => {
+        // The refusal RW-4 gives a caller the rule does not admit. On `main`
+        // it reached the client and nothing else: this is the line that makes
+        // it visible to an operator.
+        currentUser = requestUserOf(strangerIdentity);
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => put(plainDocument, plainBytes));
+
+        expect(response.status).toBe(403);
+        expect(tracer.contentWrites()).toEqual([{
+            level: "warn",
+            message: `content write: user=${strangerIdentity.id} ` +
+                `key=${plainDocument.type}/${plainDocument.hash} code=forbidden`
+        }]);
+    });
+
+    it("informs once for a successful write, naming the user, the key and the code", async () => {
+        // A stored object is not an operator's problem, so it arrives at a
+        // level they can read past rather than at `warn` beside the refusals.
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => put(plainDocument, plainBytes));
+
+        expect(response.status).toBe(201);
+        expect(tracer.contentWrites()).toEqual([{
+            level: "info",
+            message: `content write: user=${memberIdentity.id} ` +
+                `key=${plainDocument.type}/${plainDocument.hash} code=stored`
+        }]);
+    });
+
+    it("says anonymous for a write that carries no identity", async () => {
+        // RW-1's answer. The identity is absent rather than empty, and the
+        // line spells that the way the stream log lines above spell it, so one
+        // search over a log finds both.
+        currentUser = null;
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => put(plainDocument, plainBytes));
+
+        expect(response.status).toBe(401);
+        expect(tracer.contentWrites()).toEqual([{
+            level: "warn",
+            message: "content write: user=anonymous " +
+                `key=${plainDocument.type}/${plainDocument.hash} code=unauthenticated`
+        }]);
+    });
+
+    it("keeps the uploaded bytes out of every line it writes", async () => {
+        // The bytes do not hash to what `plainDocument` names, so the write
+        // reaches RW-5 — but only after the service has read the upload to its
+        // end and staged it. The marker has therefore passed through the
+        // server, which is what makes its absence from the log mean something.
+        const marker = "MARKER-7f3a9c2e-DO-NOT-LOG";
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(
+            tracer, () => put(plainDocument, Buffer.from(marker, "utf8")));
+
+        expect(response.status).toBe(422);
+        expect(await response.json()).toEqual({ code: "unprocessable" });
+        // Every line the sink captured, not only this route's: a line from any
+        // layer that carried the body would be a leak just the same.
+        expect(tracer.lines.filter(line => line.message.includes(marker))).toEqual([]);
+        // The write was traced, so the absence above is not simply an empty
+        // log. One without this would pass on a route that logged nothing.
+        expect(tracer.contentWrites()).toEqual([{
+            level: "warn",
+            message: `content write: user=${memberIdentity.id} ` +
+                `key=${plainDocument.type}/${plainDocument.hash} code=unprocessable`
+        }]);
+    });
+});
+
+// NF-3 (#284), the second half: a caller could send content requests at any
+// rate, so they could probe a key without limit. The bucket answers before
+// `ContentService.write` runs, so a throttled request reveals nothing about
+// the key it named.
+describe("PUT /content/:factType/:factHash rate limiting", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let currentUser: RequestUser | null;
+    let plainBytes: Buffer;
+    let plainDocument: FactReference;
+    let writes: jest.SpyInstance;
+    // The limiter's clock, which these cases move by hand. A minute of a
+    // bucket's refill is a minute of this number, not a minute of waiting.
+    let clock: number;
+
+    async function startServer(contentRateLimiter?: ContentRateLimiter): Promise<void> {
+        const fixture = await buildFixture(directory, contentRateLimiter);
+        ({ plainBytes, plainDocument } = fixture);
+        writes = jest.spyOn(fixture.contentService, "write");
+
+        currentUser = requestUserOf(memberIdentity);
+        const app = express();
+        app.use(attachIdentity(() => currentUser));
+        app.use(fixture.router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-limit-"));
+        clock = 0;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        jest.restoreAllMocks();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    async function put(fact: FactReference, body: Buffer): Promise<Response> {
+        return await fetch(
+            `${baseUrl}/content/${encodeURIComponent(fact.type)}/${encodeURIComponent(fact.hash)}`,
+            { method: "PUT", body: new Uint8Array(body) });
+    }
+
+    it("refuses a caller's third write in a minute, and serves it once a token returns", async () => {
+        await startServer(new ContentRateLimiter(2, () => clock));
+
+        expect((await put(plainDocument, plainBytes)).status).toBe(201);
+        expect((await put(plainDocument, plainBytes)).status).toBe(200);
+        expect(writes).toHaveBeenCalledTimes(2);
+
+        const throttled = await put(plainDocument, plainBytes);
+
+        expect(throttled.status).toBe(429);
+        // Two a minute is one every thirty seconds, and the bucket was spent
+        // at the instant this clock reads, so the next token is thirty seconds
+        // out. The number is derived from the configured rate rather than
+        // chosen: a limiter that reported some other wait would fail here, and
+        // so would one whose wait did not come true below.
+        expect(throttled.headers.get("retry-after")).toBe("30");
+        // The whole point of answering ahead of the service: a throttled
+        // request learns nothing about the key, because nothing looked it up.
+        expect(writes).toHaveBeenCalledTimes(2);
+        // No `{ code }`, because jinaga-spec's `Code` has none for a rate
+        // limit and `ResponseCode` does not grow one.
+        expect(await throttled.text()).toBe("");
+        // Refused before the body was read, so the remainder is outstanding
+        // and a keep-alive connection would read it as the next request.
+        expect(throttled.headers.get("connection")).toBe("close");
+
+        clock += 30000;
+
+        const afterWaiting = await put(plainDocument, plainBytes);
+
+        expect(afterWaiting.status).toBe(200);
+        expect(await afterWaiting.json()).toEqual({ code: "already_stored" });
+        expect(writes).toHaveBeenCalledTimes(3);
+    });
+
+    it("spends each caller's tokens from their own bucket", async () => {
+        await startServer(new ContentRateLimiter(2, () => clock));
+
+        await put(plainDocument, plainBytes);
+        await put(plainDocument, plainBytes);
+        expect((await put(plainDocument, plainBytes)).status).toBe(429);
+
+        // A different identity, whose own bucket is untouched. Its normal
+        // answer is RW-4's refusal, which is the answer that shows the request
+        // reached the service rather than the limiter.
+        currentUser = requestUserOf(strangerIdentity);
+
+        const other = await put(plainDocument, plainBytes);
+
+        expect(other.status).toBe(403);
+        expect(await other.json()).toEqual({ code: "forbidden" });
+        expect(writes).toHaveBeenCalledTimes(3);
+    });
+
+    it("serves ten writes in a minute where no limit is configured", async () => {
+        // The companion to the cases above, and the one that fails if the
+        // limiter is ever mounted unconditionally: with no limit there is no
+        // bucket, so nothing is refused however fast the writes arrive.
+        await startServer(undefined);
+
+        const statuses: number[] = [];
+        for (let i = 0; i < 10; i++) {
+            statuses.push((await put(plainDocument, plainBytes)).status);
+        }
+
+        expect(statuses).toEqual([201, 200, 200, 200, 200, 200, 200, 200, 200, 200]);
+        expect(writes).toHaveBeenCalledTimes(10);
     });
 });

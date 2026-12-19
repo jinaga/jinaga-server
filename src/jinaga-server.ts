@@ -45,6 +45,7 @@ import { FileSystemObjectStore } from "./content/object-store";
 import { PostgresContentIndex } from "./content/postgres-content-index";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
+import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
@@ -90,6 +91,21 @@ export type JinagaServerConfig = {
      * configured with neither behaves exactly as it did before they existed.
      */
     contentDirectory?: string,
+    /**
+     * How fast one caller may make content requests (NF-3). A caller that has
+     * spent a minute's worth is answered 429 with `Retry-After`, before the
+     * request reaches the content logic, so a throttled request says nothing
+     * about the key it named.
+     *
+     * A caller is an authenticated identity, or, for a request that carries
+     * none, the remote address Express resolves under the host's own
+     * `trust proxy` setting.
+     *
+     * Omit it to leave content requests unlimited. A `requestsPerMinute` that
+     * is not a positive integer denotes no usable rate, and server creation
+     * throws a `RangeError`.
+     */
+    contentRateLimit?: ContentRateLimit,
     origin?: string | string[] | ((origin: string, callback: (err: Error | null, allow?: boolean) => void) => void),
     /**
      * Tuning for the per-connection feed streaming session
@@ -134,6 +150,11 @@ export class JinagaServer {
         const authorizationRules = config.authorization ? config.authorization(new AuthorizationRules(config.model)) : null;
         validateContentDeclarations(config.contentDeclarations, authorizationRules);
         validateContentKeystore(config);
+        // Beside the checks above and before any pool is opened, for the same
+        // reason: a rate that is not a rate leaves the limit unenforceable, so
+        // the server fails to start rather than serving content requests the
+        // limit does not govern.
+        validateContentRateLimit(config.contentRateLimit);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
@@ -152,9 +173,15 @@ export class JinagaServer {
         const authorization = createAuthorization(authorizationRules, distributionRules, factManager, store, keystore);
         const contentService = createContentService(
             config, store, pool, schema, authorization, keystore, distributionRules);
+        // The limiter is built where it is configured and nowhere else, so the
+        // bucket's rate is the configured number rather than a second copy of
+        // it (Constitution, Article 2). Absent, the router mounts no limiter.
+        const contentRateLimiter = config.contentRateLimit === undefined
+            ? undefined
+            : new ContentRateLimiter(config.contentRateLimit.requestsPerMinute);
         // `undefined` for `feedUsage` so its default stays stated in one place,
         // on the constructor.
-        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService);
+        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService, contentRateLimiter);
         const stopFeedUsageReporting = traceFeedUsage(router.feedUsage);
         const j: Jinaga = new Jinaga(authentication, factManager, syncStatusNotifier);
 

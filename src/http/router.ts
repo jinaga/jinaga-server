@@ -38,6 +38,7 @@ import { ContentService, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
+import { ContentRateLimiter } from "./content-rate-limit";
 import { CsvMetadata } from "./csv-metadata";
 import { validateSpecificationForCsv } from "./csv-validator";
 import { PayloadTooLarge } from "./errors";
@@ -360,6 +361,10 @@ export function exceptContentRoutes(mountPath: string): RegExp {
  * and may hold `/` or `+`. Express matches the route against the encoded path,
  * so an encoded `/` does not split a segment, and decodes the parameter after
  * it matches.
+ *
+ * Every answer is traced, by {@link traceContentWrite}. That is the operator's
+ * only record of a refused upload (NF-3), because the code otherwise goes to
+ * the client and nowhere else.
  */
 function putContent(service: ContentService): Handler {
     return (req, res, next) => {
@@ -423,6 +428,7 @@ function putContent(service: ContentService): Handler {
                 if (!req.readableEnded) {
                     res.set("Connection", "close");
                 }
+                traceContentWrite(user, key, response.code);
                 res.status(statusOf(response.code)).json({ code: response.code });
                 next();
             })
@@ -438,6 +444,91 @@ function putContent(service: ContentService): Handler {
                 }
                 handleError(error, req, res, next);
             });
+    };
+}
+
+/**
+ * One line per content write: who asked, which key, and what they were told
+ * (NF-3).
+ *
+ * The outcome decides the level, so an operator reading at `warn` sees every
+ * upload that was refused or failed and none that succeeded. The codes that
+ * say the object is in hand are named here; every other code is a refusal of
+ * some kind, so the level follows from the pair rather than from a second list
+ * that would have to be extended alongside `ResponseCode`.
+ *
+ * **The object's bytes are never part of the line.** Nothing but the identity,
+ * the key and the code reaches it, and none of those is derived from the body.
+ * The key is the fact's own reference from the path, which the write answers
+ * about rather than reads.
+ *
+ * `anonymous` stands for a caller with no identity, spelled as the stream log
+ * lines above spell it, so one grep over a log finds both.
+ */
+function traceContentWrite(user: UserIdentity | null, key: FactReference, code: string): void {
+    const line = `content write: user=${user?.id || "anonymous"} key=${key.type}/${key.hash} code=${code}`;
+    if (code === "stored" || code === "already_stored") {
+        Trace.info(line);
+    } else {
+        Trace.warn(line);
+    }
+}
+
+/**
+ * The bucket a content request spends a token from.
+ *
+ * An identity is a provider and an id, and two providers may each issue the
+ * same id, so a bucket is named by both rather than by the id alone. A caller
+ * with no identity has none to name, so everyone sharing a remote address
+ * shares a bucket: `req.ip` is the address Express resolves under the host's
+ * own `trust proxy` setting, which is where a host behind a proxy states it
+ * once instead of again here.
+ *
+ * The two namespaces cannot collide, so no identity ever lands in the bucket
+ * an address holds (Constitution, Article 4).
+ */
+function contentRateLimitKey(user: UserIdentity | null, req: Request): string {
+    return user === null
+        ? `ip:${req.ip ?? "unknown"}`
+        : `user:${user.provider}:${user.id}`;
+}
+
+/**
+ * Refuses a content request whose caller has spent their tokens, before the
+ * request reaches the service (NF-3).
+ *
+ * It answers **before** {@link ContentService.write} runs, so a throttled
+ * request reveals nothing about the key: not whether this replica holds the
+ * fact, not whether the fact bears content, and not whether its object is
+ * already stored. That is also why it decides nothing about authorization —
+ * the order in which a write reaches its answer stays in the service
+ * (Constitution, Article 6), and the limiter sits ahead of all of it.
+ *
+ * The 429 carries `Retry-After` and no `{ code }` body. jinaga-spec's `Code`
+ * has no rate-limit code, so there is none to send, and inventing one here
+ * would put a second vocabulary beside the one the service answers in.
+ *
+ * `Connection: close` under the same rule the write's other early answers use:
+ * a request refused before its body was read leaves the upload outstanding,
+ * and a keep-alive connection would read the remainder as the start of the
+ * next request.
+ *
+ * Mounted only where a limit is configured, so an unlimited server runs no
+ * limiter rather than one that admits everything.
+ */
+function limitContentRate(limiter: ContentRateLimiter): Handler {
+    return (req, res, next) => {
+        const user = serializeUserIdentity(<RequestUser>(req as any).user);
+        const retryAfter = limiter.take(contentRateLimitKey(user, req));
+        if (retryAfter === undefined) {
+            next();
+            return;
+        }
+        if (!req.readableEnded) {
+            res.set("Connection", "close");
+        }
+        res.set("Retry-After", String(retryAfter));
+        res.status(429).end();
     };
 }
 
@@ -567,7 +658,16 @@ export class HttpRouter {
         // `src/index.ts`: inserting a parameter ahead of an optional one that
         // consumers already pass would silently bind their `FeedAccounting`
         // to this and leave `feedUsage` on its default.
-        private contentService?: ContentService
+        private contentService?: ContentService,
+        /**
+         * How fast one caller may make content requests (NF-3), where this
+         * server is configured with a limit. Absent, content requests are not
+         * limited: no limiter is mounted at all, so there is no unlimited
+         * state of a bucket to represent (Constitution, Article 1).
+         *
+         * After `contentService`, for the reason stated on it.
+         */
+        private contentRateLimiter?: ContentRateLimiter
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
@@ -611,7 +711,17 @@ export class HttpRouter {
         // `Authorization` header is refused at the preflight and never
         // reaches the service.
         if (this.contentService) {
-            router.put(contentRoute, applyAllowOrigin, putContent(this.contentService));
+            // The limiter goes between the CORS header and the write, so a
+            // throttled upload still carries `Access-Control-Allow-Origin` —
+            // a browser cannot read a 429 it is not allowed to see — and still
+            // answers before the service runs. The `OPTIONS` preflight below
+            // is deliberately not limited: it carries no identity to spend a
+            // token for, and refusing one would stop the upload it describes
+            // from ever being sent.
+            const content: Handler[] = this.contentRateLimiter
+                ? [limitContentRate(this.contentRateLimiter), putContent(this.contentService)]
+                : [putContent(this.contentService)];
+            router.put(contentRoute, applyAllowOrigin, ...content);
             this.setOptions(router, contentRoute)
                 .intendedForPut()
                 .returningContent();
