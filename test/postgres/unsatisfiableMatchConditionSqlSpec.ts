@@ -42,6 +42,8 @@ function feed(text: string, unseen: string[] = [UNSEEN]) {
 }
 
 const verified = `v: Site.Verified [ v->site: Site = site ]`;
+// jinaga 6.17 requires a condition on a match to join to that match.
+const verifiedPost = `v: Site.Verified [ v->post: Post = post ]`;
 
 function posts(condition: string) {
     return `
@@ -55,18 +57,18 @@ function posts(condition: string) {
 
 describe("A condition on a match that no fact can satisfy", () => {
     it("answers nothing when the condition is positive", () => {
-        expect(read(posts(`E { ${verified} }`))).toBeNull();
-        expect(feed(posts(`E { ${verified} }`))).toBeNull();
+        expect(read(posts(`E { ${verifiedPost} }`))).toBeNull();
+        expect(feed(posts(`E { ${verifiedPost} }`))).toBeNull();
     });
 
     it("is dropped when the condition is negative", () => {
-        const condition = posts(`!E { ${verified} }`);
+        const condition = posts(`!E { ${verifiedPost} }`);
         expect(read(condition)).not.toBeNull();
         expect(feed(condition)!.sql).not.toContain("EXISTS");
     });
 
     it("leaves the query alone once the type is known", () => {
-        expect(feed(posts(`E { ${verified} }`), [])!.sql).toContain("EXISTS");
+        expect(feed(posts(`E { ${verifiedPost} }`), [])!.sql).toContain("EXISTS");
     });
 
     const nested = (outer: string, inner: string) => posts(`

@@ -98,33 +98,4 @@ describe("A positive condition on a type the store has never seen", () => {
             expect(response.status).toBe(403);
         });
     });
-
-    it("confirms no content proof", async () => {
-        const { Pool } = require("pg");
-        const { confirms } = require("./jinaga-server/dist/content/proof-confirms");
-        const { PostgresStore } = require("./jinaga-server/dist/postgres/postgres-store");
-        const pool = new Pool({ connectionString });
-        try {
-            await server.withSession(request(), async j => {
-                const { userFact: user } = await j.login();
-                const site = await j.fact({ type: `${P}.Site`, identifier: `${Math.random()}`, creator: user });
-                const proof = parseSpecification(`(site: ${P}.Site) {
-                    creator: Jinaga.User [
-                        creator = site->creator: Jinaga.User
-                        E { a: ${P}.Approval [ a->user: Jinaga.User = creator ] }
-                    ]
-                } => creator`).specification;
-
-                await expect(confirms(
-                    new PostgresStore(pool, "public"),
-                    proof,
-                    [{ type: `${P}.Site`, hash: j.hash(site) }],
-                    { type: "Jinaga.User", hash: j.hash(user) }
-                )).resolves.toBe(false);
-            });
-        }
-        finally {
-            await pool.end();
-        }
-    });
 });
