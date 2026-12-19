@@ -1,4 +1,4 @@
-import { FactReference, Label, Match, PathCondition } from "jinaga";
+import { FactReference, Label, Match, PathCondition, SpecificationGiven } from "jinaga";
 import { FactTypeMap, RoleMap, getFactTypeId, getRoleId } from "./maps";
 
 export interface FactDescription {
@@ -659,4 +659,50 @@ export class QueryDescriptionBuilder {
         }
         return { queryDescription, knownFacts };
     }
+}
+
+/**
+ * Applies the existential conditions on a specification's givens to a query
+ * description.
+ *
+ * A condition whose fact type or role the store has never seen builds an
+ * unsatisfiable description, and what that means depends on the condition's
+ * sign. A negative condition is then true of every tuple, because no fact
+ * exists to contradict it, so the condition is dropped. A positive one is
+ * false of every tuple, because no fact exists to satisfy it, so no tuple
+ * matches and the whole description is unsatisfiable.
+ *
+ * Both SQL builders reach this rule through this function, so a feed and a
+ * read of the same specification answer alike whichever fact types the store
+ * happens to hold.
+ */
+export function addGivenConditions(
+    queryDescriptionBuilder: QueryDescriptionBuilder,
+    queryDescription: QueryDescription,
+    labels: Label[],
+    start: FactReference[],
+    knownFacts: FactByLabel,
+    given: SpecificationGiven[]
+): QueryDescription {
+    for (const givenItem of given) {
+        for (const condition of givenItem.conditions ?? []) {
+            const { query: queryDescriptionWithExistential, path: conditionalPath } =
+                queryDescription.withExistentialCondition(condition.exists, []);
+            const { queryDescription: queryDescriptionConditional } = queryDescriptionBuilder.addEdges(
+                queryDescriptionWithExistential,
+                labels,
+                start,
+                knownFacts,
+                conditionalPath,
+                condition.matches);
+
+            if (queryDescriptionConditional.isSatisfiable()) {
+                queryDescription = queryDescriptionConditional;
+            }
+            else if (condition.exists) {
+                return QueryDescription.unsatisfiable;
+            }
+        }
+    }
+    return queryDescription;
 }
