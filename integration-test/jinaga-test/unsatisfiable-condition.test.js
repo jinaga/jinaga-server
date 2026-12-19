@@ -101,8 +101,8 @@ describe("A positive condition on a type the store has never seen", () => {
 
     it("confirms no content proof", async () => {
         const { Pool } = require("pg");
-        const { confirms } = require("./jinaga-server/content/proof-confirms");
-        const { PostgresStore } = require("./jinaga-server/postgres/postgres-store");
+        const { confirms } = require("./jinaga-server/dist/content/proof-confirms");
+        const { PostgresStore } = require("./jinaga-server/dist/postgres/postgres-store");
         const pool = new Pool({ connectionString });
         try {
             await server.withSession(request(), async j => {
