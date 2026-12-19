@@ -404,9 +404,14 @@ describe("Feed high-water mark (issue #326)", () => {
             ]
         }`).specification;
         // A verification of another site, so the fact type and its role are in
-        // the store before the read. While they are not, the generator finds
-        // the given's positive condition unsatisfiable and drops it, which is
-        // a separate matter noted in the pull request.
+        // the store before the read. #331 fixed what this first worked
+        // around: the generator used to drop a positive condition it could
+        // not satisfy, and the feed then returned every post of the site.
+        // The save stays because it is what keeps the read below on the
+        // feed's real query. Without it the condition is unsatisfiable,
+        // `sqlFromFeed` answers null, and `PostgresStore.feed` returns the
+        // bookmark it was given without reaching the high-water mark this
+        // test is about.
         const verifiedSite = site(`verified.${suffix}.example.com`);
         await store.save(envelopesOf([verifiedSite, siteVerified(verifiedSite)]));
 

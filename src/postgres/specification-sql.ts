@@ -2,11 +2,12 @@ import {
     buildFeeds,
     FactReference,
     Specification,
+    SpecificationGiven,
     validateGiven
 } from "jinaga";
 
 import { parseBookmarkPositions } from "../util/bookmark";
-import { EdgeDescription, ExistentialConditionDescription, FactEqualityDescription, OutputDescription, QueryDescription, QueryDescriptionBuilder } from "./query-description";
+import { addGivenConditions, EdgeDescription, ExistentialConditionDescription, FactEqualityDescription, OutputDescription, QueryDescription, QueryDescriptionBuilder } from "./query-description";
 
 interface SpecificationLabel {
     type: string;
@@ -408,7 +409,7 @@ export function sqlFromFeed(feed: Specification, start: FactReference[], schema:
     return sql;
 }
 
-function buildQueryDescription(queryDescriptionBuilder: QueryDescriptionBuilder, specification: Specification, start: FactReference[], originalGiven?: any[]): QueryDescription {
+function buildQueryDescription(queryDescriptionBuilder: QueryDescriptionBuilder, specification: Specification, start: FactReference[], originalGiven?: SpecificationGiven[]): QueryDescription {
     const labels = specification.given.map(g => g.label);
     let knownFacts = {};
     
@@ -424,19 +425,5 @@ function buildQueryDescription(queryDescriptionBuilder: QueryDescriptionBuilder,
     
     // Process conditions from given (use originalGiven if provided, otherwise use specification.given)
     const givenToProcess = originalGiven || specification.given;
-    for (const givenItem of givenToProcess) {
-        if (givenItem.conditions && givenItem.conditions.length > 0) {
-            for (const condition of givenItem.conditions) {
-                const { query: queryDescriptionWithExistential, path: conditionalPath } = queryDescription.withExistentialCondition(condition.exists, []);
-                const { queryDescription: queryDescriptionConditional, knownFacts: updatedKnownFacts } = queryDescriptionBuilder.addEdges(queryDescriptionWithExistential, labels, start, knownFacts, conditionalPath, condition.matches);
-                
-                if (queryDescriptionConditional.isSatisfiable()) {
-                    queryDescription = queryDescriptionConditional;
-                    knownFacts = updatedKnownFacts;
-                }
-            }
-        }
-    }
-    
-    return queryDescription;
+    return addGivenConditions(queryDescriptionBuilder, queryDescription, labels, start, knownFacts, givenToProcess);
 }
