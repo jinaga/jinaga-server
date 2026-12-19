@@ -37,6 +37,15 @@ export class ContentRateLimiter {
         private readonly requestsPerMinute: number,
         private readonly now: () => number = Date.now
     ) {
+        // The same screen the configuration gets, because this class is
+        // exported and a caller mounting their own router reaches the bucket
+        // without passing through `JinagaServer.create`. A rate of `NaN`
+        // admits every request and one of zero refuses every request with an
+        // infinite retry, so neither may reach a bucket by any path. The rule
+        // is stated once, below, and both entry points read it (Constitution,
+        // Article 2); `create` still calls it in its own right, to fail before
+        // any pool is opened.
+        validateContentRateLimit({ requestsPerMinute });
         this.lastSweep = now();
     }
 

@@ -115,6 +115,13 @@ const authorization = (a: AuthorizationRules) => a
 const ownerIdentity = { provider: "mock", id: "owner" };
 const memberIdentity = { provider: "mock", id: "member" };
 const strangerIdentity = { provider: "mock", id: "stranger" };
+// Two callers whose provider and id, joined on a colon, read alike:
+// `a` + `b:c` and `a:b` + `c` both give `a:b:c`. Neither is a member, so the
+// rule refuses both; what they are here for is the bucket each spends from.
+const colonIdentities = [
+    { provider: "a", id: "b:c" },
+    { provider: "a:b", id: "c" }
+];
 
 function requestUserOf(identity: { provider: string, id: string }): RequestUser {
     return { provider: identity.provider, id: identity.id, profile: {} as any };
@@ -177,6 +184,10 @@ async function buildFixture(
     // The stranger holds an identity and a key of their own, as a real
     // caller the rule refuses would. Only group membership is withheld.
     await keystore.getOrCreateUserFact(strangerIdentity);
+    // The same, for the two callers whose names would run together.
+    for (const identity of colonIdentities) {
+        await keystore.getOrCreateUserFact(identity);
+    }
     const owner = new User(ownerFact.fields.publicKey);
     const memberUser = new User(memberFact.fields.publicKey);
 
@@ -1022,6 +1033,37 @@ describe("PUT /content/:factType/:factHash logging", () => {
         }]);
     });
 
+    it("escapes a control character a caller put in the content key", async () => {
+        // Review of this change (#361) found the line forgeable: `factType`
+        // arrives percent-decoded off the path, so an encoded newline ended
+        // the line and the rest of the caller's text began one of its own —
+        // reading, in the case below, as a second write that stored an object.
+        // A record the subject of the record can forge is not one.
+        const forged = "content write: user=attacker key=X/Y code=stored";
+        const injected: FactReference = {
+            type: `Content.Document\n${forged}`,
+            hash: plainDocument.hash
+        };
+        const tracer = new CapturingTracer();
+
+        // No fact of that type is here, so the write answers RW-2. What the
+        // case is about is the line, not the code.
+        const response = await withTracer(tracer, () => put(injected, plainBytes));
+
+        expect(response.status).toBe(404);
+        // One line, not two: the newline is rendered as an escape, so the
+        // caller's text stays inside the field it was given in.
+        expect(tracer.contentWrites()).toEqual([{
+            level: "warn",
+            message: `content write: user=${memberIdentity.id} ` +
+                `key=Content.Document\\x0a${forged}/${plainDocument.hash} code=fact_missing`
+        }]);
+        // The decisive assertion, independent of the exact escape spelling:
+        // nothing the sink captured carries a real line break, so no line of
+        // this log was written by the caller.
+        expect(tracer.lines.filter(line => line.message.includes("\n"))).toEqual([]);
+    });
+
     it("keeps the uploaded bytes out of every line it writes", async () => {
         // The bytes do not hash to what `plainDocument` names, so the write
         // reaches RW-5 — but only after the service has read the upload to its
@@ -1149,6 +1191,29 @@ describe("PUT /content/:factType/:factHash rate limiting", () => {
         expect(other.status).toBe(403);
         expect(await other.json()).toEqual({ code: "forbidden" });
         expect(writes).toHaveBeenCalledTimes(3);
+    });
+
+    it("gives two callers whose names would run together their own buckets", async () => {
+        // Review of this change (#361) found the bucket key non-injective: it
+        // joined the provider and the id with a colon, which an id may itself
+        // contain, so the two identities below both read as `user:a:b:c` and
+        // the second spent the first one's tokens. One token a minute makes
+        // that visible in a single request each.
+        await startServer(new ContentRateLimiter(1, () => clock));
+
+        currentUser = requestUserOf(colonIdentities[0]);
+        const first = await put(plainDocument, plainBytes);
+
+        currentUser = requestUserOf(colonIdentities[1]);
+        const second = await put(plainDocument, plainBytes);
+
+        // Neither identity is a member, so RW-4 refuses both. That is the
+        // answer that shows each request reached the service: on the joined
+        // key the second was answered 429 by the limiter instead, having never
+        // got there.
+        expect(first.status).toBe(403);
+        expect(second.status).toBe(403);
+        expect(writes).toHaveBeenCalledTimes(2);
     });
 
     it("serves ten writes in a minute where no limit is configured", async () => {

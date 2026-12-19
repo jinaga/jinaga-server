@@ -1,3 +1,4 @@
+import { ContentRateLimiter } from "../../src/http/content-rate-limit";
 import { JinagaServer } from "../../src/jinaga-server";
 
 // NF-3 (#284). `contentRateLimit.requestsPerMinute` is typed `number`, which
@@ -22,6 +23,22 @@ describe("contentRateLimit configuration", () => {
         // has to say which setting to go and look at.
         expect(() => JinagaServer.create({ contentRateLimit: { requestsPerMinute: 0 } }))
             .toThrow(/contentRateLimit\.requestsPerMinute/);
+    });
+
+    it.each([
+        ["NaN", NaN],
+        ["Infinity", Infinity],
+        ["zero", 0],
+        ["a negative", -1],
+        ["a fraction", 1.5]
+    ])("refuses to build a limiter whose rate is %s", (_label, requestsPerMinute) => {
+        // Review of this change (#361) found this path unscreened. The class
+        // is exported, so a host mounting its own router reaches a bucket
+        // without passing through `JinagaServer.create`: a rate of `NaN` then
+        // admitted every request, and one of zero refused every request with
+        // an infinite retry. The screen is the configuration's, read from one
+        // place, so neither value can reach a bucket by either path.
+        expect(() => new ContentRateLimiter(requestsPerMinute)).toThrow(RangeError);
     });
 
     it("creates a server at a valid content rate", async () => {

@@ -448,6 +448,30 @@ function putContent(service: ContentService): Handler {
 }
 
 /**
+ * A field as it may appear inside a one-line log message.
+ *
+ * A content key arrives percent-decoded off the request path, so a caller can
+ * put a newline in it: `PUT /content/Content.Document%0Acontent%20write:...`
+ * decodes to a type carrying a line break, and the trace line would then end
+ * mid-field with the rest of the caller's text beginning a line of its own.
+ * Every line this server writes about a refused upload would then sit beside
+ * lines the refused caller wrote, saying whatever they liked — `code=stored`
+ * among them. A record that the subject of the record can forge is not one.
+ *
+ * So every control character becomes a visible escape of its code point, and
+ * the escape character itself is escaped first, which keeps the mapping
+ * injective: no two fields render alike, and a reader can recover the original
+ * (Constitution, Article 4). Printable text is left exactly as it is, so an
+ * ordinary line reads as it always did.
+ */
+function lineSafe(value: string): string {
+    return value
+        .replace(/\\/g, "\\\\")
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, character =>
+            `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
+/**
  * One line per content write: who asked, which key, and what they were told
  * (NF-3).
  *
@@ -464,9 +488,14 @@ function putContent(service: ContentService): Handler {
  *
  * `anonymous` stands for a caller with no identity, spelled as the stream log
  * lines above spell it, so one grep over a log finds both.
+ *
+ * Every field is escaped by {@link lineSafe}, because the key comes off the
+ * request path and a caller who could end this line could write the next one
+ * themselves.
  */
 function traceContentWrite(user: UserIdentity | null, key: FactReference, code: string): void {
-    const line = `content write: user=${user?.id || "anonymous"} key=${key.type}/${key.hash} code=${code}`;
+    const line = `content write: user=${lineSafe(user?.id || "anonymous")} ` +
+        `key=${lineSafe(key.type)}/${lineSafe(key.hash)} code=${lineSafe(code)}`;
     if (code === "stored" || code === "already_stored") {
         Trace.info(line);
     } else {
@@ -484,13 +513,19 @@ function traceContentWrite(user: UserIdentity | null, key: FactReference, code: 
  * own `trust proxy` setting, which is where a host behind a proxy states it
  * once instead of again here.
  *
- * The two namespaces cannot collide, so no identity ever lands in the bucket
- * an address holds (Constitution, Article 4).
+ * The parts are encoded rather than joined with a separator, so the mapping
+ * from caller to bucket is injective (Constitution, Article 4). Joining on a
+ * character an id may itself contain would not be: a provider `a` issuing the
+ * id `b:c` and a provider `a:b` issuing the id `c` both read as `user:a:b:c`,
+ * and two distinct callers would then spend from one bucket, which is exactly
+ * the per-caller limit failing. Encoding also keeps the identity namespace
+ * clear of the address one, so no identity ever lands in the bucket an
+ * address holds.
  */
 function contentRateLimitKey(user: UserIdentity | null, req: Request): string {
     return user === null
-        ? `ip:${req.ip ?? "unknown"}`
-        : `user:${user.provider}:${user.id}`;
+        ? JSON.stringify(["ip", req.ip ?? "unknown"])
+        : JSON.stringify(["user", user.provider, user.id]);
 }
 
 /**
