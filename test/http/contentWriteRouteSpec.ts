@@ -89,8 +89,7 @@ content {
     Content.Document {
         hash contentHash
         maxBytes ${MaxBytes}
-        mediaTypes "text/plain"
-        mediaType mediaType
+        mediaType field mediaType
     }
 }
 `).contentDeclarations;
