@@ -159,12 +159,12 @@ content {
     Content.Document {
         hash contentHash
         maxBytes ${MaxBytes}
-        mediaTypes "text/plain"
+        mediaType "text/plain"
     }
     Content.Comment {
         hash contentHash
         maxBytes ${MaxBytes}
-        mediaTypes "text/plain"
+        mediaType "text/plain"
     }
 }
 `).contentDeclarations;

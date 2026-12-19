@@ -56,31 +56,6 @@ function loadContentVectors() {
         .map(file => JSON.parse(readFileSync(join(vectorDirectory, file), 'utf8')));
 }
 
-/**
- * The content vectors whose answer still differs from the spec's, each by the
- * reason it differs for: `proof-bound`, a vector whose read RR-1 refuses
- * whereas src/content/proof-bound.ts finds no error in it.
- * contentVectorsSpec.ts carries what the reason means. Every vector on the
- * list is replayed here and asserted to differ, as it is in the Jest run.
- *
- * Read from the file the Jest run reads, which run.sh copies into this image
- * beside the vectors, so one list governs both runs.
- */
-function loadVectorsNotReplayed() {
-    return JSON.parse(readFileSync(
-        join(__dirname, 'jinaga-server', 'content', 'vectors-not-replayed.json'), 'utf8'));
-}
-
-const notReplayed = loadVectorsNotReplayed();
-const awaitingProofBound = Object.keys(notReplayed).filter(name => notReplayed[name] === 'proof-bound');
-
-/** The title of a vector's test, which says what its answer is still waiting on. */
-function titleOf(name) {
-    return notReplayed[name] === undefined
-        ? `answers every step of ${name} as the spec does`
-        : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
-}
-
 /** A vector with a hold or a tick, which only a store that holds (RR-6) runs. */
 function holds(vector) {
     return vector.steps.some(step => 'hold' in step || 'tick' in step);
@@ -326,7 +301,6 @@ describe('content service over PostgresStore', () => {
     const allVectors = loadContentVectors();
     const vectors = allVectors.filter(vector => !holds(vector));
     const held = allVectors.filter(holds).map(vector => vector.name).sort();
-    const decided = vectors.filter(vector => notReplayed[vector.name] === undefined);
 
     beforeAll(() => {
         storage = new PostgresStore(pool, 'public');
@@ -363,19 +337,8 @@ describe('content service over PostgresStore', () => {
         ]);
     });
 
-    it('names every vector it leaves out, and leaves out nothing else', () => {
-        // The same set the Jest run holds itself to, read from the same file,
-        // so the two runs cannot drift apart over which vectors are left out.
-        for (const name of Object.keys(notReplayed)) {
-            expect(vectors.map(vector => vector.name)).toContain(name);
-        }
-        expect(awaitingProofBound.length).toBe(Object.keys(notReplayed).length);
-        expect(decided.length + Object.keys(notReplayed).length).toBe(vectors.length);
-    });
-
     vectors.forEach(vector => {
-        const waiting = notReplayed[vector.name] !== undefined;
-        it(titleOf(vector.name), async () => {
+        it(`answers every step of ${vector.name} as the spec does`, async () => {
             const root = mkdtempSync(join(tmpdir(), 'content-vectors-'));
             try {
                 const name = `${vector.name}-${run}`;
@@ -447,15 +410,6 @@ describe('content service over PostgresStore', () => {
                             `Step ${at} of ${vector.name} is neither a write nor a read, ` +
                             'so this runner cannot replay it.');
                     }
-                }
-
-                if (waiting) {
-                    // Pinned: the work this vector waits on is still ahead, so
-                    // some step of it is answered otherwise. Asserting that
-                    // keeps the set honest in both directions, as the Jest run
-                    // does.
-                    expect(observed).not.toEqual(expected);
-                    return;
                 }
 
                 expect(observed).toEqual(expected);

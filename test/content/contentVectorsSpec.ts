@@ -22,7 +22,6 @@ import {
 import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { ContentIndex } from "../../src/content/content-index";
 import { FileSystemObjectStore, ObjectStore, contentHash as hashOfBytes } from "../../src/content/object-store";
-import { proofErrors } from "../../src/content/proof-bound";
 import { VectorReplay, replayVector } from "./replay";
 import {
     ContentDeclaration,
@@ -34,10 +33,8 @@ import {
     holds,
     isReadStep,
     isSaveStep,
-    NotReplayedReason,
     isWriteStep,
-    loadContentVectors,
-    loadVectorsNotReplayed
+    loadContentVectors
 } from "./vectors";
 
 // jinaga-spec's content vectors decide `ContentService`. Each one replays a
@@ -60,97 +57,21 @@ import {
 //
 // The Postgres run of this file is under `integration-test`.
 
-/**
- * The vectors whose answer still differs from the spec's, each by the reason
- * it differs for.
- *
- * The names live in `vectors-not-replayed.json` so that the Postgres run of
- * these same vectors holds itself to the same set from the same file. Every
- * vector on the list is replayed, in both runs, and asserted to differ, so the
- * reason cannot be emptied without taking each name off it. The file keeps the
- * name it was given when a reason named vectors that could not be replayed at
- * all.
- *
- * One reason is left. The set that waited on the read rule is gone: #323
- * brought `ContentService.read` to decide by jinaga-spec's rule, and every
- * vector that turned on a rule's share specification answers as the spec does.
- *
- * **`proof-bound`** — the vector's read is one RR-1 refuses, and
- * `src/content/proof-bound.ts` finds no error in it, so the read is evaluated
- * and answered rather than refused 400. The clauses it is missing at this pin
- * are pinned by vector in `test/content/proofBoundSpec.ts`, and #334 reports
- * them as a finding (its finding 2). These are replayed and asserted to differ
- * on the same terms as the set above.
- */
-const notReplayed: { [name: string]: NotReplayedReason } = loadVectorsNotReplayed();
-const awaitingProofBound = Object.keys(notReplayed).filter(name => notReplayed[name] === "proof-bound");
-
-/** The title of a vector's test, which says what its answer is still waiting on. */
-function titleOf(name: string): string {
-    return notReplayed[name] === undefined
-        ? `answers every step of ${name} as the spec does`
-        : `still answers a step of ${name} otherwise, waiting on the RR-1 clauses the proof check lacks`;
-}
+// Nothing is left out. The two sets that once were are both gone: #323 brought
+// `ContentService.read` to decide by jinaga-spec's rule, and #352 brought RR-1
+// to jinaga's `boundErrors`, so every vector the oracle answers at once is
+// replayed here and answers as the spec does.
 
 describe("content service over jinaga-spec's content vectors", () => {
     const vectors = loadContentVectors();
     const answeredAtOnce = vectors.filter(vector => !holds(vector));
     const held = vectors.filter(holds).map(vector => vector.name).sort();
-    const decided = answeredAtOnce.filter(vector => notReplayed[vector.name] === undefined);
 
     it("loads the vectors the oracle answers for", () => {
         // Guards the loop below against silently checking nothing, which is
         // what a mis-joined vector path would otherwise do.
         expect(answeredAtOnce.length).toBeGreaterThan(0);
         expect(answeredAtOnce.some(vector => vector.name === "no-existence-leak")).toBe(true);
-    });
-
-    it("names every vector it leaves out, and leaves out nothing else", () => {
-        // A name that names no vector would take a vector out of the suite with
-        // nothing to show for it, and a vector renamed upstream when the pin
-        // moves would do exactly that.
-        for (const name of Object.keys(notReplayed)) {
-            expect(answeredAtOnce.map(vector => vector.name)).toContain(name);
-        }
-        // Every reason is the one the comment above explains.
-        expect(awaitingProofBound.length).toBe(Object.keys(notReplayed).length);
-        // And the set is the whole of what still differs: every other vector
-        // the oracle answers at once is decided below. Which a vector gets is
-        // asserted vector by vector, so neither half can quietly stop being
-        // true.
-        expect(decided.length + Object.keys(notReplayed).length).toBe(answeredAtOnce.length);
-    });
-
-    it("gives the reason proof-bound only to a read RR-1 refuses and proofErrors does not", () => {
-        // What the reason asserts about a vector, asked of the code rather
-        // than of the comment that names it: the spec answers the read 400,
-        // and `proofErrors` finds nothing wrong with the proof, so the read is
-        // evaluated and answered instead. A clause added to
-        // `src/content/proof-bound.ts` turns this red for the vector it now
-        // refuses, which is the name that then has to come off the list.
-        //
-        // Only the count of givens is passed, because that is all any clause
-        // reads of them; the other three read the specification alone. A
-        // vector whose count were wrong would be refused by that clause, so it
-        // would answer 400 and not be on this list at all.
-        expect(awaitingProofBound.length).toBeGreaterThan(0);
-        for (const name of awaitingProofBound) {
-            const vector = answeredAtOnce.find(candidate => candidate.name === name);
-            if (vector === undefined) {
-                throw new Error(`The vector ${name} is not loaded.`);
-            }
-            const givens = vector.specification.given.map(given => ({
-                type: given.label.type,
-                hash: ""
-            }));
-            expect({ name, errors: proofErrors(vector.specification, givens) })
-                .toEqual({ name, errors: [] });
-            expect({
-                name,
-                refused: vector.steps.some(step =>
-                    isReadStep(step) && step.expected.status === 400)
-            }).toEqual({ name, refused: true });
-        }
     });
 
     it("runs every vector that does not ask for a read to be held", () => {
@@ -191,8 +112,7 @@ describe("content service over jinaga-spec's content vectors", () => {
     });
 
     answeredAtOnce.forEach(vector => {
-        const waiting = notReplayed[vector.name] !== undefined;
-        it(titleOf(vector.name), async () => {
+        it(`answers every step of ${vector.name} as the spec does`, async () => {
             const root = await mkdtemp(join(tmpdir(), "content-vectors-"));
             try {
                 const storage = new MemoryStore();
@@ -246,15 +166,6 @@ describe("content service over jinaga-spec's content vectors", () => {
                     }
                 });
 
-                if (waiting) {
-                    // Pinned: the work this vector waits on is still ahead, so
-                    // some step of it is answered otherwise. Asserting that
-                    // keeps the set honest in both directions — a vector that
-                    // starts agreeing fails here and comes off the list, rather
-                    // than sitting on it unchecked.
-                    expect(observed).not.toEqual(expected);
-                    return;
-                }
                 expect(observed).toEqual(expected);
                 await expectObjectsStored(vector, declared, objects, index, root);
             } finally {

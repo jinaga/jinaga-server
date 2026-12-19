@@ -10,6 +10,11 @@ import { FactId, HoldStep, ReadStep, isHoldStep, isReadStep, loadContentVectors 
 // bound. So the vectors decide this implementation in both directions: every
 // step the oracle answers `bad_request` has a reason here, and every other
 // step has none.
+//
+// Since #352 the decision itself is jinaga's `boundErrors`, which jinaga-spec
+// holds to these same vectors. This file is what holds *this* replicator to
+// them: that it asks the question at all, for every step the oracle answers,
+// and passes the proof's own specification and the count of its givens.
 
 /**
  * The facts a step's givens name, as references.
@@ -37,66 +42,33 @@ function expectsBadRequest(index: number, step: ReadStep | HoldStep): boolean {
         : step.answers.some(answer => answer.hold === index && answer.code === "bad_request");
 }
 
-/**
- * The vectors whose 400 `proofErrors` does not answer, each by the clause of
- * RR-1 it turns on that `src/content/proof-bound.ts` does not carry.
- *
- * All seven arrived with the jinaga-spec pin `test/content/jinaga-spec.ref`
- * names. `proofErrors` refuses a proof whose givens do not match the
- * specification's, whose given carries a condition, which is not well formed,
- * which is disconnected, or whose top-level match has no path condition. RR-1
- * as jinaga-spec states it at this pin refuses three more shapes, and this is
- * a finding reported with #334 rather than a defect it fixes:
- *
- *   - a grant written after what it grants, and a feed of the cut that is not
- *     bindable (jinaga-spec#104, #165): the five `*-proof` vectors;
- *   - a match reached only by an existential condition at any depth
- *     (`isRootedDeep`), where this implementation checks the top level alone:
- *     `label-before-walk`;
- *   - two givens that share a name, where which fact the walk starts from
- *     depends on how a replicator binds them: `proof-names-a-given-twice`.
- *
- * Each is named rather than filtered out silently, and the name is checked
- * against the vectors below, so a pin that renames one shows up here.
- */
-const beyondProofBound: string[] = [
-    "feed-not-bindable-proof",
-    "grant-after-in-restoration-proof",
-    "grant-beside-nested-host-proof",
-    "grant-on-host-proof",
-    "grant-written-after-proof",
-    "label-before-walk",
-    "proof-names-a-given-twice"
-];
-
 describe("proofErrors over the content vectors", () => {
     const vectors = loadContentVectors();
-    const decided = vectors.filter(vector => !beyondProofBound.includes(vector.name));
-
-    it("names every vector whose refusal is beyond this implementation of RR-1", () => {
-        for (const name of beyondProofBound) {
-            expect(vectors.map(vector => vector.name)).toContain(name);
-        }
-        expect(decided.length + beyondProofBound.length).toBe(vectors.length);
-    });
 
     it("loads the vectors that exercise each clause of RR-1", () => {
         // Each name is a vector whose read one clause refuses: `unbound-given`
         // by the count of givens, `ill-formed-child-specification` and
-        // `reserved-label` by well-formedness, and `disconnected-proof` by
-        // connectedness. The loop below would still pass if the vendored copies
-        // lost one of them, having quietly stopped covering that clause, so the
-        // names are checked here.
+        // `reserved-label` by well-formedness, `disconnected-proof` by
+        // connectedness, `label-before-walk` by rootedness at depth,
+        // `proof-names-a-given-twice` by a given named twice, and
+        // `grant-written-after-proof` and `feed-not-bindable-proof` by the two
+        // grant checks and the per-feed check. The loop below would still pass
+        // if the vendored copies lost one of them, having quietly stopped
+        // covering that clause, so the names are checked here.
         expect(vectors.length).toBeGreaterThan(0);
         expect(vectors.map(vector => vector.name)).toEqual(expect.arrayContaining([
             "unbound-given",
             "ill-formed-child-specification",
             "reserved-label",
-            "disconnected-proof"
+            "disconnected-proof",
+            "label-before-walk",
+            "proof-names-a-given-twice",
+            "grant-written-after-proof",
+            "feed-not-bindable-proof"
         ]));
     });
 
-    decided.forEach(vector => {
+    vectors.forEach(vector => {
         it(`refuses exactly the proofs the oracle refuses in ${vector.name}`, async () => {
             // Each row names the step it came from, so a failure names the step
             // the vector names. The messages ride along on both sides to say why
@@ -159,9 +131,11 @@ describe("proofErrors beyond the vectors", () => {
 
     it("refuses a proof whose given carries a condition", () => {
         // The condition is well formed and the specification is connected, so
-        // this proof is refused by its own clause or not at all.
+        // this proof is refused by its own clause or not at all. What the
+        // message says is jinaga's to word; that it names the given is what a
+        // reader needs from a 400.
         expect(proofErrors(conditionOnTheGiven, [group])).toEqual([
-            expect.stringContaining("The given 'g' carries a condition.")
+            expect.stringContaining("'g'")
         ]);
     });
 
