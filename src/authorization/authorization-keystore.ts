@@ -10,6 +10,7 @@ import {
     FactEnvelope,
     FactFeed,
     FactManager,
+    FactRecord,
     FactReference,
     Forbidden,
     ReferencesByName,
@@ -164,6 +165,29 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         return userFact;
     }
 
+    /**
+     * The fact that stands for an authenticated caller, creating their key
+     * pair if this server has not issued one yet.
+     *
+     * Every decision below is about a caller the authentication layer has
+     * already accepted, so the fact that stands for them is derived from
+     * that identity wherever it is needed, rather than only on the routes
+     * that happen to create it (Constitution, Article 2). That is what
+     * `GET /login` does, and it is idempotent: the fact is a function of the
+     * key. A caller who never called it is therefore decided as the rules
+     * decide any user no stored fact names, instead of meeting the 500 that
+     * `Keystore.getUserFact` threw on a keystore holding no row for them.
+     *
+     * One place makes that choice for every decision here, so no route can
+     * answer the same caller differently for having been reached first, and
+     * the answer does not depend on the order the client called routes in
+     * (Constitution, Article 8). `Keystore.getUserFact` stays in the exported
+     * interface for anyone implementing it (#357).
+     */
+    private readerFact(userIdentity: UserIdentity): Promise<FactRecord> {
+        return this.keystore.getOrCreateUserFact(userIdentity);
+    }
+
     async read(userIdentity: UserIdentity | null, start: FactReference[], specification: Specification) {
         if (this.distributionEngine) {
             // Break the specification into feeds and check distribution.
@@ -188,7 +212,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
                 throw new Forbidden("The specification projects a fact that no feed delivers.");
             }
             const userReference: FactReference | null = userIdentity
-                ? await this.keystore.getUserFact(userIdentity)
+                ? await this.readerFact(userIdentity)
                 : null;
             const namedStart = namedStartOf(specification, start);
             const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
@@ -236,7 +260,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
     async feedWithDistribution(userIdentity: UserIdentity | null, specification: Specification, start: FactReference[], bookmark: string): Promise<FeedResult> {
         if (this.distributionEngine) {
             const userReference: FactReference | null = userIdentity
-                ? await this.keystore.getUserFact(userIdentity)
+                ? await this.readerFact(userIdentity)
                 : null;
             const namedStart = namedStartOf(specification, start);
             const canDistribute = await this.distributionEngine.canDistributeToAll([specification], namedStart, userReference);
@@ -282,7 +306,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async load(userIdentity: UserIdentity, references: FactReference[]) {
         if (this.distributionEngine) {
-            const userFact = userIdentity ? await this.keystore.getUserFact(userIdentity) : null;
+            const userFact = userIdentity ? await this.readerFact(userIdentity) : null;
             const canDistribute = this.distributedFacts.includesAll(references, userFact);
             if (!canDistribute) {
                 // 403, not 401: what is missing is a feed page, not a
@@ -313,7 +337,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async save(userIdentity: UserIdentity | null, envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
         if (this.authorizationEngine) {
-            const userFact = userIdentity ? await this.keystore.getUserFact(userIdentity) : null;
+            const userFact = userIdentity ? await this.readerFact(userIdentity) : null;
             const results = await this.authorizationEngine.authorizeFacts(envelopes, userFact);
             const userKeys : string[] = (userFact && userFact.fields.hasOwnProperty("publicKey"))
                 ? [ userFact.fields.publicKey ]
@@ -400,7 +424,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             // method from being a second, stricter policy.
             return true;
         }
-        const userFact = await this.keystore.getUserFact(userIdentity);
+        const userFact = await this.readerFact(userIdentity);
         const candidateKeys: string[] = userFact.fields.hasOwnProperty("publicKey")
             ? [ userFact.fields.publicKey ]
             : [];
@@ -447,7 +471,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         }
 
         const userReference: FactReference | null = userIdentity
-            ? await this.keystore.getUserFact(userIdentity)
+            ? await this.readerFact(userIdentity)
             : null;
         const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
         if (canDistribute.type === "failure") {
@@ -472,7 +496,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             return { decision: "authorized", reason: "No distribution rules are configured." };
         }
         const userReference: FactReference | null = userIdentity
-            ? await this.keystore.getUserFact(userIdentity)
+            ? await this.readerFact(userIdentity)
             : null;
         const targetFeeds = buildFeeds(specification);
         const canDistribute = await this.distributionEngine.canDistributeToAll(targetFeeds, namedStart, userReference);

@@ -85,8 +85,20 @@ export class ConfiguredContentPolicy
         return this.rule.admits(reader, key, proof);
     }
 
+    /**
+     * The fact the reader's identity stands for, creating their key pair if
+     * this server has not issued one yet.
+     *
+     * `getOrCreateUserFact` rather than `getUserFact`, for the reason
+     * `AuthorizationKeystore.readerFact` states: the caller is authenticated,
+     * and their key pair is derived from that identity wherever it is needed
+     * rather than only on the routes that create it (Constitution, Article 2).
+     * A reader who never called `GET /login` is otherwise refused with a 500
+     * from this lookup instead of the answer the rules give them (#357). It is
+     * idempotent, so a reader who has logged in is answered as before.
+     */
     private async readerFact(user: UserIdentity): Promise<FactReference> {
-        const fact = await this.keystore.getUserFact(user);
+        const fact = await this.keystore.getOrCreateUserFact(user);
         return { type: fact.type, hash: fact.hash };
     }
 }
