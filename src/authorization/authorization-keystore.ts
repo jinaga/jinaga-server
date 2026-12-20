@@ -5,6 +5,7 @@ import {
     AuthorizationRules,
     DistributionDenialCode,
     DistributionEngine,
+    DistributionFailure,
     DistributionRules,
     FactEnvelope,
     FactFeed,
@@ -81,6 +82,7 @@ export interface CreationAuthorizer {
 }
 
 import { instanceKey } from "../feeds/feed-identity";
+import { Unauthenticated } from "../http/errors";
 import { Keystore } from "../keystore";
 import { DistributedFactCache } from "./distributed-fact-cache";
 import { projectsOutputs } from "./read-projection";
@@ -191,10 +193,36 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             const namedStart = namedStartOf(specification, start);
             const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
             if (canDistribute.type === "failure") {
-                throw new Forbidden(canDistribute.reason);
+                throw this.refusalOf(canDistribute, userReference);
             }
         }
         return await this.factManager.read(start, specification);
+    }
+
+    /**
+     * Which refusal a distribution failure is: one a token would lift, or one
+     * it would not.
+     *
+     * The engine has already decided why this reader was refused, so the status
+     * is derived from the code it reports rather than judged a second time here
+     * (Constitution, Article 2). `not-authenticated` says that a rule's shape
+     * matched the specification and no user is logged in, so what the request
+     * lacks is a token: 401, with the challenge that asks for one. Every other
+     * code refuses the specification's shape, which no token changes, or names
+     * a reader no rule admits, which a different token would not help either:
+     * 403 to every reader, anonymous included.
+     *
+     * The reader is checked as well as the code. The engine reports
+     * `not-authenticated` only for an anonymous reader today, and this is what
+     * keeps a named user's refusal a 403 if that ever stops holding: asking a
+     * client that already sent a token to authenticate tells it nothing it can
+     * act on.
+     */
+    private refusalOf(failure: DistributionFailure, userReference: FactReference | null): Error {
+        if (userReference === null && failure.code === "not-authenticated") {
+            return new Unauthenticated(failure.reason);
+        }
+        return new Forbidden(failure.reason);
     }
 
     async feed(userIdentity: UserIdentity | null, specification: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
