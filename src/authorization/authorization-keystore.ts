@@ -257,7 +257,19 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             const userFact = userIdentity ? await this.keystore.getUserFact(userIdentity) : null;
             const canDistribute = this.distributedFacts.includesAll(references, userFact);
             if (!canDistribute) {
-                throw new Forbidden("Unauthorized");
+                // 403, not 401: the record is kept per reader, so no token
+                // would help — a different identity was not served these facts
+                // either. The body therefore states the refusal the status
+                // makes. "Unauthorized" is the reason phrase of 401, and
+                // jinaga.js reports this body as `ForbiddenError`'s
+                // `forbiddenReason`, so that word reached applications as the
+                // reason a read was refused (#356).
+                //
+                // It names no fact. Which references this replica holds, and
+                // which of them a feed served, is what the refusal is about;
+                // repeating one back would answer part of the question the
+                // refusal declines to answer.
+                throw new Forbidden("Not every requested fact was served to this reader by a feed.");
             }
         }
         return await this.factManager.load(references);
