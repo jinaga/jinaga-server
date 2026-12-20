@@ -1,0 +1,129 @@
+{"text":
+ "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n} => q\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Pair",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "group", "id": 2}],
+     "id": 60}]},
+  {"read": {"user": 100, "givens": [2, 1]},
+   "feeds":
+   [{"text":
+     "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n}\n",
+     "givens": [2, 1],
+     "expected": {"tuples": [[60]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [60], "children": []}], "code": "ok"}},
+  {"read": {"user": 102, "givens": [2, 1]},
+   "feeds":
+   [{"text":
+     "(g1: Group, g2: Group) {\n    q: Pair [\n        q->group: Group = g1\n        q->group: Group = g2\n    ]\n}\n",
+     "givens": [2, 1],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "q"},
+  "matches":
+  [{"unknown": {"type": "Pair", "name": "q"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g1"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g2"}]}],
+  "given":
+  [{"label": {"type": "Group", "name": "g1"}, "conditions": []},
+   {"label": {"type": "Group", "name": "g2"}, "conditions": []}]},
+ "source": "jinaga-spec#134",
+ "rules":
+ [{"userText":
+   "(a: Group, b: Group) {\n    m: Member [\n        m->group: Group = a\n        !E {\n            r: Removal [\n                r->member: Member = m\n                !E {\n                    s: Restore [\n                        s->removal: Removal = r\n                    ]\n                }\n            ]\n        }\n    ]\n    u: Jinaga.User [\n        u = m->user: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removal", "name": "r"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Member", "name": "member"}],
+            "labelRight": "m"},
+           {"type": "existential",
+            "matches":
+            [{"unknown": {"type": "Restore", "name": "s"},
+              "conditions":
+              [{"type": "path",
+                "rolesRight": [],
+                "rolesLeft":
+                [{"predecessorType": "Removal", "name": "removal"}],
+                "labelRight": "r"}]}],
+            "exists": false}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "user"}],
+        "rolesLeft": [],
+        "labelRight": "m"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "shareText":
+   "(a: Group, b: Group) {\n    p: Pair [\n        p->group: Group = a\n        p->group: Group = b\n    ]\n} => p\n",
+   "share":
+   {"projection": {"type": "fact", "label": "p"},
+    "matches":
+    [{"unknown": {"type": "Pair", "name": "p"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Pair", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]}}],
+ "name": "tied-givens-second-correspondence",
+ "description":
+ "The rule `groupPair`, `(a: Group, b: Group) { p: Pair [p->group: Group = a, p->group: Group = b] } => p`, shared with the members of `a`. A pair of groups A and B is saved, and Alice, a member of A, reads the same feed with its givens named otherwise, `g1` as B and `g2` as A. Two correspondences relate the feed to the rule's, in this order: `g1` as `a`, which reads the members of B, and `g1` as `b`, which reads those of A. Only the second names Alice, so she is served, and only because every correspondence is tried, not the first (jinaga-spec#134); Eve is refused."}

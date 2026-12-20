@@ -1,0 +1,115 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    e: Document [\n        e->archive: Archive->group: Group = g\n    ]\n} => e\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Group", "predecessors": [{"role": "owner", "id": 100}], "id": 4},
+    {"type": "Group", "predecessors": [{"role": "owner", "id": 101}], "id": 5},
+    {"type": "Document",
+     "predecessors":
+     [{"role": "primary", "id": 4}, {"role": "secondary", "id": 5}],
+     "id": 15},
+    {"type": "Archive", "predecessors": [{"role": "group", "id": 4}], "id": 6},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 4}, {"role": "archive", "id": 6}],
+     "id": 16},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 5}, {"role": "archive", "id": 6}],
+     "id": 17}]},
+  {"read": {"user": 100, "givens": [4]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    e: Document [\n        e->archive: Archive->group: Group = g\n    ]\n}\n",
+     "givens": [4],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "e"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]},
+   {"unknown": {"type": "Document", "name": "e"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft":
+      [{"predecessorType": "Archive", "name": "archive"},
+       {"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "jinaga-spec#83",
+ "rules":
+ [{"userText":
+   "(g: Group) {\n    u: Jinaga.User [\n        u = g->owner: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+        "rolesLeft": [],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "shareText":
+   "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    e: Document [\n        e->archive: Archive->group: Group = g\n        e = d\n    ]\n} => e\n",
+   "share":
+   {"projection": {"type": "fact", "label": "e"},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]},
+     {"unknown": {"type": "Document", "name": "e"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft":
+        [{"predecessorType": "Archive", "name": "archive"},
+         {"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [],
+        "labelRight": "d"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "u1"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft":
+        [{"predecessorType": "Archive", "name": "archive"},
+         {"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]},
+     {"unknown": {"type": "Document", "name": "u1"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]}}],
+ "name": "dropped-identity",
+ "description":
+ "The rule shares a group's documents that are in one of its archives (`e = d`) with the group's owner. Alice's proof drops `e = d`, and would return Mallory's document of group 5 in group 4's archive: its canonical form is not the rule's, so she is refused. jinaga.js drops `e = d` from the skeleton, and admits her (jinaga/jinaga.js#478). The rule's own specification is admitted (`archived-documents`)."}

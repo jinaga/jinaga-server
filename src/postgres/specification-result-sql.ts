@@ -20,7 +20,7 @@ import {
 } from "jinaga";
 
 import { FactTypeMap, RoleMap } from "./maps";
-import { EdgeDescription, ExistentialConditionDescription, FactByLabel, FactEqualityDescription, QueryDescription, QueryDescriptionBuilder } from "./query-description";
+import { addGivenConditions, EdgeDescription, ExistentialConditionDescription, FactByLabel, FactEqualityDescription, QueryDescription, QueryDescriptionBuilder } from "./query-description";
 
 /**
  * The facts a read must not find beneath a negative existential condition.
@@ -677,29 +677,10 @@ class ResultDescriptionBuilder {
                 }
             }
             
-            // Process conditions from each given
-            for (const givenItem of specification.given) {
-                if (givenItem.conditions && givenItem.conditions.length > 0) {
-                    for (const condition of givenItem.conditions) {
-                        const { query: queryDescriptionWithExistential, path: conditionalPath } = queryDescription.withExistentialCondition(condition.exists, []);
-                        const { queryDescription: queryDescriptionConditional } = this.queryDescriptionBuilder.addEdges(queryDescriptionWithExistential, labels, start, knownFacts, conditionalPath, condition.matches);
-                        
-                        if (queryDescriptionConditional.isSatisfiable()) {
-                            queryDescription = queryDescriptionConditional;
-                        }
-                        else if (condition.exists) {
-                            // A condition that no fact in the store can
-                            // satisfy is false when it is positive, so no
-                            // tuple matches. When it is negative it is true,
-                            // and is dropped.
-                            return {
-                                ...resultDescription,
-                                queryDescription: QueryDescription.unsatisfiable
-                            };
-                        }
-                    }
-                }
-            }
+            // Process conditions from each given. `addGivenConditions` holds
+            // the rule for a condition the store cannot satisfy, so the feed
+            // builder reads it the same way.
+            queryDescription = addGivenConditions(this.queryDescriptionBuilder, queryDescription, labels, start, knownFacts, specification.given);
             
             // Return updated result description with conditions applied
             return {

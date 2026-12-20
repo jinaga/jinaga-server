@@ -17,13 +17,17 @@ import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
 // Integration coverage for jinaga issue #204: a distribution rule whose
 // `.select()` projection traverses *through* an intermediate fact (here
-// `Finalist`, used only to reach the `competitor` it projects) must authorize an
-// authorized user's direct query for that intermediate fact. The same
-// DistributionEngine that JinagaTest uses also backs this server-side
-// authorization path (`AuthorizationKeystore.read` -> `canDistributeToAll`,
-// constructed with isTest=false), so the behavior must match.
+// `Finalist`, used only to reach the `competitor` it projects).
 //
-// The sub-feed authorization relaxation this exercises landed in jinaga 6.8.2.
+// Since jinaga 6.19.0 the engine decides distribution by canonical forms
+// (jinaga/jinaga.js#488), as jinaga-spec's `sub-feed-not-covered` vector
+// states. The rule's feed for the finalists is not the feed of a direct query
+// for them, so an administrator's direct query for the intermediate fact is
+// refused, and a direct query for the competitor the rule reaches is
+// authorized. jinaga.js's own spec of the same name asserts the same. The same
+// DistributionEngine backs this server-side authorization path
+// (`AuthorizationKeystore.read` -> `canDistributeToAll`, constructed with
+// isTest=false), so the behavior must match.
 
 class Tenant {
     public static Type = "Tenant" as const;
@@ -83,18 +87,36 @@ const finalistsOfEvent = model.given(Event).match((event, facts) =>
     facts.ofType(Finalist).join(finalist => finalist.event, event)
 ).specification;
 
+const competitorsOfEvent = model.given(Event).match((event, facts) =>
+    facts.ofType(Finalist)
+        .join(finalist => finalist.event, event)
+        .selectMany(finalist => finalist.competitor.predecessor())
+).specification;
+
 const subscriberIdentity = { provider: "mock", id: "subscriber" };
 const creatorIdentity = { provider: "mock", id: "creator" };
 
 describe("AuthorizationKeystore.read with intermediate projection facts (jinaga #204)", () => {
-    it("authorizes an administrator's direct query for an intermediate projection fact", async () => {
+    it("refuses an administrator's direct query for an intermediate projection fact", async () => {
         const setup = await givenAuthorization(/* subscriberIsAdmin */ true);
 
         const eventRef = dehydrateFact(setup.event).find(f => f.type === Event.Type)!;
 
-        // Should resolve (not throw Forbidden) and return the seeded finalist.
-        const results = await setup.authorization.read(
+        // The finalists are a sub-feed of the rule's feed, which no rule covers
+        // by canonical form.
+        const read = setup.authorization.read(
             subscriberIdentity, [eventRef], finalistsOfEvent);
+        await expect(read).rejects.toThrow(Forbidden);
+        await expect(read).rejects.toThrow(/Cannot distribute/);
+    });
+
+    it("authorizes an administrator's direct query for the competitor the rule reaches", async () => {
+        const setup = await givenAuthorization(/* subscriberIsAdmin */ true);
+
+        const eventRef = dehydrateFact(setup.event).find(f => f.type === Event.Type)!;
+
+        const results = await setup.authorization.read(
+            subscriberIdentity, [eventRef], competitorsOfEvent);
 
         expect(results).toHaveLength(1);
     });

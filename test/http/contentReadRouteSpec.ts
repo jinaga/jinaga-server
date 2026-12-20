@@ -4,6 +4,7 @@ import { Server } from "http";
 import { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
+import { Pool } from "pg";
 import { Readable } from "stream";
 
 import {
@@ -107,13 +108,11 @@ content {
     Content.Document {
         hash contentHash
         maxBytes ${MaxBytes}
-        mediaTypes "text/plain"
-        mediaType mediaType
+        mediaType field mediaType in "text/plain", "text/markdown"
     }
     Content.Attachment {
         hash contentHash
         maxBytes ${MaxBytes}
-        mediaTypes "application/pdf"
     }
 }
 `).contentDeclarations;
@@ -135,11 +134,12 @@ const membersOfGroup = model.given(Group).match((group, facts) =>
 /**
  * A group's content, shared with the group's members.
  *
- * RR-3 asks the distribution rules whether this reader may have the results of
- * the proof they presented, so a read is refused by the absence of a rule that
- * covers the proof for them. With no rules configured at all nobody is
- * refused, which is what `POST /read` answers for the same configuration
- * (#280), so the rules below are what makes a non-member a non-member here.
+ * RR-3 and RR-4 ask the configured distribution rules whether one of them
+ * returns this fact to this reader through the proof they presented (#323), so
+ * a read is refused by the absence of a rule that shares the shape they wrote
+ * with them. With no rules configured at all every read is refused, so the
+ * rules below are what makes a member a member and a non-member a non-member
+ * here.
  */
 const distribution = (d: DistributionRules) => d
     .share(documentsInGroup).with(membersOfGroup)
@@ -223,19 +223,6 @@ const ATTACHMENTS_OF_GROUP = `
             a->group: Content.Group = g
         ]
     } => a
-`;
-
-/**
- * jinaga-spec's `content-fact-as-given`: the content key, proved by itself.
- *
- * It has no matches, so `buildFeeds` renders it as no feeds at all, and a
- * policy that passed that empty list to the distribution rules would admit
- * every reader vacuously. #280 asks the rules about the specification itself
- * instead, and no rule here covers it, so this proof admits nobody.
- */
-const CONTENT_FACT_AS_GIVEN = `
-    (d: Content.Document) {
-    } => d
 `;
 
 /**
@@ -348,16 +335,20 @@ describe("POST /content/:factType/:factHash/read", () => {
             authorization(new AuthorizationRules(model)),
             distribution(new DistributionRules([])));
         const declared = new DeclaredContentPolicy(contentDeclarations);
-        const configured = new ConfiguredContentPolicy(authorizationKeystore);
+        const configured = new ConfiguredContentPolicy(
+            authorizationKeystore, storage, keystore,
+            distribution(new DistributionRules([])));
         // The production policy, not a double: the declarations answer what a
-        // fact says about its object, and the configured rules answer what a
-        // user may do.
+        // fact says about its object, and the configured rules answer who may
+        // read one, compared with a proof by canonical form (#323).
         const policy: ContentPolicy = {
             contentHash: fact => declared.contentHash(fact),
             maxBytes: fact => declared.maxBytes(fact),
             mediaType: fact => declared.mediaType(fact),
             mayCreate: (user, fact) => configured.mayCreate(user, fact),
-            distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+            matches: proof => configured.matches(proof),
+            matchesNamed: proof => configured.matchesNamed(proof),
+            admits: (user, key, proof) => configured.admits(user, key, proof)
         };
         const contentService = new ContentService(
             storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
@@ -493,22 +484,6 @@ describe("POST /content/:factType/:factHash/read", () => {
         expect(uploaded.headers.get("content-range")).toBeNull();
     });
 
-    it("refuses a non-member who names the content fact as the proof's own given", async () => {
-        // jinaga-spec's `content-fact-as-given`. The proof has no matches, so
-        // it yields the content fact on any store that holds it, and
-        // `buildFeeds` renders it as no feeds at all. This is red on a policy
-        // that passes that empty list to the distribution rules, which admit
-        // it vacuously (#280).
-        currentUser = requestUserOf(strangerIdentity);
-
-        const response = await read(
-            plainDocument,
-            proof([{ name: "d", reference: plainDocument }], CONTENT_FACT_AS_GIVEN));
-
-        expect(response.status).toBe(403);
-        expect(await response.json()).toEqual({ code: "forbidden" });
-    });
-
     it("refuses a disconnected proof", async () => {
         const response = await read(
             plainDocument,
@@ -526,10 +501,10 @@ describe("POST /content/:factType/:factHash/read", () => {
         // joins the two chains. So a 400 there and no 400 here is the
         // connectedness of the matches and nothing else.
         //
-        // The answer is `forbidden`, not the object: no distribution rule here
-        // covers a two-given proof, and that is a decision of the rules, taken
-        // after the proof was parsed and found bound. Which is the point — the
-        // read got as far as asking them.
+        // The answer is `forbidden`, not the object: no rule here shares the
+        // shape of a two-given proof, and that is a decision of the rules,
+        // taken after the proof was parsed and found bound. Which is the
+        // point — the read got as far as asking them.
         const response = await read(
             plainDocument,
             proof(
@@ -541,7 +516,12 @@ describe("POST /content/:factType/:factHash/read", () => {
         expect(await response.json()).toEqual({ code: "forbidden" });
     });
 
-    it("refuses a read with no identity", async () => {
+    it("challenges a read with no identity that a rule could name", async () => {
+        // A rule with a user query shares this shape, so a token is the one
+        // thing this reader lacks and the answer says so (jinaga-spec#118).
+        // The route does not decide it: an absent identity reaches the service
+        // as `null` and is answered there, at the same step as every other
+        // reader's.
         currentUser = null;
 
         const response = await read(plainDocument, documentsOfGroup());
@@ -550,18 +530,23 @@ describe("POST /content/:factType/:factHash/read", () => {
         expect(await response.json()).toEqual({ code: "unauthenticated" });
     });
 
-    it("refuses a read with no identity before it reads the proof", async () => {
-        // RR-2 comes before RR-1. A caller with no identity is told so
-        // whatever their body holds, including a body that does not parse.
-        currentUser = null;
-
+    it("refuses a body that is not a proof", async () => {
         const response = await read(plainDocument, "this is not a specification");
 
-        expect(response.status).toBe(401);
-        expect(await response.json()).toEqual({ code: "unauthenticated" });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ code: "bad_request" });
     });
 
-    it("refuses a body that is not a proof", async () => {
+    it("refuses a body that is not a proof from a caller with no identity", async () => {
+        // RR-1 comes before the rules, so a body that is not a question with
+        // an answer is a bad request whoever sent it. A token would not make
+        // it bound, which is why the reader is not challenged for one
+        // (jinaga-spec#118, and #323 for the order this layer derives).
+        //
+        // The control above sends the same body with an identity, so a 400
+        // here is the body and not the absence of a token.
+        currentUser = null;
+
         const response = await read(plainDocument, "this is not a specification");
 
         expect(response.status).toBe(400);
@@ -729,13 +714,17 @@ describe("a content read whose user fact cannot be resolved", () => {
             authorization(new AuthorizationRules(model)),
             distribution(new DistributionRules([])));
         const declared = new DeclaredContentPolicy(contentDeclarations);
-        const configured = new ConfiguredContentPolicy(authorizationKeystore);
+        const configured = new ConfiguredContentPolicy(
+            authorizationKeystore, storage, keystore,
+            distribution(new DistributionRules([])));
         const policy: ContentPolicy = {
             contentHash: fact => declared.contentHash(fact),
             maxBytes: fact => declared.maxBytes(fact),
             mediaType: fact => declared.mediaType(fact),
             mayCreate: (user, fact) => configured.mayCreate(user, fact),
-            distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+            matches: proof => configured.matches(proof),
+            matchesNamed: proof => configured.matchesNamed(proof),
+            admits: (user, key, proof) => configured.admits(user, key, proof)
         };
         const contentService = new ContentService(
             storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
@@ -794,9 +783,18 @@ describe("the content read route's place in JinagaServer.create", () => {
     let server: Server | undefined;
     let close: (() => Promise<void>) | undefined;
     let directory: string;
+    // A content server must be able to say which fact a reader is, so `create`
+    // refuses one configured to hold objects without a keystore. These tests
+    // are about where the route is mounted, so they give it one rather than
+    // being answered by that refusal. A `pg` pool opens no connection until a
+    // query is issued, and an anonymous read issues none: `getKnownFacts`
+    // declares nothing for a caller with no identity, and a rule names such a
+    // reader without looking one up.
+    let keystorePool: Pool;
 
     beforeEach(async () => {
         directory = await mkdtemp(join(tmpdir(), "content-read-wiring-"));
+        keystorePool = new Pool();
     });
 
     afterEach(async () => {
@@ -808,6 +806,7 @@ describe("the content read route's place in JinagaServer.create", () => {
         }
         server = undefined;
         close = undefined;
+        await keystorePool.end();
         await rm(directory, { recursive: true, force: true });
     });
 
@@ -817,7 +816,8 @@ describe("the content read route's place in JinagaServer.create", () => {
             authorization,
             distribution,
             contentDeclarations,
-            contentDirectory
+            contentDirectory,
+            pgKeystore: keystorePool
         });
         close = instance.close;
         const app = express();
@@ -843,9 +843,10 @@ ${DOCUMENTS_OF_GROUP}`;
             body
         });
 
-        // No identity reaches the route, so the service answers RR-2. What
-        // this establishes is that the route is mounted and answering, rather
-        // than which answer it gave.
+        // No identity reaches the route, and a rule with a user query shares
+        // this shape, so the service challenges the reader. What this
+        // establishes is that the route is mounted and answering, rather than
+        // which answer it gave.
         expect(response.status).toBe(401);
         expect(await response.json()).toEqual({ code: "unauthenticated" });
     });

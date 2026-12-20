@@ -7,12 +7,12 @@ import {
     FactRecord,
     FactReference,
     MemoryStore,
-    Specification,
     Storage,
     UserIdentity,
     factReferenceEquals
 } from "jinaga";
 
+import { ContentReadRule } from "../../src/content/content-read-rule";
 import {
     ContentPolicy,
     ContentService,
@@ -22,8 +22,6 @@ import {
 import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { ContentIndex } from "../../src/content/content-index";
 import { FileSystemObjectStore, ObjectStore, contentHash as hashOfBytes } from "../../src/content/object-store";
-import { proofErrors } from "../../src/content/proof-bound";
-import { confirms } from "../../src/content/proof-confirms";
 import { VectorReplay, replayVector } from "./replay";
 import {
     ContentDeclaration,
@@ -46,9 +44,10 @@ import {
 //
 // The policy is the vector's own `policy`, as data: the content declarations
 // give the hash and the size limit, the writer rules give `mayCreate`, and the
-// one distribution rule gives `distributes`. That is the whole point of
+// distribution rules are what the read rule asks. That is the whole point of
 // parameterizing the service over a policy — the vectors and production run
-// the same code, with the policy derived from different places.
+// the same code, with the policy derived from different places, and since #323
+// the read rule itself is one implementation both of them ask.
 //
 // Each vector fails a specific wrong order, which is what makes this a test of
 // the order rather than of the outcomes alone. `writer-not-authorized` and
@@ -57,6 +56,11 @@ import {
 // and `no-existence-leak` goes red if the index is read before 403.
 //
 // The Postgres run of this file is under `integration-test`.
+
+// Nothing is left out. The two sets that once were are both gone: #323 brought
+// `ContentService.read` to decide by jinaga-spec's rule, and #352 brought RR-1
+// to jinaga's `boundErrors`, so every vector the oracle answers at once is
+// replayed here and answers as the spec does.
 
 describe("content service over jinaga-spec's content vectors", () => {
     const vectors = loadContentVectors();
@@ -81,11 +85,13 @@ describe("content service over jinaga-spec's content vectors", () => {
         // gains or loses a hold step when the vendored copies are regenerated
         // shows up here rather than as a test that stopped running.
         expect(held).toEqual([
+            "anonymous-not-shared",
             "hold-admitted-at-once",
             "hold-membership-arrives",
             "hold-object-uploaded",
             "hold-revoked",
-            "hold-times-out"
+            "hold-times-out",
+            "rules-asked-of-every-feed"
         ]);
     });
 
@@ -193,11 +199,28 @@ interface StepResponse {
  * answers from the model instead.
  */
 class VectorPolicy implements ContentPolicy {
+    /**
+     * The read rule over the vector's own rules.
+     *
+     * It is the implementation production asks
+     * (`src/content/content-read-rule.ts`, through
+     * `ConfiguredContentPolicy`), given the vector's rules instead of the
+     * configured ones. The vectors decide the rule, so a second
+     * implementation of it here would decide nothing (Constitution,
+     * Article 4).
+     */
+    private readonly rule: ContentReadRule;
+
     constructor(
         private readonly vector: ContentVector,
         private readonly declared: VectorReplay,
-        private readonly storage: Storage
-    ) { }
+        storage: Storage
+    ) {
+        this.rule = new ContentReadRule(storage, vector.policy.rules.map(rule => ({
+            share: rule.share,
+            user: rule.user
+        })));
+    }
 
     contentHash(fact: FactRecord): string | undefined {
         const declaration = this.declarationOf(fact);
@@ -223,20 +246,23 @@ class VectorPolicy implements ContentPolicy {
             rule.user === reader && this.names(rule.fact, fact)));
     }
 
-    async distributes(user: UserIdentity, _specification: Specification, givens: FactReference[]): Promise<boolean> {
-        // A vector carries one distribution rule, and it admits a reader when
-        // the rule, read from the read's own givens, yields them. The read's
-        // specification says what the reader asks for; the rule says who may
-        // have it, so the rule is the proof this check runs.
-        const rule = this.vector.policy.rule;
-        if (proofErrors(rule, givens).length > 0) {
-            // `confirms` answers for a bound proof. The read's own proof was
-            // held to RR-1 before this, but the rule is a different
-            // specification over the same givens, so it gets its own check.
-            return false;
-        }
-        const reader = this.declared.reference(vectorUserId(user));
-        return reader !== undefined && await confirms(this.storage, rule, givens, reader);
+    matches(proof: Proof): boolean {
+        return this.rule.matches(proof);
+    }
+
+    matchesNamed(proof: Proof): boolean {
+        return this.rule.matchesNamed(proof);
+    }
+
+    admits(user: UserIdentity | null, key: FactReference, proof: Proof): Promise<boolean> {
+        // A vector names its reader by id, and the replay knows which fact
+        // that id stands for. A reader whose id no batch declares has no fact,
+        // and is no more named by a rule's user query than an anonymous
+        // reader is.
+        const reader = user === null
+            ? undefined
+            : this.declared.reference(vectorUserId(user));
+        return this.rule.admits(reader ?? null, key, proof);
     }
 
     private declarationOf(fact: FactReference): ContentDeclaration | undefined {

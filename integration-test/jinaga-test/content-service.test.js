@@ -6,13 +6,11 @@ const { Pool } = require('pg');
 const { computeHash, factReferenceEquals } = require('jinaga');
 const { PostgresStore } = require('./jinaga-server');
 // The content modules are not part of the package's public API (#276), so they
-// are reached by their compiled paths, as content-confirms.test.js reaches
-// `confirms`.
+// are reached by their compiled paths.
 const { ContentService, statusOf } = require('./jinaga-server/dist/content/content-service');
 const { FileSystemObjectStore, contentHash: hashOfBytes } = require('./jinaga-server/dist/content/object-store');
 const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-content-index');
-const { proofErrors } = require('./jinaga-server/dist/content/proof-bound');
-const { confirms } = require('./jinaga-server/dist/content/proof-confirms');
+const { ContentReadRule } = require('./jinaga-server/dist/content/content-read-rule');
 
 // The same conformance run as test/content/contentVectorsSpec.ts, against the
 // Postgres stack: `PostgresStore` for the facts and `PostgresContentIndex` for
@@ -25,7 +23,14 @@ const { confirms } = require('./jinaga-server/dist/content/proof-confirms');
 // test/content into the image beside dist, so this run and the Jest run read
 // the same files rather than two copies of them. The replay and the vector
 // policy are written again here because this package is plain JavaScript in
-// its own image and cannot import the TypeScript ones.
+// its own image and cannot import the TypeScript ones; the set of vectors left
+// out, and the vectors themselves, are read from files rather than written
+// again.
+//
+// This is also the Postgres coverage of `confirms`, which `policyOf` calls for
+// every read of every vector below. content-confirms.test.js checked it
+// against the per-read `yields` oracle until jinaga-spec#88 replaced the
+// criterion and that field went with it.
 
 const host = "db";
 // const host = "localhost";
@@ -95,6 +100,13 @@ function newReferences(name) {
          */
         declare(facts) {
             for (const fact of facts) {
+                if (references.has(fact.id)) {
+                    // The first declaration of an id wins. A batch that gives
+                    // one id to two different facts is refused whole
+                    // (`batch-ids-not-unique`), so the second never enters the
+                    // store and the id goes on naming the first.
+                    continue;
+                }
                 record(fact);
             }
         },
@@ -188,6 +200,13 @@ function declaredBytes(declaration) {
 
 /** The vector's policy, as the service asks for it. Nothing here is configured. */
 function policyOf(vector, declared, storage) {
+    // The read rule production asks (`src/content/content-read-rule.ts`),
+    // given the vector's rules instead of the configured ones. The vectors
+    // decide the rule, so neither run states it again.
+    const readRule = new ContentReadRule(storage, vector.policy.rules.map(r => ({
+        share: r.share,
+        user: r.user
+    })));
     function names(id, fact) {
         const reference = declared.reference(id);
         return reference !== undefined && factReferenceEquals(reference)(fact);
@@ -213,15 +232,19 @@ function policyOf(vector, declared, storage) {
             const reader = vectorUserId(user);
             return vector.policy.writers.some(rule => rule.user === reader && names(rule.fact, fact));
         },
-        async distributes(user, _specification, givens) {
-            // A vector carries one distribution rule, and it admits a reader
-            // when the rule, read from the read's own givens, yields them.
-            const rule = vector.policy.rule;
-            if (proofErrors(rule, givens).length > 0) {
-                return false;
-            }
-            const reader = declared.reference(vectorUserId(user));
-            return reader !== undefined && await confirms(storage, rule, givens, reader);
+        matches(proof) {
+            return readRule.matches(proof);
+        },
+        matchesNamed(proof) {
+            return readRule.matchesNamed(proof);
+        },
+        admits(user, key, proof) {
+            // A vector names its reader by id, and the replay knows which fact
+            // that id stands for. A reader whose id no batch declares has no
+            // fact, and is no more named by a rule's user query than an
+            // anonymous reader is.
+            const reader = user === null ? undefined : declared.reference(vectorUserId(user));
+            return readRule.admits(reader === undefined ? null : reader, key, proof);
         }
     };
 }
@@ -304,11 +327,13 @@ describe('content service over PostgresStore', () => {
         // regenerated, would take cases out of this suite with nothing to show
         // for it.
         expect(held).toEqual([
+            'anonymous-not-shared',
             'hold-admitted-at-once',
             'hold-membership-arrives',
             'hold-object-uploaded',
             'hold-revoked',
-            'hold-times-out'
+            'hold-times-out',
+            'rules-asked-of-every-feed'
         ]);
     });
 
@@ -337,12 +362,19 @@ describe('content service over PostgresStore', () => {
                 for (let at = 0; at < vector.steps.length; at++) {
                     const step = vector.steps[at];
                     if ('save' in step) {
-                        // Only a batch the model stores is stored here: the
-                        // oracle answers `fresh` and `closed` for the store
-                        // before it, and a batch that is not both is not
-                        // stored at all.
-                        if (step.fresh && step.closed) {
-                            await storage.save(stored.envelopes(step.save));
+                        // A batch adds exactly the facts its `new` list names,
+                        // and only when it is `closed` and `idsUnique`: the
+                        // oracle answers all three for the store before it, and
+                        // a batch that is not both is not stored at all.
+                        if (step.closed && step.idsUnique) {
+                            await storage.save(stored.envelopes(step.new.map(id => {
+                                const fact = step.save.find(candidate => candidate.id === id);
+                                if (fact === undefined) {
+                                    throw new Error(
+                                        `The batch's new list names fact ${id}, which the batch does not carry.`);
+                                }
+                                return fact;
+                            })));
                         }
                         continue;
                     }

@@ -92,25 +92,19 @@ async function makeHarness(outcome: FeedOutcome = "success"): Promise<Harness> {
     // expectation of "k + m reads" is derived from the queries that were
     // actually run rather than restated from the code under test.
     const queriedBookmarks: string[] = [];
-    for (const method of ["feedWithDistribution", "feedPreVerified"] as const) {
-        const original = (authorization as any)[method].bind(authorization);
-        (authorization as any)[method] = (
+    {
+        const original = authorization.feedWithDistribution.bind(authorization);
+        (authorization as any).feedWithDistribution = (
             identity: unknown, specification: unknown, start: unknown, bookmark: string
         ) => {
             queriedBookmarks.push(bookmark);
-            // Only the distribution-checked path is reachable in this
-            // harness, so only it answers for the outcome. If the
-            // pre-verified path ever became reachable here it would
-            // answer successfully, and the tests below would say so.
-            if (method === "feedWithDistribution") {
-                if (outcome === "denied") {
-                    return Promise.resolve({ type: "denied", reason: "no rule permits this feed" });
-                }
-                if (outcome === "reject") {
-                    return Promise.reject(new Error("the store refused the query"));
-                }
+            if (outcome === "denied") {
+                return Promise.resolve({ type: "denied", reason: "no rule permits this feed" });
             }
-            return original(identity, specification, start, bookmark);
+            if (outcome === "reject") {
+                return Promise.reject(new Error("the store refused the query"));
+            }
+            return original(identity as any, specification as any, start as any, bookmark);
         };
     }
 

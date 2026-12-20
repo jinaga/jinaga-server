@@ -1,6 +1,6 @@
 import { FactReference, Specification } from "jinaga";
 import { FactTypeMap, RoleMap } from "./maps";
-import { EdgeDescription, FactByLabel, FactEqualityDescription, QueryDescription, QueryDescriptionBuilder } from "./query-description";
+import { addGivenConditions, EdgeDescription, FactByLabel, FactEqualityDescription, QueryDescription, QueryDescriptionBuilder } from "./query-description";
 
 export function purgeDescendantsSql(triggerCount: number, schema: string): string {
     let whereClause = "    WHERE (t.fact_type_id = $3 AND t.hash = $4)\n";
@@ -77,17 +77,8 @@ function purgeQueryDescription(specification: Specification, factTypes: FactType
     ({ queryDescription, knownFacts } = queryDescriptionBuilder.addEdges(queryDescription, given, start, knownFacts, [], specification.matches));
     
     // Process conditions from given
-    for (const givenItem of specification.given) {
-        if (givenItem.conditions && givenItem.conditions.length > 0) {
-            for (const condition of givenItem.conditions) {
-                const { query: queryDescriptionWithExistential, path: conditionalPath } = queryDescription.withExistentialCondition(condition.exists, []);
-                const { queryDescription: queryDescriptionConditional } = queryDescriptionBuilder.addEdges(queryDescriptionWithExistential, given, start, knownFacts, conditionalPath, condition.matches);
-                
-                if (queryDescriptionConditional.isSatisfiable()) {
-                    queryDescription = queryDescriptionConditional;
-                }
-            }
-        }
+    if (queryDescription.isSatisfiable()) {
+        queryDescription = addGivenConditions(queryDescriptionBuilder, queryDescription, given, start, knownFacts, specification.given);
     }
 
     if (!queryDescription.isSatisfiable()) {

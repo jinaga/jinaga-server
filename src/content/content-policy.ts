@@ -1,154 +1,107 @@
-import {
-    FactReference,
-    Forbidden,
-    ReferencesByName,
-    Specification,
-    UserIdentity,
-    buildFeeds
-} from "jinaga";
+import { DistributionRules, FactReference, Storage, UserIdentity } from "jinaga";
 
-import { CreationAuthorizer, namedStartOf } from "../authorization/authorization-keystore";
-import { ContentPolicy } from "./content-service";
-import { descendants, projectedLabels } from "./proof-confirms";
+import { CreationAuthorizer } from "../authorization/authorization-keystore";
+import { Keystore } from "../keystore";
+import { ContentDistributionRule, ContentReadRule } from "./content-read-rule";
+import { ContentPolicy, Proof } from "./content-service";
 
 /**
- * What the production content policy asks of the rest of the replicator.
+ * The members of {@link ContentPolicy} that come from the rules the server is
+ * configured with, as Phase 1 of #261 answers them.
  *
- * Both members are already decided elsewhere: `mayCreate` evaluates the
- * configured `AuthorizationRules`, and `verifyDistribution` evaluates the
- * configured `DistributionRules`. `AuthorizationKeystore` implements both, and
- * this policy restates neither (Constitution, Article 2). What it decides is
- * which specifications the distribution rules are asked about, which is the
- * one thing neither of those answers.
+ * `mayCreate` is already decided elsewhere: it evaluates the configured
+ * `AuthorizationRules`, which `AuthorizationKeystore` implements behind
+ * {@link CreationAuthorizer} (#274). This policy forwards to it and restates
+ * none of it (Constitution, Article 2).
  *
- * `mayCreate` comes from `CreationAuthorizer`, the interface the router
- * already holds for it (#274), rather than being spelled a second time here.
- */
-export interface ContentAuthorization extends CreationAuthorizer {
-    /**
-     * Resolves when the distribution rules send every one of `feeds`, read
-     * from `namedStart`, to this user, and throws {@link Forbidden} when they
-     * do not.
-     */
-    verifyDistribution(
-        userIdentity: UserIdentity | null,
-        feeds: Specification[],
-        namedStart: ReferencesByName
-    ): Promise<void>;
-}
-
-/**
- * One feed per root given the proof's projection names, at any depth of child
- * specification: `(l: T) { } => l`, the question of whether the rules share
- * that fact itself with the reader.
+ * `matches`, `matchesNamed` and `admits` are the three questions jinaga-spec's
+ * read rule asks (`Policy.matches`, `Policy.matchesNamed`, `Policy.admits`),
+ * and they are asked of the configured `DistributionRules`: each rule's share
+ * specification and its user query, read as they were configured. The rule
+ * itself is stated once, in {@link ContentReadRule}, which jinaga-spec's
+ * conformance vectors ask as well (Constitution, Article 4). Nothing about it
+ * is restated here; this class supplies the rules, the store the rule reads,
+ * and the fact that stands for the reader.
  *
- * Which labels a proof's results name is already derived once, by the pair
- * `confirms` reads to decide whether the proof yields the content key
- * (`proof-confirms.ts`). This reads the same pair rather than walking the
- * projection a second time, so the labels that could yield the key and the
- * labels the rules are asked about are one set and cannot drift apart
- * (Constitution, Article 8).
+ * They replace `distributes`, which refused every read. That refusal was
+ * deliberate: the question it would otherwise have asked, whether the rules
+ * distribute the proof's *feeds*, is unsound for a read (jinaga-spec#88), and
+ * the comparison the sound rule needs was not published. jinaga 6.19.1
+ * publishes it, so the rule is asked now rather than deferred.
  *
- * A label bound by a match is left to `buildFeeds`, and a given the projection
- * does not name gets no feed, because it is not in the results. Conditions on
- * the given are not carried onto its feed: the question is about the fact, and
- * `confirms` does not read them either.
- */
-function projectedGivenFeeds(specification: Specification): Specification[] {
-    const projected = new Set(descendants(specification)
-        .flatMap(descendant => projectedLabels(descendant.projection)));
-    return specification.given
-        .filter(given => projected.has(given.label.name))
-        .map(given => ({
-            given: [{ label: given.label, conditions: [] }],
-            matches: [],
-            projection: { type: "fact" as const, label: given.label.name }
-        }));
-}
-
-/**
- * The two members of {@link ContentPolicy} that come from the rules the server
- * is configured with, as Phase 1 of #261 answers them.
- *
- * `distributes` is a black box in Phase 1: it asks the configured
- * `DistributionRules` whether this reader may have the results of the proof
- * they presented, which is what `POST /read` asks of the same rules today.
- * Phase 2 replaces it with rule proofs.
+ * **A server with no distribution rules shares no content.** `matches` reads
+ * the configured rules, and an empty set matches no proof, so every read is
+ * `forbidden`. That is jinaga-spec's answer, and it is the answer `distributes`
+ * already gave. It is not the convention `POST /read` follows, where no rules
+ * configured means no page is refused
+ * (`src/authorization/authorization-keystore.ts`): a reader of an object
+ * learns the bytes of a fact rather than which facts exist, so the two differ
+ * on purpose rather than by oversight.
  *
  * The hash and the size limit are not here. They are derived from the model
  * (#281), not from these rules, and nothing about them is configured
  * (Constitution, Article 2).
  */
-export class ConfiguredContentPolicy implements Pick<ContentPolicy, "mayCreate" | "distributes"> {
+export class ConfiguredContentPolicy
+    implements Pick<ContentPolicy, "mayCreate" | "matches" | "matchesNamed" | "admits"> {
+    private readonly rule: ContentReadRule;
+
     constructor(
-        private readonly authorization: ContentAuthorization
-    ) { }
+        private readonly authorization: CreationAuthorizer,
+        storage: Storage,
+        private readonly keystore: Keystore,
+        distributionRules: DistributionRules | null
+    ) {
+        this.rule = new ContentReadRule(storage, rulesOf(distributionRules));
+    }
 
     mayCreate(user: UserIdentity, fact: FactReference): Promise<boolean> {
         return this.authorization.mayCreate(user, fact);
     }
 
-    /**
-     * Whether the distribution rules send the results of this specification,
-     * read from these givens, to this user (RR-3).
-     *
-     * The specification is broken into feeds, as `POST /read` breaks the one
-     * it is given, and every feed must be distributable to this reader.
-     *
-     * **`buildFeeds` produces one feed per match, and a given is not a
-     * match.** A given the projection names is in the proof's results all the
-     * same, so the rules would be asked about everything the proof reaches
-     * except that fact. Two shapes reach it, and they are one defect:
-     *
-     * - `(d: Document) { } => d`, jinaga-spec's `content-fact-as-given`,
-     *   yields no feeds at all, and `canDistributeToAll` over no feeds
-     *   succeeds vacuously: every rule holds of every member of the empty
-     *   set.
-     * - A proof whose matches the rules do cover, carrying the content fact
-     *   beside them as a projected given, is admitted on those feeds while
-     *   nothing is asked about the fact itself. Its feed list is not empty, so
-     *   a fallback for the empty one does not reach it.
-     *
-     * Either way the proof yields the content key, on every store that holds
-     * the fact, to a reader the rules were never asked about.
-     *
-     * So the feeds the rules are asked about are `buildFeeds(specification)`
-     * **plus one feed per root given the projection names**, which asks
-     * whether the rules share that fact itself with this reader. Every fact in
-     * the proof's results is then either covered by a feed or not in the
-     * results, so there is no state left for a guard to reject (Constitution,
-     * Article 3). The rules answer each feed as they answer any other — a
-     * proof no rule covers is denied `no-matching-rule` — and a reader who may
-     * have the object proves it through a match, which gains no feed here and
-     * is answered exactly as before.
-     *
-     * A reader is admitted where the rules are silent, which is to say where
-     * no distribution rules are configured at all. That is what `POST /read`
-     * answers today for the same configuration, and it is the one place this
-     * method inherits rather than decides.
-     */
-    async distributes(
-        user: UserIdentity | null,
-        specification: Specification,
-        givens: FactReference[]
-    ): Promise<boolean> {
-        const proofs = [
-            ...buildFeeds(specification),
-            ...projectedGivenFeeds(specification)
-        ];
-        const namedStart = namedStartOf(specification, givens);
-        try {
-            await this.authorization.verifyDistribution(user, proofs, namedStart);
-            return true;
-        }
-        catch (error) {
-            if (error instanceof Forbidden) {
-                // Which rule refused, and why, is not carried out of here. A
-                // content read answers 403 with nothing about the object
-                // behind it (RR-5, SEC-5), so the reason has no reader.
-                return false;
-            }
-            throw error;
-        }
+    /** Whether some configured rule's share specification matches the proof (RR-3). */
+    matches(proof: Proof): boolean {
+        return this.rule.matches(proof);
     }
+
+    /** Whether some configured rule with a user query matches the proof. */
+    matchesNamed(proof: Proof): boolean {
+        return this.rule.matchesNamed(proof);
+    }
+
+    /**
+     * Whether some configured rule returns `key` to this reader through the
+     * proof (RR-3 and RR-4).
+     *
+     * A rule's user query yields facts, so the reader enters it as the fact
+     * their identity stands for. That fact is the keystore's, as it is for
+     * every other decision this server makes about a caller
+     * (`AuthorizationKeystore.mayCreate`), rather than derived a second way
+     * from the identity (Constitution, Article 2). An anonymous reader has
+     * none, and is named only by a rule that shares with everyone.
+     */
+    async admits(user: UserIdentity | null, key: FactReference, proof: Proof): Promise<boolean> {
+        const reader = user === null ? null : await this.readerFact(user);
+        return this.rule.admits(reader, key, proof);
+    }
+
+    private async readerFact(user: UserIdentity): Promise<FactReference> {
+        const fact = await this.keystore.getUserFact(user);
+        return { type: fact.type, hash: fact.hash };
+    }
+}
+
+/**
+ * The configured distribution rules, as the read rule reads them.
+ *
+ * `DistributionRules` carries each rule's feeds beside its specification. The
+ * read rule reads neither: it compares whole specifications, which is the
+ * point of jinaga-spec#88. No rules configured is an empty set, not an
+ * exemption.
+ */
+function rulesOf(distributionRules: DistributionRules | null): ContentDistributionRule[] {
+    return (distributionRules?.rules ?? []).map(rule => ({
+        share: rule.specification,
+        user: rule.user
+    }));
 }

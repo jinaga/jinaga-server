@@ -261,7 +261,6 @@ describe("Postgres read", () => {
                     E {
                         assignment: Project.Assignment [
                             assignment->project: Project = project
-                            assignment->user: Jinaga.User = user
                             !E {
                                 revoked: Project.Assignment.Revoked [
                                     revoked->assignment: Project.Assignment = assignment
@@ -295,7 +294,7 @@ describe("Postgres read", () => {
             `SELECT ` +
                 `f1.hash as hash1, f1.fact_id as id1, f1.data as data1, f1.date_learned as timestamp1, ` +
                 `f3.hash as hash3, f3.fact_id as id3, f3.data as data3, f3.date_learned as timestamp3, ` +
-                `f9.hash as hash9, f9.fact_id as id9, f9.data as data9, f9.date_learned as timestamp9 ` +
+                `f8.hash as hash8, f8.fact_id as id8, f8.data as data8, f8.date_learned as timestamp8 ` +
             `FROM public.fact f1 ` +
             `JOIN public.edge e1 ` +
                 `ON e1.predecessor_fact_id = f1.fact_id ` +
@@ -307,11 +306,11 @@ describe("Postgres read", () => {
                 `AND e2.role_id = $4 ` +
             `JOIN public.fact f3 ` +
                 `ON f3.fact_id = e2.successor_fact_id ` +
-            `JOIN public.edge e8 ` +
-                `ON e8.predecessor_fact_id = f3.fact_id ` +
-                `AND e8.role_id = $12 ` +
-            `JOIN public.fact f9 ` +
-                `ON f9.fact_id = e8.successor_fact_id ` +
+            `JOIN public.edge e7 ` +
+                `ON e7.predecessor_fact_id = f3.fact_id ` +
+                `AND e7.role_id = $9 ` +
+            `JOIN public.fact f8 ` +
+                `ON f8.fact_id = e7.successor_fact_id ` +
             `WHERE f1.fact_type_id = $1 AND f1.hash = $2 ` +
                 `AND NOT EXISTS (` +
                     `SELECT 1 ` +
@@ -332,22 +331,16 @@ describe("Postgres read", () => {
                     `FROM public.edge e5 ` +
                     `JOIN public.fact f6 ` +
                         `ON f6.fact_id = e5.successor_fact_id ` +
-                    `JOIN public.edge e6 ` +
-                        `ON e6.successor_fact_id = f6.fact_id ` +
-                        `AND e6.role_id = $10 ` +
-                    `JOIN public.fact f7 ` +
-                        `ON f7.fact_id = e6.predecessor_fact_id ` +
                     `WHERE e5.predecessor_fact_id = f3.fact_id AND e5.role_id = $7 ` +
-                        `AND f7.fact_type_id = $8 AND f7.hash = $9 ` +
                         `AND NOT EXISTS (` +
                             `SELECT 1 ` +
-                            `FROM public.edge e7 ` +
-                            `JOIN public.fact f8 ` +
-                                `ON f8.fact_id = e7.successor_fact_id ` +
-                            `WHERE e7.predecessor_fact_id = f6.fact_id AND e7.role_id = $11` +
+                            `FROM public.edge e6 ` +
+                            `JOIN public.fact f7 ` +
+                                `ON f7.fact_id = e6.successor_fact_id ` +
+                            `WHERE e6.predecessor_fact_id = f6.fact_id AND e6.role_id = $8` +
                         `)` +
                 `) ` +
-            `ORDER BY f3.fact_id ASC, f9.fact_id ASC`);
+            `ORDER BY f3.fact_id ASC, f8.fact_id ASC`);
     });
 
     it("should read time projection for a successor", () => {

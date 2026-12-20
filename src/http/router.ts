@@ -5,7 +5,6 @@ import {
     buildFeeds,
     computeObjectHash,
     Declaration,
-    DistributionDenialCode,
     FactEnvelope,
     FactManager,
     FactRecord,
@@ -34,11 +33,12 @@ import {
     UserIdentity,
     verifyEnvelopes
 } from "jinaga";
-import { CreationAuthorizer, DistributionIntersectionBranch, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
+import { CreationAuthorizer, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
 import { ContentService, Proof, RangeRequest, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
+import { ContentRateLimiter } from "./content-rate-limit";
 import { CsvMetadata } from "./csv-metadata";
 import { validateSpecificationForCsv } from "./csv-validator";
 import { PayloadTooLarge } from "./errors";
@@ -290,6 +290,61 @@ function postReadWithStreaming(
 }
 
 /**
+ * The path the content routes live under, relative to wherever a host mounts
+ * the handler. Stated here, once, because two parties have to agree on it: the
+ * router that mounts the routes, and the host that must keep its body parsers
+ * off them. A host that spelled it out itself would need editing whenever this
+ * library moved the route, which is the coupling Constitution Article 8 names.
+ * {@link exceptContentRoutes} derives the host's half from this.
+ */
+const contentRoutePrefix = "/content";
+
+/** The route, as both `put` and `setOptions` address it. */
+const contentRoute = `${contentRoutePrefix}/:factType/:factHash`;
+
+/** The read, as both `post` and `setOptions` address it (#283). */
+const contentReadRoute = `${contentRoute}/read`;
+
+function escapeForRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * A path pattern that matches every request except the content routes, for a
+ * host that mounts this handler at `mountPath`.
+ *
+ * Mount body parsers behind it:
+ *
+ * ```ts
+ * app.use(exceptContentRoutes("/jinaga"), express.json());
+ * app.use(exceptContentRoutes("/jinaga"), express.text());
+ * app.use("/jinaga", handler);
+ * ```
+ *
+ * The content routes read the request stream themselves, so a parser in front
+ * of one consumes the upload before the route sees it and the write is refused
+ * as a hash mismatch. The route does not try to recover a body that has
+ * already been read, so keeping the parsers off it is the host's part.
+ *
+ * **The pattern ignores case**, because Express matches routes
+ * case-insensitively by default. `PUT /JINAGA/CONTENT/...` reaches the content
+ * route, so it has to miss the parsers too; a case-sensitive exclusion lets
+ * exactly that request through to a consumed body. It also takes any run of
+ * slashes after the mount path, for the same reason: Express routes
+ * `/jinaga//content/...` to the content route too.
+ */
+export function exceptContentRoutes(mountPath: string): RegExp {
+    // A mount path of "/" or "" leaves the routes at the root, and a trailing
+    // slash would otherwise double up with the prefix's leading one.
+    const mounted = mountPath.endsWith("/") ? mountPath.slice(0, -1) : mountPath;
+    // Express reaches the content route through `/jinaga//content/...` as
+    // well as `/jinaga/content/...`, so the exclusion takes any run of
+    // slashes between the mount path and the prefix.
+    const prefix = escapeForRegExp(contentRoutePrefix.replace(/^\//, ""));
+    return new RegExp(`^(?!${escapeForRegExp(mounted)}/+${prefix}/)`, "i");
+}
+
+/**
  * `PUT /content/:factType/:factHash`.
  *
  * The route translates and nothing else (Constitution, Article 6): it reads
@@ -309,6 +364,10 @@ function postReadWithStreaming(
  * and may hold `/` or `+`. Express matches the route against the encoded path,
  * so an encoded `/` does not split a segment, and decodes the parameter after
  * it matches.
+ *
+ * Every answer is traced, by {@link traceContentWrite}. That is the operator's
+ * only record of a refused upload (NF-3), because the code otherwise goes to
+ * the client and nowhere else.
  */
 function putContent(service: ContentService): Handler {
     return (req, res, next) => {
@@ -330,7 +389,27 @@ function putContent(service: ContentService): Handler {
         // adds no buffer beyond one high-water mark and leaves backpressure
         // reaching the client, so the declared limit is still what bounds the
         // upload and nothing here buffers the body.
-        service.write(user, key, req.pipe(new PassThrough()))
+        const body = new PassThrough();
+        req.pipe(body);
+        // A client that disconnects mid-upload leaves `req` closed without
+        // ever emitting `end`, and `pipe` does not carry that to its
+        // destination: the pass-through would stay open, and the staging read
+        // would wait on it forever with its temporary file and descriptor
+        // still held. Destroying the pass-through is what ends that read, and
+        // the object store's own catch then abandons the write and removes the
+        // temp file (#275).
+        //
+        // Destroyed without an error, so there is no `error` event to go
+        // unhandled once the write has already returned — which is the case
+        // whenever the service stopped reading early and destroyed the
+        // pass-through itself, and a second destroy is then a no-op. The read
+        // sees a premature close either way.
+        req.on("close", () => {
+            if (!req.readableEnded) {
+                body.destroy();
+            }
+        });
+        service.write(user, key, body)
             .then(response => {
                 // Where the request did not reach its end, bytes of the
                 // upload are still to come and nothing will read them: the
@@ -352,11 +431,79 @@ function putContent(service: ContentService): Handler {
                 if (!req.readableEnded) {
                     res.set("Connection", "close");
                 }
+                traceContentWrite(user, key, response.code);
                 res.status(statusOf(response.code)).json({ code: response.code });
                 next();
             })
-            .catch(error => handleError(error, req, res, next));
+            .catch(error => {
+                // The same question the success path asks, of the same stream,
+                // for the same reason: a write that rejected before reading the
+                // body — a staging directory that cannot be created, a full
+                // disk — leaves the upload outstanding, and a keep-alive
+                // connection would read its remainder as the start of the next
+                // request. Only the answer differs, and `handleError` picks it.
+                if (!req.readableEnded) {
+                    res.set("Connection", "close");
+                }
+                handleError(error, req, res, next);
+            });
     };
+}
+
+/**
+ * A field as it may appear inside a one-line log message.
+ *
+ * A content key arrives percent-decoded off the request path, so a caller can
+ * put a newline in it: `PUT /content/Content.Document%0Acontent%20write:...`
+ * decodes to a type carrying a line break, and the trace line would then end
+ * mid-field with the rest of the caller's text beginning a line of its own.
+ * Every line this server writes about a refused upload would then sit beside
+ * lines the refused caller wrote, saying whatever they liked — `code=stored`
+ * among them. A record that the subject of the record can forge is not one.
+ *
+ * So every control character becomes a visible escape of its code point, and
+ * the escape character itself is escaped first, which keeps the mapping
+ * injective: no two fields render alike, and a reader can recover the original
+ * (Constitution, Article 4). Printable text is left exactly as it is, so an
+ * ordinary line reads as it always did.
+ */
+function lineSafe(value: string): string {
+    return value
+        .replace(/\\/g, "\\\\")
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, character =>
+            `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
+/**
+ * One line per content write: who asked, which key, and what they were told
+ * (NF-3).
+ *
+ * The outcome decides the level, so an operator reading at `warn` sees every
+ * upload that was refused or failed and none that succeeded. The codes that
+ * say the object is in hand are named here; every other code is a refusal of
+ * some kind, so the level follows from the pair rather than from a second list
+ * that would have to be extended alongside `ResponseCode`.
+ *
+ * **The object's bytes are never part of the line.** Nothing but the identity,
+ * the key and the code reaches it, and none of those is derived from the body.
+ * The key is the fact's own reference from the path, which the write answers
+ * about rather than reads.
+ *
+ * `anonymous` stands for a caller with no identity, spelled as the stream log
+ * lines above spell it, so one grep over a log finds both.
+ *
+ * Every field is escaped by {@link lineSafe}, because the key comes off the
+ * request path and a caller who could end this line could write the next one
+ * themselves.
+ */
+function traceContentWrite(user: UserIdentity | null, key: FactReference, code: string): void {
+    const line = `content write: user=${lineSafe(user?.id || "anonymous")} ` +
+        `key=${lineSafe(key.type)}/${lineSafe(key.hash)} code=${lineSafe(code)}`;
+    if (code === "stored" || code === "already_stored") {
+        Trace.info(line);
+    } else {
+        Trace.warn(line);
+    }
 }
 
 /**
@@ -366,7 +513,7 @@ function putContent(service: ContentService): Handler {
  * One `bytes` range is resolved: `bytes=a-b`, and the open-ended `bytes=a-`
  * whose end the object supplies. A suffix range, several ranges, a unit other
  * than bytes and a malformed value are all left unresolved, and the whole
- * object is served with 200 — which RFC 9110 §14.2 leaves a server free to do
+ * object is served with 200 - which RFC 9110 S14.2 leaves a server free to do
  * for any `Range` it does not honour. Neither a suffix range nor a multipart
  * answer is in #283, and a range this object cannot satisfy is not refused
  * here either: `ContentService.read` resolves it against the object, which is
@@ -395,11 +542,11 @@ function requestedRange(header: string | undefined): RangeRequest | undefined {
  * {@link putContent} does: it names the content key from the path, parses the
  * proof from the body, hands both to {@link ContentService.read}, and turns
  * the code that comes back into a status. The order in which a read reaches
- * its answer — RR-2 before RR-1, and `forbidden` before the index is
+ * its answer - RR-1 before the rules, and `forbidden` before the index is
  * consulted, so a refused reader cannot tell a stored object from a missing
- * one (RR-5, SEC-5) — is stated once, in the service. An absent identity is
- * not screened out here: it reaches the service as `null`, which is the
- * `unauthenticated` answer RR-2 states.
+ * one (RR-5, SEC-5) - is stated once, in the service. An absent identity is
+ * not screened out here: it reaches the service as `null`, and which answer a
+ * reader with no token gets is the rules' to give (jinaga-spec#118).
  *
  * `factHash` arrives percent-encoded, because a content key's hash is base64
  * and may hold `/` or `+`. Express matches the route against the encoded path,
@@ -407,8 +554,8 @@ function requestedRange(header: string | undefined): RangeRequest | undefined {
  * it matches.
  *
  * Every refusal is a JSON `{ code }` and carries nothing else, so the two
- * `forbidden` answers — one for a stored object and one for a fact that holds
- * none — are the same bytes. The headers below are set on an answer that
+ * `forbidden` answers - one for a stored object and one for a fact that holds
+ * none - are the same bytes. The headers below are set on an answer that
  * carries the object and on no other.
  */
 function postContentRead(
@@ -437,12 +584,12 @@ function postContentRead(
                 proof = proofOf(knownFacts, parseTextBody(req));
             } catch (error) {
                 // A body this server cannot parse reaches the service as no
-                // proof at all, and the service answers it after RR-2, so a
-                // caller with no identity is told that first. The parser's
-                // message names the offending text and is traced rather than
-                // returned: the body of a content answer is the code, and a
-                // message on one of the two 400s would make a second shape
-                // for one meaning.
+                // proof at all, and the service answers it: RR-1 is the first
+                // question a read asks, so a body that is not a proof is a
+                // bad request whoever sent it. The parser's message names the
+                // offending text and is traced rather than returned: the body
+                // of a content answer is the code, and a message on one of the
+                // two 400s would make a second shape for one meaning.
                 Trace.warn(
                     `A content read body did not parse as a proof: ` +
                     `${error instanceof Error ? error.message : String(error)} ` +
@@ -515,14 +662,74 @@ function postContentRead(
     };
 }
 
+/**
+ * The bucket a content request spends a token from.
+ *
+ * An identity is a provider and an id, and two providers may each issue the
+ * same id, so a bucket is named by both rather than by the id alone. A caller
+ * with no identity has none to name, so everyone sharing a remote address
+ * shares a bucket: `req.ip` is the address Express resolves under the host's
+ * own `trust proxy` setting, which is where a host behind a proxy states it
+ * once instead of again here.
+ *
+ * The parts are encoded rather than joined with a separator, so the mapping
+ * from caller to bucket is injective (Constitution, Article 4). Joining on a
+ * character an id may itself contain would not be: a provider `a` issuing the
+ * id `b:c` and a provider `a:b` issuing the id `c` both read as `user:a:b:c`,
+ * and two distinct callers would then spend from one bucket, which is exactly
+ * the per-caller limit failing. Encoding also keeps the identity namespace
+ * clear of the address one, so no identity ever lands in the bucket an
+ * address holds.
+ */
+function contentRateLimitKey(user: UserIdentity | null, req: Request): string {
+    return user === null
+        ? JSON.stringify(["ip", req.ip ?? "unknown"])
+        : JSON.stringify(["user", user.provider, user.id]);
+}
+
+/**
+ * Refuses a content request whose caller has spent their tokens, before the
+ * request reaches the service (NF-3).
+ *
+ * It answers **before** {@link ContentService.write} runs, so a throttled
+ * request reveals nothing about the key: not whether this replica holds the
+ * fact, not whether the fact bears content, and not whether its object is
+ * already stored. That is also why it decides nothing about authorization —
+ * the order in which a write reaches its answer stays in the service
+ * (Constitution, Article 6), and the limiter sits ahead of all of it.
+ *
+ * The 429 carries `Retry-After` and no `{ code }` body. jinaga-spec's `Code`
+ * has no rate-limit code, so there is none to send, and inventing one here
+ * would put a second vocabulary beside the one the service answers in.
+ *
+ * `Connection: close` under the same rule the write's other early answers use:
+ * a request refused before its body was read leaves the upload outstanding,
+ * and a keep-alive connection would read the remainder as the start of the
+ * next request.
+ *
+ * Mounted only where a limit is configured, so an unlimited server runs no
+ * limiter rather than one that admits everything.
+ */
+function limitContentRate(limiter: ContentRateLimiter): Handler {
+    return (req, res, next) => {
+        const user = serializeUserIdentity(<RequestUser>(req as any).user);
+        const retryAfter = limiter.take(contentRateLimitKey(user, req));
+        if (retryAfter === undefined) {
+            next();
+            return;
+        }
+        if (!req.readableEnded) {
+            res.set("Connection", "close");
+        }
+        res.set("Retry-After", String(retryAfter));
+        res.status(429).end();
+    };
+}
+
 // The facts a registered feed starts from, in the order its specification
 // declares its givens, which is the order the storage layer expects.
 function startReferences(feedDefinition: FeedObject): FactReference[] {
     return feedDefinition.feed.given.map(g => feedDefinition.namedStart[g.label.name]);
-}
-
-function subscriptionOwnerKey(userIdentity: UserIdentity | null): string | null {
-    return userIdentity ? `${userIdentity.provider}|${userIdentity.id}` : null;
 }
 
 function serializeUserIdentity(user: RequestUser | null): UserIdentity | null {
@@ -625,15 +832,6 @@ export interface RequestUser {
 
 export class HttpRouter {
     handler: Handler;
-    // Map from feed hash → owning user key, for feeds the server cleared
-    // via intersection. The cached spec self-filters by the lifted auth
-    // condition (the requesting user's fact is baked into start), so it
-    // is safe to skip the per-query distribution check — but ONLY for
-    // the same user who originally requested the subscription. Another
-    // authenticated user who somehow obtained the hash must go through
-    // the normal authorization.feed path, which will deny their request
-    // since the intersected spec is not authorizable in its own right.
-    private intersectedFeedOwners = new Map<string, string | null>();
 
     constructor(
         private factManager: FactManager,
@@ -654,7 +852,16 @@ export class HttpRouter {
         // `src/index.ts`: inserting a parameter ahead of an optional one that
         // consumers already pass would silently bind their `FeedAccounting`
         // to this and leave `feedUsage` on its default.
-        private contentService?: ContentService
+        private contentService?: ContentService,
+        /**
+         * How fast one caller may make content requests (NF-3), where this
+         * server is configured with a limit. Absent, content requests are not
+         * limited: no limiter is mounted at all, so there is no unlimited
+         * state of a bucket to represent (Constitution, Article 1).
+         *
+         * After `contentService`, for the reason stated on it.
+         */
+        private contentRateLimiter?: ContentRateLimiter
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
@@ -698,11 +905,21 @@ export class HttpRouter {
         // `Authorization` header is refused at the preflight and never
         // reaches the service.
         if (this.contentService) {
-            router.put('/content/:factType/:factHash', applyAllowOrigin, putContent(this.contentService));
-            this.setOptions(router, '/content/:factType/:factHash')
+            // The limiter goes between the CORS header and the write, so a
+            // throttled upload still carries `Access-Control-Allow-Origin` —
+            // a browser cannot read a 429 it is not allowed to see — and still
+            // answers before the service runs. The `OPTIONS` preflight below
+            // is deliberately not limited: it carries no identity to spend a
+            // token for, and refusing one would stop the upload it describes
+            // from ever being sent.
+            const content: Handler[] = this.contentRateLimiter
+                ? [limitContentRate(this.contentRateLimiter), putContent(this.contentService)]
+                : [putContent(this.contentService)];
+            router.put(contentRoute, applyAllowOrigin, ...content);
+            this.setOptions(router, contentRoute)
                 .intendedForPut()
                 .returningContent();
-            router.post('/content/:factType/:factHash/read', applyAllowOrigin, postContentRead(
+            router.post(contentReadRoute, applyAllowOrigin, postContentRead(
                 this.contentService,
                 user => this.getKnownFacts(user),
                 (knownFacts, input) => this.proofOf(knownFacts, input)));
@@ -711,7 +928,7 @@ export class HttpRouter {
             // itself the same way. It needs the preflight for the same reason
             // the upload does: a reader carrying an `Authorization` header is
             // refused before the request is ever made without it.
-            this.setOptions(router, '/content/:factType/:factHash/read')
+            this.setOptions(router, contentReadRoute)
                 .intendedForPost('text/plain')
                 .returningContent();
         }
@@ -894,22 +1111,21 @@ export class HttpRouter {
                 [g.label.name]: start[index]
             }), {} as ReferencesByName);
 
-            // Resolve distribution. When the user is not authorized for the
-            // original spec but the distribution rules can rewrite it via
-            // intersection (jinaga.js#130), accept the subscription with
-            // empty results and let the inverse engine activate it later.
+            // Accept the subscription whatever the rules say about it today,
+            // and report what they say. Even when no rule applies at all, the
+            // per-page check inside streamFeed / feed answers "denied" and
+            // keeps the stream alive, so the client can be served the moment a
+            // rule names it. Failing /feeds here would force the client onto a
+            // re-subscribe poll loop.
             //
-            // Even when no rule applies at all, accept the subscription:
-            // the per-query distribution check inside streamFeed /
-            // feed returns "denied" and keeps the stream alive so the
-            // client can be notified the moment the authorizing fact
-            // arrives. Failing /feeds here would force the client to
-            // re-subscribe on a poll loop.
+            // The subscription registers the specification's own feeds. The
+            // reader is not part of them, and nothing about this decision
+            // reaches the page read: every page of every feed is read through
+            // `feedWithDistribution`, which checks that page for the reader
+            // who asks for it (issue #333).
             const userIdentity = serializeUserIdentity(user);
-            const intersectResult = await this.authorization.verifyDistributionOrIntersect(userIdentity, specification, namedStart);
-            let branches: DistributionIntersectionBranch[];
-            let intersected: boolean;
-            if (intersectResult.type === "denied") {
+            const distribution = await this.authorization.decideDistribution(userIdentity, specification, namedStart);
+            if (distribution.decision === "denied") {
                 // Structured, dashboard-observable signal that a feed was
                 // registered without an applicable distribution rule (issue
                 // #168 S3). The metric name is stable so a backend sees
@@ -919,93 +1135,32 @@ export class HttpRouter {
                 // distinguishable from auth states (principal-excluded /
                 // not-authenticated) in CI and dashboards without grepping
                 // logs. The human-readable line is retained for correlation.
-                Trace.metric("distribution.unmatched", { [intersectResult.code]: 1 });
-                Trace.warn(`/feeds accepting spec without applicable distribution rule (${intersectResult.code}): ${intersectResult.reason}`);
-                branches = [{ start, specification }];
-                intersected = false;
-            } else {
-                branches = intersectResult.branches;
-                intersected = branches.length !== 1 || branches[0].specification !== specification;
+                Trace.metric("distribution.unmatched", { [distribution.code]: 1 });
+                Trace.warn(`/feeds accepting spec without applicable distribution rule (${distribution.code}): ${distribution.reason}`);
             }
 
             // Classify the spec's distribution decision once; it applies to
             // every feed hash the spec produces (issue #168 S1). Registration
             // and keep-alive are unchanged — reactive and denied feeds are
             // still accepted and served exactly as before; this only reports
-            // the decision. `reactive` is authorized-via-intersection: denied
-            // now, self-heals when the authorizing fact arrives.
+            // the decision.
             //
-            // S2: the decision is recomputed from verifyDistributionOrIntersect
-            // on every POST /feeds — it is NOT cached by feed hash — so a
-            // repeated request always returns the correct *per-user* decision.
-            // This matters because a non-intersected feed hash is shared across
-            // users (it excludes the requester's identity): the same hash is
+            // S2: the decision is recomputed on every POST /feeds — it is NOT
+            // cached by feed hash — so a repeated request always returns the
+            // correct *per-user* decision. A feed hash is shared across users,
+            // since it excludes the requester's identity: the same hash is
             // `authorized` for a permitted user and `denied` for another, and
-            // a `reactive` decision becomes `authorized` once the authorizing
-            // fact arrives. Caching the FeedDecision by hash would leak one
-            // user's decision to another. addFeeds stays idempotent on the
-            // hash; only the classification is per-request.
-            let decision: FeedDecision["decision"];
-            let decisionCode: DistributionDenialCode | undefined;
-            let decisionReason: string;
-            if (intersectResult.type === "denied") {
-                decision = "denied";
-                decisionCode = intersectResult.code;
-                decisionReason = intersectResult.reason;
-            } else if (intersected) {
-                decision = "reactive";
-                decisionCode = intersectResult.denial?.code;
-                decisionReason = intersectResult.denial?.reason
-                    ?? "Authorized via intersection; awaiting the authorizing fact.";
-            } else {
-                decision = "authorized";
-                decisionCode = undefined;
-                decisionReason = "Distribution authorized.";
-            }
-
-            const ownerKey = subscriptionOwnerKey(userIdentity);
-            const feedHashes: string[] = [];
-            const decisions: FeedDecision[] = [];
-            for (const branch of branches) {
-                const branchNamedStart = branch.specification.given.reduce((map, g, index) => ({
-                    ...map,
-                    [g.label.name]: branch.start[index]
-                }), {} as ReferencesByName);
-                const branchFeeds = buildFeeds(branch.specification);
-                const branchHashes = this.feedCache.addFeeds(branchFeeds, branchNamedStart);
-                feedHashes.push(...branchHashes);
-                for (const hash of branchHashes) {
-                    decisions.push({
-                        feed: hash,
-                        decision,
-                        ...(decisionCode !== undefined ? { code: decisionCode } : {}),
-                        reason: decisionReason
-                    });
-                }
-                if (intersected) {
-                    for (const hash of branchHashes) {
-                        // Bind the hash to its owner so a different
-                        // authenticated user who obtains it cannot reuse
-                        // the cached spec — which carries the original
-                        // owner's user fact in its start — to fetch
-                        // facts authorized for that owner.
-                        //
-                        // The map allows only one owner per hash, which
-                        // relies on the invariant that intersected specs
-                        // bind the requesting user's fact into start —
-                        // making the hash user-specific. If two distinct
-                        // owners ever collide on the same hash, that
-                        // invariant has broken in intersectForSubscribe;
-                        // warn so we notice instead of silently
-                        // overwriting.
-                        const existing = this.intersectedFeedOwners.get(hash);
-                        if (existing !== undefined && existing !== ownerKey) {
-                            Trace.warn(`Intersected feed hash ${hash} re-bound from owner ${existing} to ${ownerKey}; intersection invariant may be broken`);
-                        }
-                        this.intersectedFeedOwners.set(hash, ownerKey);
-                    }
-                }
-            }
+            // a `reactive` decision becomes `authorized` once a rule names the
+            // reader. Caching the FeedDecision by hash would leak one user's
+            // decision to another. addFeeds stays idempotent on the hash; only
+            // the classification is per-request.
+            const feedHashes = this.feedCache.addFeeds(buildFeeds(specification), namedStart);
+            const decisions: FeedDecision[] = feedHashes.map(hash => ({
+                feed: hash,
+                decision: distribution.decision,
+                ...(distribution.code !== undefined ? { code: distribution.code } : {}),
+                reason: distribution.reason
+            }));
 
             return {
                 feeds: feedHashes,
@@ -1028,16 +1183,9 @@ export class HttpRouter {
         const keys = feedKeys(feedDefinition);
         const startedAt = Date.now();
         try {
-            const cachedOwner = this.intersectedFeedOwners.get(feedHash);
-            const requesterOwner = subscriptionOwnerKey(userIdentity);
-            if (cachedOwner !== undefined && cachedOwner === requesterOwner) {
-                const feed = await this.authorization.feedPreVerified(userIdentity, specification, start, bookmark);
-                return { type: "success", feed };
-            }
-            // For everyone else (different user, anonymous mismatch, or a
-            // non-intersected hash) go through the normal distribution-checked
-            // path. A "denied" result means the streaming / polling caller
-            // serves an empty page and keeps the subscription alive.
+            // One path, for every reader of every feed. A "denied" result
+            // means the streaming / polling caller serves an empty page and
+            // keeps the subscription alive.
             return await this.authorization.feedWithDistribution(userIdentity, specification, start, bookmark);
         }
         finally {
@@ -1134,7 +1282,10 @@ export class HttpRouter {
             bookmark,
             connectionId,
             this.feedStreamConfig,
-            this.feedUsage
+            this.feedUsage,
+            // What can change this reader's standing under the rules, so a
+            // refused page is retried when it does (issue #333).
+            this.authorization.distributionUserFactTypes()
         );
 
         stream.done(() => session.dispose());
@@ -1175,14 +1326,14 @@ export class HttpRouter {
      * One format serves both (Constitution, Article 4). A client that can
      * subscribe to a feed can prove a content read with the same text, so
      * there is not a second way to say the same thing, and the parser's own
-     * refusals — a duplicate name, a disconnected specification — are the
+     * refusals - a duplicate name, a disconnected specification - are the
      * refusals here too.
      *
      * Only parsing happens here, and it reads nothing but `input`, so
      * everything it throws is about the text a reader sent. Whether the proof
-     * is one this replicator can reason about is RR-1, and whether it yields
-     * the content fact is RR-4; `ContentService` asks both, and neither is
-     * restated.
+     * is one this replicator can reason about is RR-1, and whether the rules
+     * return the key through it is RR-3 and RR-4; `ContentService` asks both,
+     * and neither is restated.
      *
      * The whole body has to be the proof. A proof decides what a reader may
      * have, so text after it that nothing reads would let a reader believe
@@ -1441,8 +1592,13 @@ function toSaveAuthorizationError(error: any, envelopes: FactEnvelope[]): any {
 // message names no particular parser; the single-content-type entry points
 // keep the specific hint they have always given.
 const MISSING_BODY = 'The request body is empty or could not be read. Ensure that the body parser for this Content-Type is registered.';
-const MISSING_JSON_BODY = 'Ensure that you have called app.use(express.json()).';
-const MISSING_TEXT_BODY = 'Expected Content-Type text/plain. Ensure that you have called app.use(express.text()).';
+// A host that registers no parser gets a body it cannot read; a host that
+// registers one over the content routes gets the opposite problem, because
+// those routes read the request stream themselves and a parser would have
+// consumed it first (#282). Both ends of that are the host's to fix, so both
+// are named here.
+const MISSING_JSON_BODY = 'Ensure that you have called app.use(express.json()), and that it does not cover the content routes, which read their own body.';
+const MISSING_TEXT_BODY = 'Expected Content-Type text/plain. Ensure that you have called app.use(express.text()), and that it does not cover the content routes, which read their own body.';
 
 // A request body that fails to parse is a client error. Both this module's
 // parseString and jinaga's message parsers signal that by throwing

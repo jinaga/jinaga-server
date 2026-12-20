@@ -17,51 +17,47 @@ import {
     Trace,
     UserIdentity,
     buildFeeds,
-    factReferenceEquals
+    factReferenceEquals,
+    getAllFactTypes
 } from "jinaga";
 
-export interface DistributionIntersectionBranch {
-    start: FactReference[];
-    specification: Specification;
-}
-
-// The engine failure that made a subscription reactive (authorized via
-// intersection) or denied. Carried so POST /feeds can report the structured
-// per-feed decision (issue #168 S1) without recomputing distribution.
-export interface DistributionDenial {
-    reason: string;
-    code: DistributionDenialCode;
-}
-
-export type DistributionBranchesResult =
-    // Pass-through authorized when `denial` is absent; authorized-via-
-    // intersection (reactive) when `denial` carries the engine failure that
-    // triggered the intersection.
-    | { type: "success"; branches: DistributionIntersectionBranch[]; denial?: DistributionDenial }
-    | { type: "denied"; reason: string; code: DistributionDenialCode };
+/**
+ * The decision `POST /feeds` reports for a specification (issue #168 S1).
+ *
+ * It is derived from the same per-feed check every page read runs, and from
+ * nothing else: `reactive` is the engine's `principal-excluded`, which says
+ * that a rule's shape matches the specification but no rule names this reader
+ * yet, so a later save can bring them in. Every other denial code is `denied`.
+ * An anonymous reader is therefore never `reactive`: `not-authenticated`
+ * means no user is logged in, and no save changes which rules name nobody.
+ */
+export type FeedDistributionDecision =
+    | { decision: "authorized"; reason: string; code?: undefined }
+    | { decision: "reactive"; reason: string; code: DistributionDenialCode }
+    | { decision: "denied"; reason: string; code: DistributionDenialCode };
 
 export type FeedResult =
     | { type: "success"; feed: FactFeed }
     | { type: "denied"; reason: string };
 
 export interface SubscriptionAuthorizer {
-    verifyDistributionOrIntersect(
+    decideDistribution(
         userIdentity: UserIdentity | null,
         specification: Specification,
         namedStart: ReferencesByName
-    ): Promise<DistributionBranchesResult>;
-    feedPreVerified(
-        userIdentity: UserIdentity | null,
-        specification: Specification,
-        start: FactReference[],
-        bookmark: string
-    ): Promise<FactFeed>;
+    ): Promise<FeedDistributionDecision>;
     feedWithDistribution(
         userIdentity: UserIdentity | null,
         specification: Specification,
         start: FactReference[],
         bookmark: string
     ): Promise<FeedResult>;
+    /**
+     * The fact types a distribution rule's user specification reads, at any
+     * depth. A save that carries one of them can change which rules name a
+     * reader, so it is what wakes a subscription whose last page was refused.
+     */
+    distributionUserFactTypes(): string[];
 }
 
 /**
@@ -87,21 +83,13 @@ export interface CreationAuthorizer {
 import { instanceKey } from "../feeds/feed-identity";
 import { Keystore } from "../keystore";
 import { DistributedFactCache } from "./distributed-fact-cache";
+import { projectsOutputs } from "./read-projection";
 
 function factKey(reference: FactReference): string {
     return `${reference.type}:${reference.hash}`;
 }
 
-/**
- * The start facts of a read, by the given label each one binds, as every
- * check that reads the distribution rules needs them.
- *
- * Exported because the content policy asks those rules about a read's own
- * proof (`src/content/content-policy.ts`), and the pairing of a
- * specification's givens with the facts a caller supplied is one derivation,
- * not two.
- */
-export function namedStartOf(specification: Specification, start: FactReference[]): ReferencesByName {
+function namedStartOf(specification: Specification, start: FactReference[]): ReferencesByName {
     return specification.given.reduce((map, given, index) => ({
         ...map,
         [given.label.name]: start[index]
@@ -141,6 +129,8 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
     // (issue #187). Merging the identical ones leaves one read per feed
     // instance and bookmark.
     private feedReadsInFlight: Map<string, Promise<FactFeed>> = new Map();
+    // The answer `distributionUserFactTypes` returns, computed on first ask.
+    private userFactTypes: string[] | null = null;
 
     constructor(
         private factManager: FactManager,
@@ -149,7 +139,10 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         // Kept, not only given to the engine: `mayCreate` asks the rules
         // directly, because the engine cannot be asked about a stored fact.
         private authorizationRules: AuthorizationRules | null,
-        distributionRules: DistributionRules | null
+        // Kept, not only given to the engine: `distributionUserFactTypes`
+        // reads each rule's user specification, which the engine does not
+        // expose.
+        private distributionRules: DistributionRules | null
     ) {
         this.authorizationEngine = authorizationRules &&
             new AuthorizationEngine(authorizationRules, store);
@@ -171,12 +164,31 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async read(userIdentity: UserIdentity | null, start: FactReference[], specification: Specification) {
         if (this.distributionEngine) {
+            // Break the specification into feeds and check distribution.
+            const feeds = buildFeeds(specification);
+            // Two checks read the specification alone, so they run before the
+            // user fact is resolved and before any store read. Their refusal
+            // is the same for every reader and reveals nothing about what this
+            // replica holds (#321).
+            //
+            // `canDistributeToAll` fails only when some feed fails, so a
+            // specification that builds no feed passed it with no rule asked.
+            if (feeds.length === 0) {
+                throw new Forbidden("The specification has no feeds, so no distribution rule governs what it returns.");
+            }
+            // A feed is built only for a match that finds successors, so a
+            // projection can name a fact no feed delivers: a given, a label
+            // the matches equate with one, or one reached by walking to a
+            // predecessor. `projectsOutputs` is the check jinaga-spec proves
+            // admits only a fact bound to a label that is not an input, or an
+            // ancestor of one.
+            if (!projectsOutputs(specification)) {
+                throw new Forbidden("The specification projects a fact that no feed delivers.");
+            }
             const userReference: FactReference | null = userIdentity
                 ? await this.keystore.getUserFact(userIdentity)
                 : null;
             const namedStart = namedStartOf(specification, start);
-            // Break the specification into feeds and check distribution.
-            const feeds = buildFeeds(specification);
             const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
             if (canDistribute.type === "failure") {
                 throw new Forbidden(canDistribute.reason);
@@ -211,25 +223,6 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             return { type: "success", feed: factFeed };
         }
         return { type: "success", feed: await this.feedOnce(specification, start, bookmark) };
-    }
-
-    async feedPreVerified(userIdentity: UserIdentity | null, specification: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
-        // Caller has already established that this feed is safe to serve
-        // (e.g. produced by intersectForSubscribe — the spec lifts its own
-        // authorization condition into the matches and therefore self-
-        // filters). Skip the redundant per-query distribution check, but
-        // keep tracking the returned references so /load stays consistent.
-        const factFeed = await this.feedOnce(specification, start, bookmark);
-        if (this.distributionEngine) {
-            const userReference: FactReference | null = userIdentity
-                ? await this.keystore.getUserFact(userIdentity)
-                : null;
-            const factReferences = factFeed.tuples
-                .flatMap(tuple => tuple.facts)
-                .filter((value, index, self) => self.findIndex(factReferenceEquals(value)) === index);
-            this.distributedFacts.add(factReferences, userReference);
-        }
-        return factFeed;
     }
 
     /**
@@ -330,25 +323,20 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
      *
      * `AuthorizationRules` is the one place that decides who may create a
      * fact (Constitution, Article 2), so this method keeps no list of writers
-     * of its own and derives its answer from the configured rules alone. Two
-     * things about how it asks make the answer be about U:
+     * of its own and derives its answer from the configured rules alone.
      *
-     * - **U's key is the only candidate.** A rule's authorized population is
-     *   the intersection of the available keys with the keys the rule
-     *   projects, so a candidate set of exactly U's key means a non-empty
-     *   population names U.
-     * - **The stored signatures are dropped.** A specification rule adds
-     *   every key that signed the envelope to the available keys
-     *   (`authorizationRules.ts:304`). F's stored envelope carries the
-     *   signature of whoever did create it, so passing it would answer "may
-     *   F's signer create it", which is a question whose answer is already
-     *   known.
+     * One mechanism makes the answer be about U: the authorized population is
+     * tested for U's key. A rule's population is the intersection of the
+     * available keys with the keys the rule projects, and the available keys
+     * are the candidates plus every key that signed the envelope
+     * (`authorizationRules.ts:304`). So a non-empty population can name U or
+     * F's signer, and the membership test below is what asks about U.
      *
-     * Those two are jointly, not individually, load-bearing: with the
-     * signatures dropped, a non-empty population can only be U, and with the
-     * population tested against U's key, a stray signature cannot admit its
-     * signer. Either alone gives the right answer today, and each is kept
-     * because it states a different half of the question.
+     * F's stored envelope is therefore passed to the rules as the store
+     * returned it, signatures included. Dropping them would leave U as the
+     * only available key, making a non-empty population mean "U is
+     * authorized" a second time, and two representations of one meaning drift
+     * (Constitution, Article 4).
      *
      * The rules are evaluated on the store as it is now, and the store holds
      * F. A rule whose negative existential F itself satisfies therefore
@@ -369,19 +357,17 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             ? [ userFact.fields.publicKey ]
             : [];
         const envelopes = await this.store.load([fact]);
-        const record = envelopes
-            .map(envelope => envelope.fact)
-            .find(factReferenceEquals(fact));
-        if (record === undefined) {
+        const envelope = envelopes
+            .find(candidate => factReferenceEquals(fact)(candidate.fact));
+        if (envelope === undefined) {
             // This replica does not hold the fact, so there is no record for
             // the rules to read and no creation to admit. A caller that has
             // already established the fact is here (RW-2) never reaches this.
             return false;
         }
-        // The envelope carries the record and no signatures, and it is also
-        // the only fact the rule's head is given: everything else it needs,
-        // the fact's predecessors included, the rules load from the store.
-        const envelope: FactEnvelope = { fact: record, signatures: [] };
+        // The stored envelope is the only fact the rule's head is given:
+        // everything else it needs, the fact's predecessors included, the
+        // rules load from the store.
         try {
             const population = await this.authorizationRules
                 .getAuthorizedPopulationForEnvelope(candidateKeys, envelope, [ envelope ], this.store);
@@ -421,14 +407,21 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         }
     }
 
-    async verifyDistributionOrIntersect(
+    /**
+     * What `POST /feeds` reports about this reader and this specification.
+     *
+     * This decides nothing a page read then relies on: every page of every
+     * feed is still read through {@link feedWithDistribution}, which checks
+     * that page on its own. So this asks the same question the page check
+     * asks, and reports its answer (Constitution, Article 2).
+     */
+    async decideDistribution(
         userIdentity: UserIdentity | null,
         specification: Specification,
         namedStart: ReferencesByName
-    ): Promise<DistributionBranchesResult> {
-        const start = specification.given.map(g => namedStart[g.label.name]);
+    ): Promise<FeedDistributionDecision> {
         if (!this.distributionEngine) {
-            return { type: "success", branches: [{ start, specification }] };
+            return { decision: "authorized", reason: "No distribution rules are configured." };
         }
         const userReference: FactReference | null = userIdentity
             ? await this.keystore.getUserFact(userIdentity)
@@ -436,19 +429,29 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         const targetFeeds = buildFeeds(specification);
         const canDistribute = await this.distributionEngine.canDistributeToAll(targetFeeds, namedStart, userReference);
         if (canDistribute.type === "success") {
-            return { type: "success", branches: [{ start, specification }] };
+            return { decision: "authorized", reason: "Distribution authorized." };
         }
-        // Preserve the structured engine failure so the caller can classify
-        // the feed (issue #168 S1). `canDistribute` is narrowed to a failure
-        // here, so `code`/`reason` are available.
-        const denial: DistributionDenial = { reason: canDistribute.reason, code: canDistribute.code };
-        const result = await this.distributionEngine.intersectForSubscribe(start, specification, userReference);
-        if (!result.intersected) {
-            return { type: "denied", reason: denial.reason, code: denial.code };
+        if (canDistribute.code === "principal-excluded") {
+            return { decision: "reactive", reason: canDistribute.reason, code: canDistribute.code };
         }
-        // Authorized via intersection: the spec is denied for this user right
-        // now (denial carries why) but self-heals once the authorizing fact
-        // arrives. The router reports this as `reactive`.
-        return { type: "success", branches: result.branches, denial };
+        return { decision: "denied", reason: canDistribute.reason, code: canDistribute.code };
+    }
+
+    /**
+     * The fact types a distribution rule's user specification reads, at any
+     * depth.
+     *
+     * Derived from the configured rules and from nothing else (Constitution,
+     * Article 2), and derived once: the rules do not change for the life of
+     * this instance, so a second list kept per connection would be the same
+     * answer written twice.
+     */
+    distributionUserFactTypes(): string[] {
+        if (this.userFactTypes === null) {
+            const types = (this.distributionRules?.rules ?? [])
+                .flatMap(rule => rule.user === null ? [] : getAllFactTypes(rule.user));
+            this.userFactTypes = Array.from(new Set(types));
+        }
+        return this.userFactTypes;
     }
 }

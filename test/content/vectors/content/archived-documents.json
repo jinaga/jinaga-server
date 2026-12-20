@@ -1,0 +1,159 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    e: Document [\n        e->archive: Archive->group: Group = g\n        e = d\n    ]\n} => e\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}],
+   "new": [100, 101, 102, 1, 2, 40, 41],
+   "idsUnique": true,
+   "closed": true},
+  {"save":
+   [{"type": "Group", "predecessors": [{"role": "owner", "id": 100}], "id": 4},
+    {"type": "Group", "predecessors": [{"role": "owner", "id": 101}], "id": 5},
+    {"type": "Document",
+     "predecessors":
+     [{"role": "primary", "id": 4}, {"role": "secondary", "id": 5}],
+     "id": 15},
+    {"type": "Archive", "predecessors": [{"role": "group", "id": 4}], "id": 6},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 4}, {"role": "archive", "id": 6}],
+     "id": 16},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 5}, {"role": "archive", "id": 6}],
+     "id": 17}],
+   "new": [4, 5, 15, 6, 16, 17],
+   "idsUnique": true,
+   "closed": true},
+  {"write": {"user": 100, "key": 16, "bytes": "report"},
+   "expected": {"status": 201, "code": "stored"}},
+  {"write": {"user": 101, "key": 17, "bytes": "stray"},
+   "expected": {"status": 201, "code": "stored"}},
+  {"read": {"user": 100, "key": 16, "givens": [4]},
+   "expected": {"status": 200, "code": "ok", "bytes": "report"}},
+  {"read": {"user": 101, "key": 16, "givens": [4]},
+   "expected": {"status": 403, "code": "forbidden"}},
+  {"read": {"user": 100, "key": 17, "givens": [4]},
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "e"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]},
+   {"unknown": {"type": "Document", "name": "e"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft":
+      [{"predecessorType": "Archive", "name": "archive"},
+       {"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"},
+     {"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "d"}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "RR-3, RR-4, T7",
+ "policy":
+ {"writers":
+  [{"user": 100, "fact": 10},
+   {"user": 100, "fact": 12},
+   {"user": 100, "fact": 13},
+   {"user": 100, "fact": 14},
+   {"user": 100, "fact": 19},
+   {"user": 100, "fact": 20},
+   {"user": 100, "fact": 21},
+   {"user": 101, "fact": 11},
+   {"user": 100, "fact": 15},
+   {"user": 100, "fact": 16},
+   {"user": 101, "fact": 17},
+   {"user": 100, "fact": 23},
+   {"user": 101, "fact": 24},
+   {"user": 101, "fact": 25},
+   {"user": 100, "fact": 26}],
+  "rules":
+  [{"userText":
+    "(g: Group) {\n    u: Jinaga.User [\n        u = g->owner: Jinaga.User\n    ]\n} => u\n",
+    "user":
+    {"projection": {"type": "fact", "label": "u"},
+     "matches":
+     [{"unknown": {"type": "Jinaga.User", "name": "u"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+         "rolesLeft": [],
+         "labelRight": "g"}]}],
+     "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+    "shareText":
+    "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n    e: Document [\n        e->archive: Archive->group: Group = g\n        e = d\n    ]\n} => e\n",
+    "share":
+    {"projection": {"type": "fact", "label": "e"},
+     "matches":
+     [{"unknown": {"type": "Document", "name": "d"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]},
+      {"unknown": {"type": "Document", "name": "e"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft":
+         [{"predecessorType": "Archive", "name": "archive"},
+          {"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"},
+        {"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [],
+         "labelRight": "d"}]}],
+     "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+    "refusal": null,
+    "normalForm":
+    {"projection": {"type": "composite", "components": []},
+     "matches":
+     [{"unknown": {"type": "Document", "name": "u0"},
+       "conditions":
+       [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "u1"},
+        {"type": "path",
+         "rolesRight": [],
+         "rolesLeft":
+         [{"predecessorType": "Archive", "name": "archive"},
+          {"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]},
+      {"unknown": {"type": "Document", "name": "u1"},
+       "conditions":
+       [{"type": "path",
+         "rolesRight": [],
+         "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+         "labelRight": "g"}]}],
+     "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]}}],
+  "content":
+  [{"maxLength": 100, "hash": "#plan", "fact": 10},
+   {"maxLength": 100, "hash": "#plan", "fact": 11},
+   {"maxLength": 4, "hash": "#notes!", "fact": 12},
+   {"maxLength": 100, "hash": "#minutes", "fact": 13},
+   {"maxLength": 100, "hash": "#memo", "fact": 14},
+   {"maxLength": 100, "hash": "#rev", "fact": 19},
+   {"maxLength": 100, "hash": "#note", "fact": 21},
+   {"maxLength": 100, "hash": "#shared", "fact": 15},
+   {"maxLength": 100, "hash": "#report", "fact": 16},
+   {"maxLength": 100, "hash": "#stray", "fact": 17},
+   {"maxLength": 100, "hash": "#linked", "fact": 23},
+   {"maxLength": 100, "hash": "#reversed", "fact": 24},
+   {"maxLength": 100, "hash": "#c", "fact": 25},
+   {"maxLength": 100, "hash": "#a", "fact": 26}]},
+ "name": "archived-documents",
+ "expected":
+ {"objects": [{"key": 16, "bytes": "report"}, {"key": 17, "bytes": "stray"}]},
+ "description":
+ "The rule's own share specification, `(g: Group) { d: Document [d->group: Group = g] e: Document [e->archive: Archive->group: Group = g, e = d] } => e`, under that rule, shared with the group's owner: Alice, who owns group 4, reads its document in its archive; Mallory is refused it. The rule's solution does not bind Mallory's document of group 5 in the same archive: 403 for Alice too."}

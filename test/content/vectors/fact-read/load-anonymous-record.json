@@ -1,0 +1,69 @@
+{"text":
+ "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}]},
+  {"read": {"user": null, "givens": [1]},
+   "feeds":
+   [{"text":
+     "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n}\n",
+     "givens": [1],
+     "expected": {"tuples": [[10]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [10], "children": []}], "code": "ok"}},
+  {"load": {"user": null, "ids": [10, 1]}, "expected": [1, 10]},
+  {"load": {"user": 100, "ids": [10, 1]}, "expected": []}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "g"}]}],
+  "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+ "source": "jinaga-spec#118",
+ "rules":
+ [{"userText": null,
+   "user": null,
+   "shareText":
+   "(g: Group) {\n    d: Document [\n        d->group: Group = g\n    ]\n} => d\n",
+   "share":
+   {"projection": {"type": "fact", "label": "d"},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "g"}]}],
+    "given": [{"label": {"type": "Group", "name": "g"}, "conditions": []}]}}],
+ "name": "load-anonymous-record",
+ "description":
+ "Under a rule sharing a group's documents with everyone, an anonymous reader is served the plan's feed and loads the plan and its group, an ancestor. Alice was served nothing: she loads nothing, though the record is public. The record is keyed by the optional reader (`Replicator.load`); jinaga-server's `DistributedFactCache` lets any user load a batch recorded for no user."}

@@ -4,7 +4,6 @@ import { Readable } from "stream";
 import { ContentIndex } from "./content-index";
 import { ByteRange, ObjectStore } from "./object-store";
 import { proofErrors } from "./proof-bound";
-import { confirms } from "./proof-confirms";
 
 /**
  * The replicator's content logic: the order in which a write and a read reach
@@ -99,15 +98,23 @@ export class ContentService {
 
     /**
      * Read the object of the content key `key`, to a reader who proves their
-     * right to it with `proof`. A `proof` of `undefined` is a body that did not
-     * parse as one. It is answered here, in the order RR-2 then RR-1, so a
-     * reader with no identity is told that first whatever their body holds.
+     * right to it with `proof`.
      *
-     * A `range` asks for part of the object. It is resolved against the
-     * object's own length, which only the object says, so the answer reports
-     * the range it actually carries rather than the one asked for. A range
-     * this object cannot satisfy is not a separate answer: the whole object is
-     * served, which is the same thing a read with no range asks for.
+     * An anonymous reader is not refused before their proof is read. Which
+     * answer they get is the rules' to give, and it is given at the same step
+     * as every other reader's (jinaga-spec#118): a challenge where a token
+     * could help, and `forbidden` where it could not.
+     *
+     * `proof` is `undefined` for a reader whose body is not a proof at all.
+     * An endpoint that could not parse one says so by passing nothing rather
+     * than by answering itself, so the answer a reader gets for a body this
+     * server cannot read is decided here, in the same order as every other
+     * (Constitution, Article 6).
+     *
+     * `range` is the run of bytes the reader asked for, which only the object
+     * bounds. It reaches an answer in {@link ReadContent.range}, and a request
+     * this object cannot satisfy is not refused: {@link resolveRange} says
+     * why.
      */
     async read(
         user: UserIdentity | null,
@@ -115,25 +122,31 @@ export class ContentService {
         proof: Proof | undefined,
         range?: RangeRequest
     ): Promise<ReadResponse> {
-        if (user === null) {
-            // RR-2.
-            return { code: "unauthenticated" };
-        }
-        if (proof === undefined || proofErrors(proof.specification, proof.givens).length > 0) {
-            // RR-1. A proof that does not parse, or an unbound one, is not a
-            // question with an answer: no theorem covers it, so it is refused
-            // rather than evaluated.
+        if (proof === undefined ||
+            proofErrors(proof.specification, proof.givens).length > 0) {
+            // RR-1. A body that is not a proof, and an unbound proof, are
+            // alike not a question with an answer: no theorem covers either,
+            // so it is refused rather than evaluated. A token would not make
+            // it bound, so an anonymous reader gets this answer too.
             return { code: "bad_request" };
         }
-        // RR-3 and RR-4. The rules must admit this reader, and the proof they
-        // admit them by must actually yield this fact.
-        const admitted =
-            await this.policy.distributes(user, proof.specification, proof.givens) &&
-            await confirms(this.storage, proof.specification, proof.givens, key);
-        if (!admitted) {
+        if (!this.policy.matches(proof)) {
+            // RR-3. No rule shares the shape this proof asks for. The
+            // question reads no store and no identity, so the answer is
+            // `forbidden` to every reader alike.
+            return { code: "forbidden" };
+        }
+        if (!await this.policy.admits(user, key, proof)) {
             // RR-5, SEC-1, SEC-5. Before the index is consulted, so this
             // answer carries no news about the object.
-            return { code: "forbidden" };
+            //
+            // A challenge only where a token could help: some rule with a
+            // user query matches, so a reader a rule might name is the one
+            // thing missing. Where only rules with no user query match, every
+            // rule that matches names every reader already
+            // (`admits_token_useless`), and an anonymous reader is refused
+            // for what the proof asks rather than for who they are.
+            return { code: this.policy.matchesNamed(proof) ? refused(user) : "forbidden" };
         }
         if (!await this.index.has(key)) {
             // RR-7. The key holds no verified object. A fact that is not
@@ -151,8 +164,7 @@ export class ContentService {
     }
 
     /**
-     * The object of a key the index reports as verified, with everything about
-     * it that a reader is told.
+     * The object of a key the index reports as verified.
      *
      * The index holds a key only after its upload was verified against the
      * fact's own content hash and committed, so the fact is here, it is
@@ -161,12 +173,6 @@ export class ContentService {
      * break in one is reported as a fault and not as a response code: a
      * reader asking a well-formed question would otherwise be told their
      * object was never uploaded.
-     *
-     * The hash and the media type are read here rather than by the caller.
-     * Both are derived from the fact and its declaration, and this is already
-     * the one place that holds the fact and the policy together, so deriving
-     * them again anywhere else would be a second site to keep in step
-     * (Constitution, Articles 2 and 8).
      */
     private async object(key: FactReference, requested: RangeRequest | undefined): Promise<ReadContent> {
         const fact = await this.record(key);
@@ -174,7 +180,8 @@ export class ContentService {
         const size = hash === undefined ? undefined : await this.objects.size(hash);
         const range = size === undefined ? undefined : resolveRange(requested, size);
         const content = hash === undefined ? undefined : await this.objects.get(hash, range);
-        if (fact === undefined || hash === undefined || size === undefined || content === undefined) {
+        if (fact === undefined || hash === undefined || size === undefined ||
+            content === undefined) {
             throw new Error(
                 `The content index reports ${key.type} ${key.hash} as verified, but ` +
                 (fact === undefined ? "this replica does not hold that fact."
@@ -194,8 +201,7 @@ export class ContentService {
 }
 
 /**
- * The part of an object a reader asked for: an inclusive `start`, and an
- * inclusive `end` where the reader named one.
+ * The run of bytes a reader asked for.
  *
  * It is what was *asked for*, so neither end is bounded by the object yet.
  * {@link resolveRange} bounds it, because only the object says where it ends.
@@ -215,7 +221,7 @@ export interface RangeRequest {
  * Article 4). A request for no range, a request this object cannot satisfy,
  * and a request that happens to cover every byte all mean the same thing, so
  * they resolve to the same value and an endpoint has one condition to read
- * rather than three. An unsatisfiable range is not refused: RFC 9110 §14.2
+ * rather than three. An unsatisfiable range is not refused: RFC 9110 S14.2
  * leaves a server free to ignore a `Range` it does not honour, and ignoring
  * it needs no answer of its own.
  */
@@ -283,12 +289,43 @@ export interface ContentPolicy {
     mayCreate(user: UserIdentity, fact: FactReference): Promise<boolean>;
 
     /**
-     * Whether the distribution rules send the results of this specification,
-     * read from these givens, to this user (RR-3).
+     * Whether some rule's share specification matches this proof
+     * (`Policy.matches`, RR-3).
      *
-     * A black box in Phase 1: #280 and #281 derive it from the model.
+     * Synchronous because it reads no store and no identity: it is a question
+     * about shapes, and its answer is the same for every reader. That is what
+     * makes the refusal it produces `forbidden` to all of them.
      */
-    distributes(user: UserIdentity, specification: Specification, givens: FactReference[]): Promise<boolean>;
+    matches(proof: Proof): boolean;
+
+    /**
+     * Whether some rule **with a user query** matches this proof
+     * (`Policy.matchesNamed`): whether a token could help.
+     *
+     * Synchronous, for the same reason as {@link matches}.
+     */
+    matchesNamed(proof: Proof): boolean;
+
+    /**
+     * Whether some rule returns the fact `key` to this reader through this
+     * proof (`Policy.admits`, RR-3 and RR-4).
+     *
+     * `user` is `null` for an anonymous reader, who is not refused before this
+     * question is asked: a rule that shares with everyone names them, and no
+     * other rule does.
+     */
+    admits(user: UserIdentity | null, key: FactReference, proof: Proof): Promise<boolean>;
+}
+
+/**
+ * How a read that the rules do not admit is refused: a challenge to an
+ * anonymous reader, and `forbidden` to a user (jinaga-spec's `refused`).
+ *
+ * Asked only where a rule with a user query matches the proof, which is the
+ * one case where a token is the thing the reader lacks.
+ */
+function refused(user: UserIdentity | null): Extract<ReadCode, "unauthenticated" | "forbidden"> {
+    return user === null ? "unauthenticated" : "forbidden";
 }
 
 /** What a write answers. */
@@ -329,7 +366,7 @@ export interface ReadContent {
     readonly content: Readable;
     /** The content hash the fact names its object by. */
     readonly hash: string;
-    /** The object's media type, where the fact's declaration gives one (MD-6). */
+    /** The object's media type, where the fact's declaration gives one (MD-3). */
     readonly mediaType: string | undefined;
     /** The number of bytes in the whole object, whichever range is carried. */
     readonly size: number;

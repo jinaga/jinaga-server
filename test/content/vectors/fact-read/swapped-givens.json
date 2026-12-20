@@ -1,0 +1,114 @@
+{"text":
+ "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        d->secondary: Group = b\n    ]\n} => d\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Group", "predecessors": [{"role": "owner", "id": 100}], "id": 4},
+    {"type": "Group", "predecessors": [{"role": "owner", "id": 101}], "id": 5},
+    {"type": "Document",
+     "predecessors":
+     [{"role": "primary", "id": 4}, {"role": "secondary", "id": 5}],
+     "id": 15},
+    {"type": "Archive", "predecessors": [{"role": "group", "id": 4}], "id": 6},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 4}, {"role": "archive", "id": 6}],
+     "id": 16},
+    {"type": "Document",
+     "predecessors": [{"role": "group", "id": 5}, {"role": "archive", "id": 6}],
+     "id": 17}]},
+  {"read": {"user": 100, "givens": [4, 5]},
+   "feeds":
+   [{"text":
+     "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        d->secondary: Group = b\n    ]\n}\n",
+     "givens": [4, 5],
+     "expected": {"tuples": [[15]], "status": 200, "code": "ok"}}],
+   "expected":
+   {"status": 200, "results": [{"row": [15], "children": []}], "code": "ok"}},
+  {"read": {"user": 101, "givens": [4, 5]},
+   "feeds":
+   [{"text":
+     "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        d->secondary: Group = b\n    ]\n}\n",
+     "givens": [4, 5],
+     "expected": {"status": 403, "code": "forbidden"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection": {"type": "fact", "label": "d"},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "d"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "primary"}],
+      "labelRight": "a"},
+     {"type": "path",
+      "rolesRight": [],
+      "rolesLeft": [{"predecessorType": "Group", "name": "secondary"}],
+      "labelRight": "b"}]}],
+  "given":
+  [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+   {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+ "source": "jinaga-spec#83",
+ "rules":
+ [{"userText":
+   "(a: Group, b: Group) {\n    u: Jinaga.User [\n        u = a->owner: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "owner"}],
+        "rolesLeft": [],
+        "labelRight": "a"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "shareText":
+   "(a: Group, b: Group) {\n    d: Document [\n        d->primary: Group = a\n        d->secondary: Group = b\n    ]\n} => d\n",
+   "share":
+   {"projection": {"type": "fact", "label": "d"},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "d"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "primary"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "secondary"}],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "primary"}],
+        "labelRight": "a"},
+       {"type": "path",
+        "rolesRight": [],
+        "rolesLeft": [{"predecessorType": "Group", "name": "secondary"}],
+        "labelRight": "b"}]}],
+    "given":
+    [{"label": {"type": "Group", "name": "a"}, "conditions": []},
+     {"label": {"type": "Group", "name": "b"}, "conditions": []}]}}],
+ "name": "swapped-givens",
+ "description":
+ "`(a: Group, b: Group) { d: Document [d->primary: Group = a, d->secondary: Group = b] } => d`, under a rule with the same share specification shared with the owner of `a`. Alice owns group 4 and Mallory group 5: Alice reads the document primary in 4 and secondary in 5; Mallory is refused. jinaga.js admits her through the swapped assignment (jinaga/jinaga.js#477)."}

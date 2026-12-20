@@ -1,4 +1,5 @@
 import { RuleSet } from "jinaga";
+import { Pool } from "pg";
 
 import { JinagaServer } from "../../src/jinaga-server";
 
@@ -16,17 +17,33 @@ content {
     Content.Document {
         hash contentHash
         maxBytes 1024
-        mediaTypes "text/plain"
-        mediaType mediaType
+        mediaType field mediaType
     }
 }
 `).contentDeclarations;
 
 describe("content declaration configuration", () => {
+    // Content also requires a keystore (#282), so every case here supplies
+    // one. Without it `create` would refuse these configurations for that
+    // reason instead, and each refusal below would be attributable to the
+    // order of two checks rather than to the rule it is about. A `pg` pool
+    // opens no connection until a query is issued, and nothing here issues
+    // one.
+    let keystorePool: Pool;
+
+    beforeEach(() => {
+        keystorePool = new Pool();
+    });
+
+    afterEach(async () => {
+        await keystorePool.end();
+    });
+
     it("refuses a declared type that the authorization rules omit", () => {
         expect(() => JinagaServer.create({
             contentDeclarations,
-            authorization: a => a.any("Content.Group")
+            authorization: a => a.any("Content.Group"),
+            pgKeystore: keystorePool
         })).toThrow(/Content\.Document/);
     });
 
@@ -38,7 +55,7 @@ describe("content declaration configuration", () => {
         // points at the missing rules rather than at the type's rule.
         let message = "";
         try {
-            JinagaServer.create({ contentDeclarations });
+            JinagaServer.create({ contentDeclarations, pgKeystore: keystorePool });
         } catch (error) {
             message = (error as Error).message;
         }
@@ -55,7 +72,8 @@ describe("content declaration configuration", () => {
         // configuration.
         const instance = JinagaServer.create({
             contentDeclarations,
-            authorization: a => a.any("Content.Document")
+            authorization: a => a.any("Content.Document"),
+            pgKeystore: keystorePool
         });
 
         expect(instance.handler).toBeDefined();
@@ -69,5 +87,38 @@ describe("content declaration configuration", () => {
 
         expect(instance.handler).toBeDefined();
         await instance.close();
+    });
+
+    it("never starts from a policy file that still carries a mediaTypes line", () => {
+        // `mediaTypes` was the clause that bounded what a fact's media type
+        // field could say. jinaga 7.0.0 replaced it and the separate
+        // `mediaType <field>` line with one `mediaType` clause, and refuses the
+        // old spelling rather than ignoring it: a policy file written against
+        // the old grammar would otherwise load with its bound silently dropped,
+        // admitting objects of any media type the field happened to carry.
+        //
+        // The refusal comes from the parse, so the declarations never reach
+        // `JinagaServer.create` and no server starts. The message is jinaga's,
+        // read back from the parse rather than quoted here, and it has to name
+        // the clause that replaced the one it refuses, or an operator is told
+        // only that their file is wrong.
+        let message = "";
+        try {
+            RuleSet.loadFromDescription(`
+content {
+    Content.Document {
+        hash contentHash
+        maxBytes 1024
+        mediaTypes "text/plain"
+    }
+}
+`);
+        } catch (error) {
+            message = (error as Error).message;
+        }
+
+        expect(message).toMatch(/Content\.Document/);
+        expect(message).toMatch(/mediaTypes/);
+        expect(message).toMatch(/mediaType field <field>/);
     });
 });

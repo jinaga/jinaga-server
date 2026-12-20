@@ -8,9 +8,9 @@ import {
     Specification,
     Storage,
     factReferenceEquals,
-    pinLabel
+    pinLabel,
+    reorderInverse
 } from "jinaga";
-import { reorderInverse } from "jinaga/dist/specification/inverse-candidates";
 
 // The replicator's check that a read's proof yields the content fact (RR-4),
 // ported from jinaga-spec's `Proof.confirms` (`JinagaSpec/Content.lean`;
@@ -107,6 +107,23 @@ export function pinnedSpecification(d: Specification, u: Label): Specification {
 }
 
 /**
+ * Whether `reference` can be the fact a solution binds `label` to: a label
+ * holds facts of its declared type and of no other (`Graph.has`).
+ *
+ * Both of the places a reference meets a label go through this. `givensHeld`
+ * asks it of each given, and `bindsResult` asks it of the key before it pins
+ * the key under a label, so a mistyped reference answers false by the same
+ * rule wherever it arrives. Stating it twice is what let the key through
+ * unchecked: `Storage.read` is entitled to refuse a start fact whose type
+ * differs from the given it binds, which `PostgresStore` does
+ * (`validateGiven`, from both of its query builders) and `MemoryStore` does
+ * not, so an unchecked key answered false on one store and threw on the other.
+ */
+function holdsLabel(reference: FactReference, label: Label): boolean {
+    return reference.type === label.type;
+}
+
+/**
  * Every given of `d` is bound to a fact the store holds, of the label's
  * declared type (`Graph.has`).
  *
@@ -121,7 +138,7 @@ async function givensHeld(storage: Storage, d: Specification, givens: FactRefere
         return false;
     }
     const references = d.given.map((g, i) => ({ label: g.label, reference: givens[i] }));
-    if (references.some(({ label, reference }) => reference.type !== label.type)) {
+    if (references.some(({ label, reference }) => !holdsLabel(reference, label))) {
         return false;
     }
     if (references.length === 0) {
@@ -134,6 +151,12 @@ async function givensHeld(storage: Storage, d: Specification, givens: FactRefere
 /**
  * Some solution of `d`'s matches, from the givens, binds the label `l` to
  * `key` (`Specification.bindsResult`).
+ *
+ * A label of another type than the key holds no solution that binds it, so the
+ * answer is false and no read is taken. The reference port reads the type out
+ * of the graph, where a fact under a label of the wrong type simply yields
+ * nothing; here the key would be pinned as a given of the label's type, and
+ * `Storage.read` may refuse that start rather than answer it.
  */
 async function bindsResult(
     storage: Storage,
@@ -145,6 +168,9 @@ async function bindsResult(
     const start = givens.slice(0, d.given.length);
     const match = d.matches.find(m => m.unknown.name === l);
     if (match !== undefined) {
+        if (!holdsLabel(key, match.unknown)) {
+            return false;
+        }
         const results = await storage.read([...start, key], pinnedSpecification(d, match.unknown));
         return results.length > 0;
     }

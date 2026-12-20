@@ -6,7 +6,6 @@ import {
     AuthorizationRules,
     ContentDeclarations,
     DistributionRules,
-    FactFeed,
     FactManager,
     FactReference,
     FeedCache,
@@ -37,8 +36,8 @@ import { Pool } from "pg";
 
 import { AuthenticationDevice } from "./authentication/authentication-device";
 import { AuthenticationSession } from "./authentication/authentication-session";
-import { AuthorizationKeystore, CreationAuthorizer, DistributionBranchesResult, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
-import { ConfiguredContentPolicy, ContentAuthorization } from "./content/content-policy";
+import { AuthorizationKeystore, CreationAuthorizer, FeedDistributionDecision, FeedResult, SubscriptionAuthorizer } from "./authorization/authorization-keystore";
+import { ConfiguredContentPolicy } from "./content/content-policy";
 import { ContentPolicy, ContentService } from "./content/content-service";
 import { DeclaredContentPolicy } from "./content/declared-content-policy";
 import { MemoryContentIndex } from "./content/memory-content-index";
@@ -46,6 +45,7 @@ import { FileSystemObjectStore } from "./content/object-store";
 import { PostgresContentIndex } from "./content/postgres-content-index";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
+import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
@@ -91,6 +91,21 @@ export type JinagaServerConfig = {
      * configured with neither behaves exactly as it did before they existed.
      */
     contentDirectory?: string,
+    /**
+     * How fast one caller may make content requests (NF-3). A caller that has
+     * spent a minute's worth is answered 429 with `Retry-After`, before the
+     * request reaches the content logic, so a throttled request says nothing
+     * about the key it named.
+     *
+     * A caller is an authenticated identity, or, for a request that carries
+     * none, the remote address Express resolves under the host's own
+     * `trust proxy` setting.
+     *
+     * Omit it to leave content requests unlimited. A `requestsPerMinute` that
+     * is not a positive integer denotes no usable rate, and server creation
+     * throws a `RangeError`.
+     */
+    contentRateLimit?: ContentRateLimit,
     origin?: string | string[] | ((origin: string, callback: (err: Error | null, allow?: boolean) => void) => void),
     /**
      * Tuning for the per-connection feed streaming session
@@ -134,6 +149,12 @@ export class JinagaServer {
         // here leaks no pool and leaves no fork running.
         const authorizationRules = config.authorization ? config.authorization(new AuthorizationRules(config.model)) : null;
         validateContentDeclarations(config.contentDeclarations, authorizationRules);
+        validateContentKeystore(config);
+        // Beside the checks above and before any pool is opened, for the same
+        // reason: a rate that is not a rate leaves the limit unenforceable, so
+        // the server fails to start rather than serving content requests the
+        // limit does not govern.
+        validateContentRateLimit(config.contentRateLimit);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
@@ -150,10 +171,17 @@ export class JinagaServer {
         const purgeConditions = createPurgeConditions(config);
         const factManager = new FactManager(fork, source, store, network, purgeConditions);
         const authorization = createAuthorization(authorizationRules, distributionRules, factManager, store, keystore);
-        const contentService = createContentService(config, store, pool, schema, authorization);
+        const contentService = createContentService(
+            config, store, pool, schema, authorization, keystore, distributionRules);
+        // The limiter is built where it is configured and nowhere else, so the
+        // bucket's rate is the configured number rather than a second copy of
+        // it (Constitution, Article 2). Absent, the router mounts no limiter.
+        const contentRateLimiter = config.contentRateLimit === undefined
+            ? undefined
+            : new ContentRateLimiter(config.contentRateLimit.requestsPerMinute);
         // `undefined` for `feedUsage` so its default stays stated in one place,
         // on the constructor.
-        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService);
+        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService, contentRateLimiter);
         const stopFeedUsageReporting = traceFeedUsage(router.feedUsage);
         const j: Jinaga = new Jinaga(authentication, factManager, syncStatusNotifier);
 
@@ -215,6 +243,42 @@ function validateContentDeclarations(
 }
 
 /**
+ * Refuse a content configuration that has no keystore to decide its callers.
+ *
+ * Without `pgKeystore`, `createKeystore` returns `null` and
+ * `createAuthorization` installs {@link AuthorizationNoOpWithSubscriptions},
+ * whose `mayCreate` answers `true` for every user and whose
+ * `decideDistribution` answers authorized for every specification. Content
+ * served over that would admit any caller's upload and hand any reader an
+ * object, and it would arrive implicitly: a host that configured content and
+ * forgot the keystore would be told nothing.
+ *
+ * The replicator's own rule is to run open only by explicit opt-in, which its
+ * `no-security-policies` marker is for. This applies the same rule to content:
+ * there is no implicit open mode, so the configuration is refused instead.
+ *
+ * Checked beside MD-4 and before any pool is opened, so a throw leaks nothing.
+ */
+function validateContentKeystore(config: JinagaServerConfig) {
+    const contentSettings = [
+        config.contentDirectory === undefined ? null : "contentDirectory",
+        config.contentDeclarations === undefined ? null : "contentDeclarations"
+    ].filter((name): name is string => name !== null);
+    // Either setting on its own is enough to refuse. One of them alone mounts
+    // no route today, but it is still a server that was meant to serve content
+    // and cannot say who may, and reading it as harmless would make the
+    // refusal depend on the other setting rather than on the keystore.
+    if (contentSettings.length > 0 && !config.pgKeystore) {
+        throw new Error(
+            `This server is configured to serve content (${contentSettings.join(", ")}), ` +
+            `but pgKeystore is not configured. Without a keystore no authorization is ` +
+            `installed, so every caller could upload an object and every reader would be ` +
+            `served one. Configure pgKeystore, or remove contentDirectory and ` +
+            `contentDeclarations.`);
+    }
+}
+
+/**
  * The content logic, where this server is configured to hold objects, and
  * `undefined` where it is not.
  *
@@ -232,28 +296,50 @@ function validateContentDeclarations(
  *
  * The policy is assembled from the two halves that already answer it, and
  * restates neither (Constitution, Article 2): the declarations answer what a
- * fact says about its object (#281), and the configured rules answer what a
- * user may do (#280).
+ * fact says about its object (#281), and the configured rules answer who may
+ * create a content fact (#280).
+ *
+ * `CreationAuthorizer` answers who may create a content fact (#280). Who may
+ * read one is answered from the configured distribution rules themselves,
+ * which `ConfiguredContentPolicy` compares with a read's proof by canonical
+ * form (#323): the rules reach it as they were configured, and the keystore
+ * gives it the fact that stands for a reader, as it does for every other
+ * decision about a caller.
+ *
+ * The keystore is non-null wherever this returns a service: `validateContent`
+ * above refuses a server configured to hold objects without one, so there is
+ * no content service that cannot say who a caller is.
  */
 function createContentService(
     config: JinagaServerConfig,
     store: Storage,
     pool: Pool | undefined,
     schema: string,
-    authorization: ContentAuthorization
+    authorization: CreationAuthorizer,
+    keystore: Keystore | null,
+    distributionRules: DistributionRules | null
 ): ContentService | undefined {
     const { contentDirectory, contentDeclarations } = config;
     if (contentDirectory === undefined || contentDeclarations === undefined) {
         return undefined;
     }
+    if (keystore === null) {
+        throw new Error(
+            "This server is configured to serve content, but has no keystore, so it " +
+            "cannot say which fact a reader is. `validateContent` is meant to have " +
+            "refused this configuration already.");
+    }
     const declared = new DeclaredContentPolicy(contentDeclarations);
-    const configured = new ConfiguredContentPolicy(authorization);
+    const configured = new ConfiguredContentPolicy(
+        authorization, store, keystore, distributionRules);
     const policy: ContentPolicy = {
         contentHash: fact => declared.contentHash(fact),
         maxBytes: fact => declared.maxBytes(fact),
         mediaType: fact => declared.mediaType(fact),
         mayCreate: (user, fact) => configured.mayCreate(user, fact),
-        distributes: (user, specification, givens) => configured.distributes(user, specification, givens)
+        matches: proof => configured.matches(proof),
+        matchesNamed: proof => configured.matchesNamed(proof),
+        admits: (user, key, proof) => configured.admits(user, key, proof)
     };
     return new ContentService(
         store,
@@ -341,22 +427,18 @@ function createKeystore(config: JinagaServerConfig, pools: { [uri: string]: Pool
 }
 
 class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements SubscriptionAuthorizer, CreationAuthorizer {
-    async verifyDistributionOrIntersect(
+    async decideDistribution(
         _userIdentity: UserIdentity | null,
-        specification: Specification,
-        namedStart: ReferencesByName
-    ): Promise<DistributionBranchesResult> {
-        const start = specification.given.map(g => namedStart[g.label.name]);
-        return { type: "success", branches: [{ start, specification }] };
+        _specification: Specification,
+        _namedStart: ReferencesByName
+    ): Promise<FeedDistributionDecision> {
+        return { decision: "authorized", reason: "No distribution rules are configured." };
     }
 
-    feedPreVerified(
-        userIdentity: UserIdentity | null,
-        specification: Specification,
-        start: FactReference[],
-        bookmark: string
-    ): Promise<FactFeed> {
-        return this.feed(userIdentity!, specification, start, bookmark);
+    // No distribution rules are configured, so no page is ever refused and
+    // nothing has to wake a refused session.
+    distributionUserFactTypes(): string[] {
+        return [];
     }
 
     async feedWithDistribution(

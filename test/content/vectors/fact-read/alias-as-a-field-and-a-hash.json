@@ -1,0 +1,121 @@
+{"text":
+ "(d: Document) {\n    x: Document [\n        x = d\n    ]\n    m: Member [\n        m->group: Group = x->group: Group\n    ]\n} => {\n    id = #x\n    mem = m\n    title = x.title\n}\n",
+ "steps":
+ [{"save":
+   [{"type": "Jinaga.User", "predecessors": [], "id": 100},
+    {"type": "Jinaga.User", "predecessors": [], "id": 101},
+    {"type": "Jinaga.User", "predecessors": [], "id": 102},
+    {"type": "Group", "predecessors": [], "id": 1},
+    {"type": "Group", "predecessors": [], "id": 2},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 1}, {"role": "user", "id": 100}],
+     "id": 40},
+    {"type": "Member",
+     "predecessors": [{"role": "group", "id": 2}, {"role": "user", "id": 101}],
+     "id": 41}]},
+  {"save":
+   [{"type": "Document",
+     "predecessors": [{"role": "group", "id": 1}],
+     "id": 10}]},
+  {"read": {"user": 100, "givens": [10]},
+   "feeds":
+   [{"text":
+     "(d: Document) {\n    x: Document [\n        x = d\n    ]\n    m: Member [\n        m->group: Group = x->group: Group\n    ]\n}\n",
+     "givens": [10],
+     "expected": {"tuples": [[10, 40]], "status": 200, "code": "ok"}}],
+   "expected": {"status": 403, "code": "forbidden"}}],
+ "specification":
+ {"projection":
+  {"type": "composite",
+   "components":
+   [{"type": "fact", "name": "mem", "label": "m"},
+    {"type": "field", "name": "title", "label": "x", "field": "title"},
+    {"type": "hash", "name": "id", "label": "x"}]},
+  "matches":
+  [{"unknown": {"type": "Document", "name": "x"},
+    "conditions":
+    [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "d"}]},
+   {"unknown": {"type": "Member", "name": "m"},
+    "conditions":
+    [{"type": "path",
+      "rolesRight": [{"predecessorType": "Group", "name": "group"}],
+      "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+      "labelRight": "x"}]}],
+  "given": [{"label": {"type": "Document", "name": "d"}, "conditions": []}]},
+ "source": "jinaga-spec#83",
+ "rules":
+ [{"userText":
+   "(d: Document) {\n    m: Member [\n        m->group: Group = d->group: Group\n        !E {\n            r: Removal [\n                r->member: Member = m\n                !E {\n                    s: Restore [\n                        s->removal: Removal = r\n                    ]\n                }\n            ]\n        }\n    ]\n    u: Jinaga.User [\n        u = m->user: Jinaga.User\n    ]\n} => u\n",
+   "user":
+   {"projection": {"type": "fact", "label": "u"},
+    "matches":
+    [{"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Group", "name": "group"}],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "d"},
+       {"type": "existential",
+        "matches":
+        [{"unknown": {"type": "Removal", "name": "r"},
+          "conditions":
+          [{"type": "path",
+            "rolesRight": [],
+            "rolesLeft": [{"predecessorType": "Member", "name": "member"}],
+            "labelRight": "m"},
+           {"type": "existential",
+            "matches":
+            [{"unknown": {"type": "Restore", "name": "s"},
+              "conditions":
+              [{"type": "path",
+                "rolesRight": [],
+                "rolesLeft":
+                [{"predecessorType": "Removal", "name": "removal"}],
+                "labelRight": "r"}]}],
+            "exists": false}]}],
+        "exists": false}]},
+     {"unknown": {"type": "Jinaga.User", "name": "u"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Jinaga.User", "name": "user"}],
+        "rolesLeft": [],
+        "labelRight": "m"}]}],
+    "given": [{"label": {"type": "Document", "name": "d"}, "conditions": []}]},
+   "shareText":
+   "(d: Document) {\n    x: Document [\n        x = d\n    ]\n    m: Member [\n        m->group: Group = x->group: Group\n    ]\n} => {\n    id = #x\n    mem = m\n    title = x.title\n}\n",
+   "share":
+   {"projection":
+    {"type": "composite",
+     "components":
+     [{"type": "fact", "name": "mem", "label": "m"},
+      {"type": "field", "name": "title", "label": "x", "field": "title"},
+      {"type": "hash", "name": "id", "label": "x"}]},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "x"},
+      "conditions":
+      [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "d"}]},
+     {"unknown": {"type": "Member", "name": "m"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Group", "name": "group"}],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "x"}]}],
+    "given": [{"label": {"type": "Document", "name": "d"}, "conditions": []}]},
+   "refusal": null,
+   "normalForm":
+   {"projection": {"type": "composite", "components": []},
+    "matches":
+    [{"unknown": {"type": "Document", "name": "u0"},
+      "conditions":
+      [{"type": "path", "rolesRight": [], "rolesLeft": [], "labelRight": "d"}]},
+     {"unknown": {"type": "Member", "name": "u1"},
+      "conditions":
+      [{"type": "path",
+        "rolesRight": [{"predecessorType": "Group", "name": "group"}],
+        "rolesLeft": [{"predecessorType": "Group", "name": "group"}],
+        "labelRight": "u0"}]}],
+    "given":
+    [{"label": {"type": "Document", "name": "d"}, "conditions": []}]}}],
+ "name": "alias-as-a-field-and-a-hash",
+ "description":
+ "`(d: Document) { x: Document [x = d] m: Member [m->group: Group = x->group: Group] } => { mem = m title = x.title id = #x }`: the alias of the given is projected only as a field and a hash, which reveal it as much as the fact does. Under a rule with the same share specification, refused for Alice. A result holds, for a field or a hash, the fact it is read from."}

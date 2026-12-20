@@ -10,6 +10,11 @@ import { FactId, HoldStep, ReadStep, isHoldStep, isReadStep, loadContentVectors 
 // bound. So the vectors decide this implementation in both directions: every
 // step the oracle answers `bad_request` has a reason here, and every other
 // step has none.
+//
+// Since #352 the decision itself is jinaga's `boundErrors`, which jinaga-spec
+// holds to these same vectors. This file is what holds *this* replicator to
+// them: that it asks the question at all, for every step the oracle answers,
+// and passes the proof's own specification and the count of its givens.
 
 /**
  * The facts a step's givens name, as references.
@@ -43,16 +48,23 @@ describe("proofErrors over the content vectors", () => {
     it("loads the vectors that exercise each clause of RR-1", () => {
         // Each name is a vector whose read one clause refuses: `unbound-given`
         // by the count of givens, `ill-formed-child-specification` and
-        // `reserved-label` by well-formedness, and `disconnected-proof` by
-        // connectedness. The loop below would still pass if the vendored copies
-        // lost one of them, having quietly stopped covering that clause, so the
-        // names are checked here.
+        // `reserved-label` by well-formedness, `disconnected-proof` by
+        // connectedness, `label-before-walk` by rootedness at depth,
+        // `proof-names-a-given-twice` by a given named twice, and
+        // `grant-written-after-proof` and `feed-not-bindable-proof` by the two
+        // grant checks and the per-feed check. The loop below would still pass
+        // if the vendored copies lost one of them, having quietly stopped
+        // covering that clause, so the names are checked here.
         expect(vectors.length).toBeGreaterThan(0);
         expect(vectors.map(vector => vector.name)).toEqual(expect.arrayContaining([
             "unbound-given",
             "ill-formed-child-specification",
             "reserved-label",
-            "disconnected-proof"
+            "disconnected-proof",
+            "label-before-walk",
+            "proof-names-a-given-twice",
+            "grant-written-after-proof",
+            "feed-not-bindable-proof"
         ]));
     });
 
@@ -119,9 +131,11 @@ describe("proofErrors beyond the vectors", () => {
 
     it("refuses a proof whose given carries a condition", () => {
         // The condition is well formed and the specification is connected, so
-        // this proof is refused by its own clause or not at all.
+        // this proof is refused by its own clause or not at all. What the
+        // message says is jinaga's to word; that it names the given is what a
+        // reader needs from a 400.
         expect(proofErrors(conditionOnTheGiven, [group])).toEqual([
-            expect.stringContaining("The given 'g' carries a condition.")
+            expect.stringContaining("'g'")
         ]);
     });
 
