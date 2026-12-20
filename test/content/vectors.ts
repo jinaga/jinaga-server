@@ -210,9 +210,18 @@ export function isTickStep(step: VectorStep): step is TickStep {
     return "tick" in step;
 }
 
-/** A case with a hold or a tick, which only a store that holds (RR-6) runs. */
-export function holds(vector: ContentVector): boolean {
-    return vector.steps.some(step => isHoldStep(step) || isTickStep(step));
+/**
+ * The index of the vector's first `hold` or `tick` step, or its step count
+ * where it has none.
+ *
+ * Holding a read is RR-6, which is #261 Phase 3, so a store that answers every
+ * read at once can replay neither a hold nor the ticks that answer one. Every
+ * step before the first of those asks nothing of RR-6, so a runner replays the
+ * vector up to this index, and replays whole a vector that has no such step.
+ */
+export function firstHeldStep(vector: ContentVector): number {
+    const at = vector.steps.findIndex(step => isHoldStep(step) || isTickStep(step));
+    return at === -1 ? vector.steps.length : at;
 }
 
 /**

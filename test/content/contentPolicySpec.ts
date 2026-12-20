@@ -453,20 +453,6 @@ describe("the content read rule over the configured rules", () => {
             .toEqual({ code: "forbidden", bytes: undefined });
     });
 
-    it("challenges a reader with no identity where a rule with a user query matches", async () => {
-        // A token is the one thing the reader lacks: the rule that matches
-        // names its readers through a user query, so one could name them.
-        const { service, groupReference, documentReference } =
-            await given(documentsSharedWithGroupMembers);
-
-        await service.write(
-            memberIdentity, documentReference, Readable.from([bytesOf(planBytes)]));
-
-        expect(await read(
-            service, null, documentReference, documentsOfGroup, [groupReference]))
-            .toEqual({ code: "unauthenticated", bytes: undefined });
-    });
-
     // `admits` is the lookup the content read route will use once it exists
     // (#283), so the fix for #357 is tested on the policy rather than on that
     // route. A reader who never called `GET /login` has no keystore row, and

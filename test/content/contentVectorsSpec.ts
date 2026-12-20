@@ -30,7 +30,8 @@ import {
     ResponseCode,
     UserId,
     VectorFact,
-    holds,
+    VectorStep,
+    firstHeldStep,
     isReadStep,
     isSaveStep,
     isWriteStep,
@@ -57,41 +58,48 @@ import {
 //
 // The Postgres run of this file is under `integration-test`.
 
-// Nothing is left out. The two sets that once were are both gone: #323 brought
+// No vector is left out. Two sets that once were are gone: #323 brought
 // `ContentService.read` to decide by jinaga-spec's rule, and #352 brought RR-1
-// to jinaga's `boundErrors`, so every vector the oracle answers at once is
-// replayed here and answers as the spec does.
+// to jinaga's `boundErrors`. The third was the vectors with a hold step, which
+// were left out whole; since #353 each of those is cut short at its first
+// `hold` or `tick` instead, so the saves, writes and reads it states before
+// that one are replayed here like any other vector's. Nothing after the cut is
+// replayed, because answering a held read is RR-6, which is #261 Phase 3.
 
 describe("content service over jinaga-spec's content vectors", () => {
     const vectors = loadContentVectors();
-    const answeredAtOnce = vectors.filter(vector => !holds(vector));
-    const held = vectors.filter(holds).map(vector => vector.name).sort();
+    const cutShort = vectors
+        .filter(vector => firstHeldStep(vector) < vector.steps.length)
+        .map(vector => ({ name: vector.name, firstHeld: firstHeldStep(vector) }))
+        .sort((left, right) => left.name.localeCompare(right.name));
 
     it("loads the vectors the oracle answers for", () => {
         // Guards the loop below against silently checking nothing, which is
         // what a mis-joined vector path would otherwise do.
-        expect(answeredAtOnce.length).toBeGreaterThan(0);
-        expect(answeredAtOnce.some(vector => vector.name === "no-existence-leak")).toBe(true);
+        expect(vectors.length).toBeGreaterThan(0);
+        expect(vectors.some(vector => vector.name === "no-existence-leak")).toBe(true);
     });
 
-    it("runs every vector that does not ask for a read to be held", () => {
+    it("cuts each vector that asks for a read to be held short at that step", () => {
         // Holding a read is RR-6, which is #261 Phase 3. Until then a store
-        // that answers every read at once skips those cases, as the
-        // reference harness's uncached store does.
+        // that answers every read at once cannot replay a hold, or the ticks
+        // that answer one, so each of these vectors is replayed up to its
+        // first such step and no further.
         //
-        // Pinning the skipped set is what keeps it from quietly growing. A
-        // filter that started skipping more would otherwise take its vectors
-        // out of the suite with nothing to show for it, and a vector that
-        // gains or loses a hold step when the vendored copies are regenerated
-        // shows up here rather than as a test that stopped running.
-        expect(held).toEqual([
-            "anonymous-not-shared",
-            "hold-admitted-at-once",
-            "hold-membership-arrives",
-            "hold-object-uploaded",
-            "hold-revoked",
-            "hold-times-out",
-            "rules-asked-of-every-feed"
+        // Pinning the cut, and not just the names, is what keeps it from
+        // quietly moving. A vector whose hold moves earlier when the vendored
+        // copies are regenerated takes steps out of this suite, and a filter
+        // that started cutting more would take whole vectors out of it; either
+        // shows up here rather than as a test that quietly stopped checking
+        // what it used to.
+        expect(cutShort).toEqual([
+            { name: "anonymous-not-shared", firstHeld: 4 },
+            { name: "hold-admitted-at-once", firstHeld: 3 },
+            { name: "hold-membership-arrives", firstHeld: 3 },
+            { name: "hold-object-uploaded", firstHeld: 2 },
+            { name: "hold-revoked", firstHeld: 3 },
+            { name: "hold-times-out", firstHeld: 3 },
+            { name: "rules-asked-of-every-feed", firstHeld: 6 }
         ]);
     });
 
@@ -99,11 +107,11 @@ describe("content service over jinaga-spec's content vectors", () => {
         // `maxLength` counts characters and a size limit bounds bytes. The two
         // agree only while every character is one byte, and the whole mapping
         // of `maxLength` onto `maxBytes` rests on that.
-        for (const vector of answeredAtOnce) {
+        for (const vector of vectors) {
             for (const declaration of vector.policy.content) {
                 expect(declaredBytes(declaration).length).toBe(declaration.hash.length - 1);
             }
-            for (const step of vector.steps) {
+            for (const step of replayedSteps(vector)) {
                 if (isWriteStep(step)) {
                     expect(asciiBytes(step.write.bytes).length).toBe(step.write.bytes.length);
                 }
@@ -111,8 +119,10 @@ describe("content service over jinaga-spec's content vectors", () => {
         }
     });
 
-    answeredAtOnce.forEach(vector => {
-        it(`answers every step of ${vector.name} as the spec does`, async () => {
+    vectors.forEach(vector => {
+        const until = firstHeldStep(vector);
+        const whole = until === vector.steps.length;
+        it(`answers every step of ${vector.name}${whole ? "" : ` before step ${until}`} as the spec does`, async () => {
             const root = await mkdtemp(join(tmpdir(), "content-vectors-"));
             try {
                 const storage = new MemoryStore();
@@ -164,10 +174,15 @@ describe("content service over jinaga-spec's content vectors", () => {
                             `Step ${at} of ${vector.name} is neither a write nor a read, ` +
                             "so this runner cannot replay it.");
                     }
-                });
+                }, until);
 
                 expect(observed).toEqual(expected);
-                await expectObjectsStored(vector, declared, objects, index, root);
+                if (whole) {
+                    // A vector's expected objects describe its last step, so
+                    // they say nothing about the store as a cut-short replay
+                    // leaves it.
+                    await expectObjectsStored(vector, declared, objects, index, root);
+                }
             } finally {
                 await rm(root, { recursive: true, force: true });
             }
@@ -344,19 +359,30 @@ async function expectObjectsStored(
  * request can name one it did not: `fact-missing` writes to a key that has not
  * arrived, `batch-not-fresh` writes to one whose batch the store rejected, and
  * `given-arrives` reads from a given that arrives in a later batch. A fact's
- * reference follows from its declaration, so one pass over every save step
- * names all of those, and the reference a step uses before the fact arrives is
- * the same one it has afterwards.
+ * reference follows from its declaration, so one pass over the save steps the
+ * replay reaches names all of those, and the reference a step uses before the
+ * fact arrives is the same one it has afterwards.
  */
 function declaredReferences(vector: ContentVector): VectorReplay {
     const declared = new VectorReplay(vector.name);
-    for (const step of vector.steps) {
+    for (const step of replayedSteps(vector)) {
         if (isSaveStep(step)) {
             declared.declare(step.save);
         }
     }
     declared.declare(undeclaredFacts(vector, declared));
     return declared;
+}
+
+/**
+ * The steps this runner replays: the vector up to its first `hold` or `tick`.
+ *
+ * Everything the runner derives from a vector is derived from these, so a
+ * declaration or a key that only a step past the cut names has no bearing on
+ * the replay, and a vector that gains such a step does not change it.
+ */
+function replayedSteps(vector: ContentVector): VectorStep[] {
+    return vector.steps.slice(0, firstHeldStep(vector));
 }
 
 /**
@@ -386,7 +412,7 @@ function undeclaredFacts(vector: ContentVector, declared: VectorReplay): VectorF
         }
         facts.push({ id, type, predecessors: [] });
     }
-    for (const step of vector.steps) {
+    for (const step of replayedSteps(vector)) {
         if (isWriteStep(step)) {
             add(step.write.key, undefined, "write key");
         } else if (isReadStep(step)) {
