@@ -178,11 +178,21 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
      * decide any user no stored fact names, instead of meeting the 500 that
      * `Keystore.getUserFact` threw on a keystore holding no row for them.
      *
-     * One place makes that choice for every decision here, so no route can
-     * answer the same caller differently for having been reached first, and
-     * the answer does not depend on the order the client called routes in
-     * (Constitution, Article 8). `Keystore.getUserFact` stays in the exported
-     * interface for anyone implementing it (#357).
+     * One place makes that choice for every decision that needs only the
+     * caller's reference, so no route can answer the same caller differently
+     * for having been reached first, and the answer does not depend on the
+     * order the client called routes in (Constitution, Article 8).
+     *
+     * This does not put the fact in the store, and for these decisions that
+     * changes no answer. A rule's user query reaches the caller only by
+     * walking from the given, so naming them takes a stored fact that already
+     * names them, and a stored fact naming them could not have been saved
+     * unless their user fact was already there. A caller no stored fact names
+     * is therefore decided identically whether or not the bare fact is held,
+     * which is the premise #357 rests on.
+     *
+     * {@link save} is the exception and says why. `Keystore.getUserFact`
+     * stays in the exported interface for anyone implementing it (#357).
      */
     private readerFact(userIdentity: UserIdentity): Promise<FactRecord> {
         return this.keystore.getOrCreateUserFact(userIdentity);
@@ -337,7 +347,20 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async save(userIdentity: UserIdentity | null, envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
         if (this.authorizationEngine) {
-            const userFact = userIdentity ? await this.readerFact(userIdentity) : null;
+            // Through the persisting wrapper, not {@link readerFact}, because
+            // this is the one decision whose answer depends on the fact being
+            // in the store and not merely on the caller's reference: the
+            // engine resolves a batch's predecessors from storage, so a save
+            // of a fact naming the caller's own user fact, with that fact left
+            // out of the batch, fails to resolve it where the same request
+            // after `GET /login` succeeds. `/login` and `getKnownFacts` call
+            // this same wrapper, so the two now answer alike (#357).
+            //
+            // The read, feed, load and content decisions deliberately do not
+            // come through here: none of them needs the stored fact, and a
+            // store write on every feed page is a cost this issue has no
+            // reason to add.
+            const userFact = userIdentity ? await this.getOrCreateUserFact(userIdentity) : null;
             const results = await this.authorizationEngine.authorizeFacts(envelopes, userFact);
             const userKeys : string[] = (userFact && userFact.fields.hasOwnProperty("publicKey"))
                 ? [ userFact.fields.publicKey ]

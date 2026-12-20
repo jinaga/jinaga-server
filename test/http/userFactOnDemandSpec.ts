@@ -339,6 +339,41 @@ describe("a signed-in user who never called /login", () => {
         expect(withoutLogin).not.toBe(500);
     });
 
+    // A prior no-login request leaves the keystore row behind without putting
+    // the bare `Jinaga.User` fact in the store, so a caller can hold its own
+    // key while the store does not hold the fact. `/save` is the one decision
+    // that depends on the difference: the authorization engine resolves a
+    // batch's predecessors from storage, so a fact naming the caller's own
+    // user fact, with that fact left out of the batch, used to fail to resolve
+    // it where the same request after `GET /login` succeeded.
+    it("may save a fact naming its own user fact, which the batch leaves out", async () => {
+        async function status(loginFirst: boolean): Promise<number> {
+            return await withServer(async fixture => {
+                fixture.as(newcomerIdentity);
+                if (loginFirst) {
+                    await fetch(`${fixture.baseUrl}/login`);
+                }
+                else {
+                    // The row alone, as an earlier request of this caller's
+                    // would have left it.
+                    await fixture.keystore.getOrCreateUserFact(newcomerIdentity);
+                }
+                const self = new User(
+                    (await fixture.keystore.getUserFact(newcomerIdentity)).fields.publicKey);
+                const facts = dehydrateFact(new Group(self, "my own"))
+                    .filter(record => record.type === Group.Type);
+                const response = await fetch(`${fixture.baseUrl}/save`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ facts })
+                });
+                return response.status;
+            });
+        }
+
+        expect(await status(false)).toBe(await status(true));
+    });
+
     it("holds a keystore row afterwards, and /login then returns the same user fact", async () => {
         await withServer(async fixture => {
             fixture.as(newcomerIdentity);
