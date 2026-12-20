@@ -258,7 +258,8 @@ IF (SELECT to_regclass('public.content') IS NULL) THEN
         fact_id integer PRIMARY KEY,
         CONSTRAINT fk_fact_id
             FOREIGN KEY (fact_id)
-            REFERENCES fact (fact_id),
+            REFERENCES fact (fact_id)
+            ON DELETE CASCADE,
         date_stored timestamp NOT NULL
             DEFAULT (now() at time zone 'utc')
     );
