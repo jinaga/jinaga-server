@@ -423,6 +423,12 @@ describe("PUT /content/:factType/:factHash", () => {
 
         expect(response.status).toBe(401);
         expect(await response.json()).toEqual({ code: "unauthenticated" });
+        // RFC 9110 §15.5.2 requires the challenge on every 401, and #324
+        // acceptance criterion 5 names this route among the places that send
+        // one. Asserted here rather than left to the route's sharing one
+        // function with the others: a branch that answered `res.status(401)`
+        // again would otherwise pass the suite.
+        expect(response.headers.get("www-authenticate")).toBe('Bearer realm="jinaga"');
     });
 
     it("describes the upload to a browser preflight", async () => {

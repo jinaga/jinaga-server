@@ -324,13 +324,33 @@ describe("the challenge a deployment configures", () => {
         expect(authenticationChallenge('a"b\\c')).toBe('Bearer realm="a\\"b\\\\c"');
     });
 
-    // No quoted-string spells a control character, so there is no challenge to
-    // send and the server says so where every other startup check does.
-    it("refuses a value no quoted-string can hold, at startup", () => {
-        expect(() => authenticationChallenge("bad\nrealm")).toThrow(RangeError);
-        expect(() => authenticationChallenge("jinaga", "https://replicator.example/\u0000"))
-            .toThrow(RangeError);
-        expect(() => JinagaServer.create({ authenticationRealm: "bad\nrealm" }))
-            .toThrow(RangeError);
+    // A character outside `qdtext` has no spelling in a quoted-string, so there
+    // is no challenge to send and the server says so where every other startup
+    // check does. Node screens a header value against the same grammar, so an
+    // unscreened one would make the first 401 fail instead.
+    it.each([
+        ["a control character in the realm", "bad\nrealm", undefined],
+        ["a NUL in the metadata URL", "jinaga", "https://replicator.example/\u0000"],
+        ["a character above U+00FF in the realm", "re\u0101lm", undefined],
+        ["an emoji in the metadata URL", "jinaga", "https://replicator.example/\u{1F600}"]
+    ])("refuses %s, at startup", (_name, realm, url) => {
+        expect(() => authenticationChallenge(realm, url)).toThrow(RangeError);
+        expect(() => JinagaServer.create({
+            authenticationRealm: realm,
+            resourceMetadataUrl: url
+        })).toThrow(RangeError);
+    });
+
+    // obs-text is inside the grammar, and Node accepts it in a header value, so
+    // a realm holding one is configuration rather than an error.
+    it("accepts obs-text, which the grammar admits", () => {
+        expect(authenticationChallenge("caf\u00e9")).toBe('Bearer realm="caf\u00e9"');
+    });
+
+    // The refusal names the character, so an operator can find it in a value
+    // whose offending byte is invisible in their console.
+    it("names the character it could not quote", () => {
+        expect(() => authenticationChallenge("re\u0101lm"))
+            .toThrow(/U\+0101/);
     });
 });

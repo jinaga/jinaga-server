@@ -54,20 +54,32 @@ const authenticationScheme = "Bearer";
 /**
  * A parameter value as an RFC 9110 §5.6.4 quoted-string.
  *
- * `qdtype` admits HTAB, SP and the visible characters, and a quoted-pair
- * escapes `"` and `\`. Nothing escapes a control character, so a value holding
- * one has no spelling in this grammar at all: it is refused rather than
+ * `qdtext` admits HTAB, SP, the visible ASCII characters and `obs-text`
+ * (U+0080 to U+00FF), and a quoted-pair escapes `"` and `\`. Everything else
+ * has no spelling in this grammar at all, whether it is a control character or
+ * a character above U+00FF: a value holding one is refused rather than
  * stripped, because stripping would send a realm the deployment did not
  * configure.
+ *
+ * The whole set is screened rather than the control characters alone. Node
+ * screens a header value against this same grammar and throws
+ * `ERR_INVALID_CHAR` for a character outside it, so a value that reaches
+ * `res.set` unscreened makes the *first 401* fail — which is the one answer
+ * this module exists to make well formed.
  */
 function quoted(setting: string, value: string): string {
-    const control = /[\x00-\x08\x0a-\x1f\x7f]/.exec(value);
-    if (control !== null) {
-        const codePoint = control[0].charCodeAt(0).toString(16).padStart(2, "0");
+    const outside = /[^\t\x20-\x7e\x80-\xff]/.exec(value);
+    if (outside !== null) {
+        const codePoint = outside[0]
+            .charCodeAt(0)
+            .toString(16)
+            .toUpperCase()
+            .padStart(4, "0");
         throw new RangeError(
-            `${setting} holds the control character U+00${codePoint.toUpperCase()}, ` +
-            "which cannot appear in an HTTP quoted-string (RFC 9110 §5.6.4), " +
-            "so no WWW-Authenticate challenge can carry it.");
+            `${setting} holds the character U+${codePoint}, which cannot appear ` +
+            "in an HTTP quoted-string (RFC 9110 §5.6.4 admits HTAB, SP, visible " +
+            "ASCII and obs-text up to U+00FF), so no WWW-Authenticate challenge " +
+            "can carry it.");
     }
     return `"${value.replace(/[\\"]/g, character => `\\${character}`)}"`;
 }
