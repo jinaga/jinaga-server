@@ -1,7 +1,11 @@
+import express from "express";
+import { AddressInfo } from "net";
+
 import {
     DistributionRules,
     FactManager,
     FactReference,
+    FeedCache,
     Forbidden,
     Invalid,
     MemoryStore,
@@ -17,10 +21,13 @@ import {
 import { AuthorizationKeystore } from "../../src/authorization/authorization-keystore";
 import { authenticationChallenge, schemeOfChallenge } from "../../src/http/authentication-challenge";
 import { Unauthenticated } from "../../src/http/errors";
+import { HttpRouter, RequestUser } from "../../src/http/router";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 import { VectorReplay } from "./replay";
 import {
     FactId,
+    FactReadCode,
+    FactReadReadStep,
     FactReadResponse,
     FactReadResult,
     FactReadVector,
@@ -51,6 +58,13 @@ import {
 // `merged-under-the-alias-rule` and `alias-under-the-merged-rule` are served
 // and `alias-beside-members` is refused. Those are guards here rather than a
 // change: they hold on the jinaga this repository depends on.
+//
+// A read is answered through `POST /read` itself: the request carries a
+// declaration built from the step's own givens, and the status, the code and
+// the facts are read back off the wire (issue #347). Below the router, a shape
+// no declaration can express reaches the store, and #334 pinned one such
+// answer as a divergence; the route cannot receive it, so the replay now
+// derives which steps those are and reports them instead of pinning them.
 //
 // A feed page is answered through `feedWithDistribution`, which is where the
 // server decides a page's distribution. The HTTP route then answers a denial
@@ -142,26 +156,18 @@ const loadSteps: string[] = [
  * divergence that closes shows up as a red test rather than as a pin nobody
  * reads.
  *
- * None of the four is a disagreement about a read's answer. Three are rules
- * jinaga refuses to load, and the fourth is a request `POST /read` cannot
- * receive.
+ * None of the three is a disagreement about a read's answer: each is a rule
+ * jinaga refuses to load.
+ *
+ * A fourth entry, `anonymous-unbound-proof`, was pinned here by #334 and is
+ * gone. Its read steps carry more start facts than the specification declares
+ * givens, which is a request no declaration can express, so the route cannot
+ * receive it at all. {@link expressibleOverHttp} derives that from the step
+ * and the specification, and the replay reports those steps rather than
+ * pinning the vector (issue #347). Its feed steps are replayed with every
+ * other vector's.
  */
 const diverges: { readonly [name: string]: string } = {
-    // `POST /read` takes one start fact per given, which the router resolves
-    // from the request's own declaration, so a proof with two givens for one
-    // cannot reach it over HTTP. Called with one anyway, jinaga's
-    // specification runner refuses it with an error the router classifies as
-    // neither `Invalid` nor `Forbidden`, so `handleError` answers 500 where
-    // the vector says 400. `POST /feeds` already carries the check that would
-    // answer 400 ("The number of start facts ... does not equal the number of
-    // inputs"); `read` does not.
-    "anonymous-unbound-proof":
-        "POST /read does not check that the proof is bound (RR-1). Given more "
-        + "start facts than givens it asks the rules first, so the anonymous "
-        + "reader is answered 401 with the challenge (#324) and one the rules "
-        + "admit reaches the store read, which fails with an error the router "
-        + "answers 500. The vector says 400 to both. The check POST /feeds "
-        + "already makes is missing from read.",
     // jinaga.js refuses a specification one of whose feeds would be the
     // product of two chains (`DisconnectedSpecificationError`,
     // jinaga-server#250), at parse time and for the whole specification. The
@@ -232,68 +238,124 @@ describe("the read and feed endpoints over jinaga-spec's fact read vectors", () 
         }
     });
 
+    it("reports every read step no declaration can express", () => {
+        // Derived from each step and its own specification rather than read
+        // off a list of names. `selectStart` binds one start fact per given,
+        // found by the given's own name, so a step whose givens outnumber or
+        // fall short of the specification's is a request `POST /read` cannot
+        // be sent, whatever the store would make of it when called directly.
+        const inexpressible = vectors.flatMap(vector => {
+            const specification = parseSpecification(vector.text);
+            const declared = specification === undefined
+                ? undefined
+                : specification.given.length;
+            return vector.steps.flatMap((step, index) => isFactReadReadStep(step)
+                && !expressibleOverHttp(step, declared)
+                ? [{ at: `${vector.name} step ${index}`, expected: step.expected }]
+                : []);
+        });
+
+        // The corpus carries such a step, so the skip in the replay below is
+        // not vacuous. A corpus that stopped carrying one would fail here
+        // rather than quietly leave the derivation untested.
+        expect(inexpressible.length).toBeGreaterThan(0);
+        // And each one is a 400 in the spec. That is the finding this replaces
+        // #334's pin with: the answer the vector asks for is the answer to a
+        // request no client can send, so it is the route's start-fact binding
+        // that rules the shape out rather than any check inside the read.
+        for (const { expected } of inexpressible) {
+            expect(expected.status).toBe(400);
+        }
+    });
+
     vectors.filter(vector => diverges[vector.name] === undefined).forEach(vector => {
         it(`answers every read and feed of ${vector.name} as the spec does`, async () => {
             const replica = await replicaOf(vector);
-            const observed: Answer[] = [];
-            const expected: Answer[] = [];
-
-            for (let index = 0; index < vector.steps.length; index++) {
-                const step = vector.steps[index];
-                if (isFactReadSaveStep(step)) {
-                    await replica.save(step.save);
-                    continue;
-                }
-                if (isFactReadLoadStep(step)) {
-                    // Pinned above, and skipped rather than answered wrongly.
-                    expect(loadSteps).toContain(`${vector.name} step ${index}`);
-                    continue;
-                }
-                const at = `${vector.name} step ${index}`;
-                const identity = identityOf(step.read.user);
-
-                observed.push({ at, ...await replica.read(identity, step.read.givens) });
-                expected.push({ at, ...answerOf(step.expected, at) });
-
-                // Each feed of the read's specification, in `buildFeeds`'
-                // order, answered for the same reader. The givens are compared
-                // too: a feed uses some of the read's givens, and which ones is
-                // part of what the vector states.
-                const feeds = replica.feedsOf(step.read.givens);
-                expect(feeds === undefined || feeds.length).toBe(
-                    feeds === undefined || step.feeds.length);
-                for (let i = 0; i < step.feeds.length; i++) {
-                    const feedAt = `${at} feed ${i}`;
-                    const feed = feeds === undefined ? undefined : feeds[i];
-                    const before = replica.reads();
-                    observed.push({
-                        at: feedAt,
-                        ...(feed === undefined
-                            // The parser refused the specification, so it has
-                            // no feeds: a client can neither read it nor
-                            // subscribe to any feed of it, and each one is the
-                            // same 400 the read is.
-                            ? { status: 400, code: "bad_request", storeRead: false }
-                            : {
-                                givens: feed.givens,
-                                ...await replica.feed(identity, feed.specification, feed.start),
-                                storeRead: replica.reads() > before
-                            })
-                    });
-                    expected.push({
-                        at: feedAt,
-                        ...(feed === undefined ? {} : { givens: step.feeds[i].givens }),
-                        ...answerOf(step.feeds[i].expected, feedAt, step.feeds[i].givens),
-                        // A page is read from the store exactly when it is
-                        // served, which is criterion 2 for every refused feed.
-                        storeRead: step.feeds[i].expected.status === 200
-                    });
-                }
+            try {
+                await compare(vector, replica);
             }
-
-            expect(observed).toEqual(expected);
+            finally {
+                await replica.close();
+            }
         });
     });
+
+    /**
+     * Every read and feed of one vector, compared with what it states.
+     *
+     * Separated from the `it` so that the replica's HTTP server is closed on
+     * every exit, including a failed expectation.
+     */
+    async function compare(vector: FactReadVector, replica: Replica): Promise<void> {
+        const observed: Answer[] = [];
+        const expected: Answer[] = [];
+
+        for (let index = 0; index < vector.steps.length; index++) {
+            const step = vector.steps[index];
+            if (isFactReadSaveStep(step)) {
+                await replica.save(step.save);
+                continue;
+            }
+            if (isFactReadLoadStep(step)) {
+                // Pinned above, and skipped rather than answered wrongly.
+                expect(loadSteps).toContain(`${vector.name} step ${index}`);
+                continue;
+            }
+            const at = `${vector.name} step ${index}`;
+            const identity = identityOf(step.read.user);
+
+            if (expressibleOverHttp(step, replica.declaredGivens())) {
+                observed.push({ at, ...await replica.read(identity, step.read.givens) });
+                expected.push({ at, ...answerOf(step.expected, at, replica.statedResult) });
+            }
+            else {
+                // Reported by the test above and left out of the
+                // comparison, because no request carries this step. The
+                // skip is derived: it fires only where the step's givens
+                // and the specification's disagree in number.
+                expect(step.read.givens.length).not.toBe(replica.declaredGivens());
+            }
+
+            // Each feed of the read's specification, in `buildFeeds`'
+            // order, answered for the same reader. The givens are compared
+            // too: a feed uses some of the read's givens, and which ones is
+            // part of what the vector states.
+            const feeds = replica.feedsOf(step.read.givens);
+            expect(feeds === undefined || feeds.length).toBe(
+                feeds === undefined || step.feeds.length);
+            for (let i = 0; i < step.feeds.length; i++) {
+                const feedAt = `${at} feed ${i}`;
+                const feed = feeds === undefined ? undefined : feeds[i];
+                const before = replica.reads();
+                observed.push({
+                    at: feedAt,
+                    ...(feed === undefined
+                        // The parser refused the specification, so it has
+                        // no feeds: a client can neither read it nor
+                        // subscribe to any feed of it, and each one is the
+                        // same 400 the read is.
+                        ? { status: 400, code: "bad_request", storeRead: false }
+                        : {
+                            givens: feed.givens,
+                            ...await replica.feed(identity, feed.specification, feed.start),
+                            storeRead: replica.reads() > before
+                        })
+                });
+                expected.push({
+                    at: feedAt,
+                    ...(feed === undefined ? {} : { givens: step.feeds[i].givens }),
+                    ...answerOf(
+                        step.feeds[i].expected, feedAt, replica.statedResult,
+                        step.feeds[i].givens),
+                    // A page is read from the store exactly when it is
+                    // served, which is criterion 2 for every refused feed.
+                    storeRead: step.feeds[i].expected.status === 200
+                });
+            }
+        }
+
+        expect(observed).toEqual(expected);
+    }
 });
 
 describe("what this server does with the fact read vectors it diverges from", () => {
@@ -334,47 +396,24 @@ describe("what this server does with the fact read vectors it diverges from", ()
             });
         });
 
-    it("answers anonymous-unbound-proof's read with an error POST /read reports as 500", async () => {
-        const vector = vectorNamed("anonymous-unbound-proof");
-        const replica = await replicaOf(vector);
-        for (const step of vector.steps) {
-            if (isFactReadSaveStep(step)) {
-                await replica.save(step.save);
-            }
-        }
-        const unbound = vector.steps.flatMap((step, index) => isFactReadReadStep(step)
-            ? [{ index, step }]
-            : []);
-        // Every read of this vector is the unbound one, and the vector says
-        // each is 400.
-        expect(unbound.length).toBeGreaterThan(0);
-        for (const { step } of unbound) {
-            expect(step.expected.status).toBe(400);
-            expect(step.read.givens.length).toBeGreaterThan(1);
-            const answer = replica.read(identityOf(step.read.user), step.read.givens);
-            if (step.read.user === null) {
-                // Nothing checks the proof, so the rules are asked first and
-                // refuse this reader for want of a token (#324). The answer is
-                // 401 rather than the 400 the vector states, and it is about
-                // the reader rather than about the proof.
-                await expect(answer).resolves.toEqual({
-                    status: 401,
-                    code: "unauthenticated",
-                    wwwAuthenticate: schemeOfChallenge(authenticationChallenge())
-                });
-            }
-            else {
-                // A reader the rules admit reaches the store read, which
-                // refuses the unbound proof with an error the router classifies
-                // as neither `Invalid` nor `Forbidden`. Its classification is an
-                // allow-list, so anything outside it is answered 500.
-                // `replica.read` maps the two it knows and rethrows the rest,
-                // which is what rejects here.
-                await expect(answer).rejects.toThrow(/number of start references/);
-            }
-        }
-    });
 });
+
+/**
+ * Whether a read step can be written as a request `POST /read` can receive.
+ *
+ * The route resolves one start fact per given, by the given's own name, from
+ * the request's declaration (`selectStart`). So a step that binds a different
+ * number of start facts than the specification declares givens is a shape no
+ * declaration can carry, and the answer the vector states for it is unreachable
+ * over HTTP. jinaga-spec reaches such a step by calling the read directly.
+ *
+ * `declaredGivens` is undefined where the parser refused the specification. The
+ * route refuses that request before it reads any declaration, so the step is
+ * expressible: it is sent as the specification text alone.
+ */
+function expressibleOverHttp(step: FactReadReadStep, declaredGivens: number | undefined): boolean {
+    return declaredGivens === undefined || step.read.givens.length === declaredGivens;
+}
 
 /** Every step a pinned entry could name, spelled as the pins spell it. */
 function stepNames(vectors: FactReadVector[]): string[] {
@@ -399,7 +438,7 @@ interface Answer {
     readonly at: string;
     readonly status: number;
     readonly code: string;
-    /** The ids of the facts a read returned, as sets at every depth. */
+    /** The values a read returned, as sets at every depth. */
     readonly results?: string[];
     /** A feed page's tuples, as a set. */
     readonly tuples?: string[];
@@ -438,7 +477,12 @@ type Outcome = Omit<Answer, "at" | "givens">;
  * so the comparison adds the givens back and holds each tuple to a set, which
  * is how the vectors ask for tuples to be compared.
  */
-function answerOf(response: FactReadResponse, at: string, givens: FactId[] = []): Outcome {
+function answerOf(
+    response: FactReadResponse,
+    at: string,
+    stated: (result: FactReadResult) => WireResult,
+    givens: FactId[] = []
+): Outcome {
     const unauthenticated = response.status === 401;
     if (unauthenticated && !answers401.includes(at)) {
         throw new Error(`${at} answers 401, which no pinned entry names.`);
@@ -451,7 +495,7 @@ function answerOf(response: FactReadResponse, at: string, givens: FactId[] = [])
         wwwAuthenticate: asForbidden ? undefined : response.wwwAuthenticate,
         results: response.results === undefined
             ? undefined
-            : asSet(response.results.map(resultKey)),
+            : asSet(response.results.map(result => resultKey(stated(result)))),
         tuples: response.tuples === undefined
             ? undefined
             : asSet(response.tuples.map(tuple => tupleKey([...givens, ...tuple])))
@@ -462,9 +506,64 @@ function asSet(keys: string[]): string[] {
     return [...new Set(keys)].sort();
 }
 
+/**
+ * One result, in the shape the two sides are compared in.
+ *
+ * A row holds what `POST /read` carries for each component of the projection:
+ * a fact as `type|hash`, a hash as the hash itself, and a field as the field's
+ * value. The vector states the id of the fact each component is read from, and
+ * `vectors/README.md` ("fact-read") states that a server returns the field's
+ * value or the hash in its place, so the expected side translates each id into
+ * that value through the fact the vector saved for it, and the observed side
+ * reads it off the response.
+ */
+interface WireResult {
+    readonly row: unknown[];
+    readonly children: WireResult[][];
+}
+
 /** A result as a string that ignores the order of, and repeats among, children. */
-function resultKey(result: FactReadResult): string {
+function resultKey(result: WireResult): string {
     return JSON.stringify([result.row, result.children.map(children => asSet(children.map(resultKey)))]);
+}
+
+/**
+ * A projected fact, as the fact the vector's own id names.
+ *
+ * `POST /read` returns a projected fact hydrated, and a hydrated fact carries
+ * no hash. Nor can one be computed back from it: `extractResults` reads every
+ * array it meets as a list of projected results, so each element of a
+ * multi-valued predecessor reaches the client as null, and the predecessors a
+ * hash is computed over are gone. That is a defect of the route rather than of
+ * this replay, and the pull request reports it.
+ *
+ * A fact is therefore identified by its type and its fields. `VectorReplay`
+ * gives every fact the vector's name and the vector's own id, exactly so that
+ * two facts of one type cannot collide, so no two facts of a vector share both,
+ * and the comparison is as exact as one over ids. The keys are sorted, so the
+ * order a response happens to carry them in is not part of it.
+ */
+function fieldsKey(fields: { [field: string]: any }): string {
+    return JSON.stringify(Object.keys(fields).sort().map(name => [name, fields[name]]));
+}
+
+/** The fields of a projected fact: every value that is not a predecessor. */
+function projectedFields(value: any): { [field: string]: any } {
+    return Object.fromEntries(Object.entries(value)
+        .filter(([name, field]) => name !== "type" && typeof field !== "object"));
+}
+
+/**
+ * The components of a projection, in the order a vector's row and children
+ * state them: every component that is not a child specification contributes one
+ * cell of the row, and every child specification one list of children.
+ */
+function componentsOf(projection: any): { singular: any[], children: any[] } {
+    const components: any[] = projection.type === "composite" ? projection.components : [projection];
+    return {
+        singular: components.filter(component => component.type !== "specification"),
+        children: components.filter(component => component.type === "specification")
+    };
 }
 
 /** A tuple as a set of ids, because a page promises no order within one. */
@@ -484,10 +583,40 @@ interface Replica {
     save(facts: VectorFact[]): Promise<void>;
     /** How many times the store's `feed` has been called. */
     reads(): number;
+    /**
+     * The number of givens the read's specification declares, or undefined
+     * where the parser refused it. {@link expressibleOverHttp} reads it.
+     */
+    declaredGivens(): number | undefined;
+    /** The answer `POST /read` gives this reader for these givens. */
     read(identity: UserIdentity | null, givens: FactId[]): Promise<Outcome>;
     feed(identity: UserIdentity | null, feed: Specification, start: FactReference[]): Promise<Outcome>;
     /** Each feed of the read's specification, or undefined where it has none. */
     feedsOf(givens: FactId[]): Feed[] | undefined;
+    /** One result the vector states, in the shape the answer is compared in. */
+    statedResult(result: FactReadResult): WireResult;
+    /** Stop the server this replica answers reads through. */
+    close(): Promise<void>;
+}
+
+/**
+ * The fact read codes, by the status each one carries.
+ *
+ * `POST /read` answers in plain text and carries no machine-readable code, so
+ * the code is derived from the status rather than parsed out of the body. A
+ * status outside this map is reported as `status_<n>`, which compares unequal
+ * to whatever the vector states and so shows up in the diff rather than
+ * throwing out of the replay.
+ */
+const codeByStatus: { readonly [status: number]: FactReadCode } = {
+    200: "ok",
+    400: "bad_request",
+    401: "unauthenticated",
+    403: "forbidden"
+};
+
+function codeOf(status: number): string {
+    return codeByStatus[status] ?? `status_${status}`;
 }
 
 /**
@@ -534,8 +663,32 @@ async function replicaOf(vector: FactReadVector): Promise<Replica> {
     const authorization = new AuthorizationKeystore(
         factManager, storage, keystore, null, rulesOf(vector));
 
+    // The route itself, so a read is the request a client sends rather than a
+    // call below it. The reader of the step in hand is applied by the
+    // middleware: `POST /read` takes its identity from `req.user`, as whatever
+    // authentication a host mounts in front of this router leaves it.
+    let currentUser: RequestUser | undefined;
+    const router = new HttpRouter(factManager, authorization, new FeedCache(), "*");
+    const app = express();
+    app.use(express.text());
+    app.use((req, _res, next) => {
+        (req as any).user = currentUser;
+        next();
+    });
+    app.use(router.handler);
+    const server = app.listen(0);
+    await new Promise<void>(resolve => server.once("listening", () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
     const specification = parseSpecification(vector.text);
     const idByHash = new Map<string, FactId>();
+    // Each saved fact's fields, by the id the vector names it with. A field
+    // component of a projection returns the field's value over HTTP, and this
+    // is where the expected value for the fact the vector's row names is read
+    // from. The vectors state no field values of their own: `VectorReplay`
+    // gives every fact the fields that keep its hash distinct, so a component
+    // naming any other field reads undefined on both sides.
+    const fieldsById = new Map<FactId, { [field: string]: any }>();
 
     // Counting the store's own feed reads, which is where a feed page becomes
     // SQL in the Postgres store (`sqlFromFeed`). A denial is decided before
@@ -559,14 +712,81 @@ async function replicaOf(vector: FactReadVector): Promise<Replica> {
         return idByHash.get(`${found.type}|${found.hash}`) ?? null;
     }
 
+    /** `let g: Group = #hash` for each given, as a request declares them. */
+    function declarationOf(givens: FactId[]): string {
+        return specification!.given
+            .map((given, index) =>
+                `let ${given.label.name}: ${given.label.type} = #${reference(givens[index]).hash}`)
+            .join("\n");
+    }
+
+    /** What the response carries for one component of the fact an id names. */
+    function statedValue(component: any, id: FactId | null): unknown {
+        if (id === null) {
+            return null;
+        }
+        if (component.type === "fact") {
+            const fields = fieldsById.get(id);
+            if (fields === undefined) {
+                throw new Error(`${vector.name} names fact ${id}, which no save step declares.`);
+            }
+            return `${reference(id).type}|${fieldsKey(fields)}`;
+        }
+        if (component.type === "hash") {
+            return reference(id).hash;
+        }
+        if (component.type === "field") {
+            const fields = fieldsById.get(id);
+            if (fields === undefined) {
+                throw new Error(`${vector.name} names fact ${id}, which no save step declares.`);
+            }
+            return fields[component.field] ?? null;
+        }
+        throw new Error(`${vector.name} projects a ${component.type}, which this replay cannot read.`);
+    }
+
+    /** One result the vector states, as the response would carry it. */
+    function statedAt(projection: any, result: FactReadResult): WireResult {
+        const { singular, children } = componentsOf(projection);
+        return {
+            row: singular.map((component, index) => statedValue(component, result.row[index])),
+            children: children.map((component, index) => result.children[index]
+                .map(child => statedAt(component.projection, child)))
+        };
+    }
+
+    /** One result the response carried, in the same shape. */
+    function observedResult(projection: any, value: any): WireResult {
+        const { singular, children } = componentsOf(projection);
+        // A projection of one component projects the value itself; a composite
+        // one names each component, and the response is an object of those
+        // names.
+        const composite = projection.type === "composite";
+        return {
+            row: singular.map(component => {
+                const found = composite ? value[component.name] : value;
+                if (found === undefined || found === null) {
+                    return null;
+                }
+                return component.type === "fact"
+                    ? `${found.type}|${fieldsKey(projectedFields(found))}`
+                    : found;
+            }),
+            children: children.map(component => (value[component.name] as any[])
+                .map(child => observedResult(component.projection, child)))
+        };
+    }
+
     return {
         reads: () => feedReads,
 
         async save(facts) {
             const envelopes = replay.envelopes(facts);
-            for (const fact of facts) {
+            for (let index = 0; index < facts.length; index++) {
+                const fact = facts[index];
                 const found = reference(fact.id);
                 idByHash.set(`${found.type}|${found.hash}`, fact.id);
+                fieldsById.set(fact.id, envelopes[index].fact.fields);
             }
             await storage.save(envelopes);
         },
@@ -584,31 +804,60 @@ async function replicaOf(vector: FactReadVector): Promise<Replica> {
             }));
         },
 
+        declaredGivens: () => specification === undefined
+            ? undefined
+            : specification.given.length,
+
         async read(identity, givens) {
-            if (specification === undefined) {
-                // The parser refused the specification, which `toInvalidInput`
-                // in the router classifies as `Invalid` and `handleError`
-                // answers 400. That is what the vectors whose proof is not
-                // bound (RR-1) expect.
-                return { status: 400, code: "bad_request" };
-            }
-            try {
-                const results = await authorization.read(
-                    identity, givens.map(reference), specification);
+            // The request a client sends: a declaration that binds each given
+            // of the specification to the fact the step names, and then the
+            // vector's own text. Where the parser refuses the specification
+            // there are no givens to declare, and the route refuses the body
+            // before it reads a declaration, so the text goes on its own.
+            const body = specification === undefined
+                ? vector.text
+                : `${declarationOf(givens)}\n${vector.text}`;
+            currentUser = identity === null
+                ? undefined
+                : { provider: identity.provider, id: identity.id, profile: { displayName: identity.id } };
+            const response = await fetch(`${baseUrl}/read`, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain", "Accept": "application/json" },
+                body
+            });
+            if (response.status !== 200) {
+                // A 401 carries the challenge the server built (#324). Its
+                // scheme is read off the header the response actually sent,
+                // rather than rebuilt here, so this cannot agree with a vector
+                // while the client is told to authenticate another way.
+                const challenge = response.headers.get("WWW-Authenticate");
                 return {
-                    status: 200,
-                    code: "ok",
-                    // The vector's own projection says which labels a row holds
-                    // and in which order, and the parsed one says the same
-                    // labels in the order the text declares them. A row is read
-                    // from the vector's, so the two orders cannot disagree.
-                    results: asSet(results.map(solution =>
-                        resultKey(resultAt(vector.specification.projection, solution, idOf))))
+                    status: response.status,
+                    code: codeOf(response.status),
+                    ...(challenge === null ? {} : { wwwAuthenticate: schemeOfChallenge(challenge) })
                 };
             }
-            catch (error) {
-                return refusalOf(error);
-            }
+            const projected = await response.json() as any[];
+            return {
+                status: 200,
+                code: "ok",
+                // Read against the vector's own projection, which is what
+                // fixes the order of a row's cells; the response names each
+                // component, so a cell is found by name rather than by
+                // position, and the order the parsed text happens to declare
+                // them in does not enter. A component the response does not
+                // carry reads as null and shows up in the comparison.
+                results: asSet(projected.map(value =>
+                    resultKey(observedResult(vector.specification.projection, value))))
+            };
+        },
+
+        statedResult(result) {
+            return statedAt(vector.specification.projection, result);
+        },
+
+        close() {
+            return new Promise<void>(resolve => server.close(() => resolve()));
         },
 
         async feed(identity, feed, start) {
@@ -651,35 +900,6 @@ function refusalOf(error: unknown): Outcome {
         return { status: 400, code: "bad_request" };
     }
     throw error;
-}
-
-/**
- * The result the vector states, read out of what the replica returned.
- *
- * A read returns one `{ tuple, result }` per solution, and the tuple binds
- * every label the specification names to the fact it holds. So a row is read
- * from the tuple rather than from the projected value, which is what lets a
- * component that reads a field or a hash hold the id of the fact it is read
- * from, as the vectors state it (`vectors/README.md`, "fact-read"); the server
- * returns the field's value or the hash in its place.
- */
-function resultAt(
-    projection: any,
-    solution: any,
-    idOf: (reference: FactReference) => FactId | null
-): FactReadResult {
-    const components: any[] = projection.type === "composite" ? projection.components : [projection];
-    const row = components
-        .filter(component => component.type !== "specification")
-        .map(component => {
-            const found = solution.tuple[component.label] as FactReference | undefined;
-            return found === undefined ? null : idOf(found);
-        });
-    const children = components
-        .filter(component => component.type === "specification")
-        .map(component => (solution.result[component.name] as any[])
-            .map(child => resultAt(component.projection, child, idOf)));
-    return { row, children };
 }
 
 /**
