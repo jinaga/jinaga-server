@@ -7,7 +7,7 @@ set -e
 # schema's ids has no reason to order another's.
 #
 # Every statement that names a table is generated from the catalog, so `alt`
-# gets a counterpart to whatever tables `1-setup.sql` leaves in `public`,
+# gets a counterpart to whatever tables `setup.sql` leaves in `public`,
 # including ones added after this script was written. This file names none.
 #
 # What a copied table carries:
