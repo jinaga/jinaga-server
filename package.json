@@ -10,6 +10,7 @@
     "setup.sh",
     "upgrade.sh",
     "setup.sql",
+    "grant.sql",
     "repair-edge-order.sql"
   ],
   "scripts": {
