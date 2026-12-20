@@ -224,6 +224,53 @@ export function firstHeldStep(vector: ContentVector): number {
     return at === -1 ? vector.steps.length : at;
 }
 
+/** A vector the replay cuts short, and the index it is cut short at. */
+export interface CutShortVector {
+    readonly name: string;
+    readonly firstHeld: number;
+}
+
+/**
+ * The vectors a replay cuts short, in name order, derived from the set it is
+ * given.
+ */
+export function cutShortVectors(vectors: ContentVector[]): CutShortVector[] {
+    return vectors
+        .filter(vector => firstHeldStep(vector) < vector.steps.length)
+        .map(vector => ({ name: vector.name, firstHeld: firstHeldStep(vector) }))
+        .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/**
+ * The vectors the replay cuts short at the pin `jinaga-spec.ref` names, and
+ * the step each one is cut short at.
+ *
+ * Holding a read is RR-6, which is #261 Phase 3. Until then a store that
+ * answers every read at once cannot replay a hold, or the ticks that answer
+ * one, so each of these vectors is replayed up to its first such step and no
+ * further.
+ *
+ * Pinning the cut, and not just the names, is what keeps it from quietly
+ * moving. A vector whose hold moves earlier when the vendored copies are
+ * regenerated takes steps out of both runs, and a filter that started cutting
+ * more would take whole vectors out of them; either shows up against this list
+ * rather than as a test that quietly stopped checking what it used to.
+ *
+ * It is pinned here, once, because both runs read it: the Jest run in
+ * `contentVectorsSpec.ts` and the Postgres run in
+ * `integration-test/jinaga-test/content-service.test.js` (#308). A list in
+ * each of them could agree with its own runner and disagree with the other's.
+ */
+export const vectorsCutShort: readonly CutShortVector[] = [
+    { name: "anonymous-not-shared", firstHeld: 4 },
+    { name: "hold-admitted-at-once", firstHeld: 3 },
+    { name: "hold-membership-arrives", firstHeld: 3 },
+    { name: "hold-object-uploaded", firstHeld: 2 },
+    { name: "hold-revoked", firstHeld: 3 },
+    { name: "hold-times-out", firstHeld: 3 },
+    { name: "rules-asked-of-every-feed", firstHeld: 6 }
+];
+
 /**
  * A content hash vector: the content hash of an object, given either inline in
  * hex as `bytes`, or as `ramp`, the object of that many bytes whose byte `i`

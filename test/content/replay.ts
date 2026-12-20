@@ -51,7 +51,7 @@ export class VectorReplay {
      * change its hash and so its identity.
      */
     constructor(
-        private readonly name: string,
+        readonly name: string,
         private readonly userPublicKey?: (id: FactId) => string,
         private readonly projectedFields?: (fact: VectorFact) => { [field: string]: any }
     ) { }
@@ -153,14 +153,19 @@ export interface ReplayedStep {
  * hold or a tick replays the prefix that asks nothing of them
  * (`firstHeldStep` in `vectors.ts`). It defaults to the whole vector, for a
  * caller that answers every step itself.
+ * @param name The name the replayed facts carry, which defaults to the
+ * vector's own. A runner whose store outlives one run passes a name of its
+ * own, so that a rerun's facts are not the previous run's; it has to be the
+ * name the declaration pass used, or the two passes would name different facts.
  */
 export async function replayVector(
     vector: ContentVector,
     save: (envelopes: FactEnvelope[]) => Promise<unknown>,
     onStep: (replayed: ReplayedStep) => Promise<void>,
-    until: number = vector.steps.length
+    until: number = vector.steps.length,
+    name: string = vector.name
 ): Promise<void> {
-    const replay = new VectorReplay(vector.name);
+    const replay = new VectorReplay(name);
     for (let index = 0; index < until; index++) {
         const step = vector.steps[index];
         if (isSaveStep(step)) {

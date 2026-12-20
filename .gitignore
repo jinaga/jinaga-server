@@ -2,6 +2,7 @@ node_modules/
 .npm/
 .idea/
 dist/
+dist-integration/
 .vscode
 npm-debug.log
 .DS_Store
