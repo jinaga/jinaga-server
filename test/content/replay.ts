@@ -40,10 +40,20 @@ export class VectorReplay {
      * one the keystore answers with. Omitted, a user fact carries the name and
      * the id like every other fact, which is enough to keep the hashes apart
      * where no reader has to be recognized.
+     * @param projectedFields Further fields for a fact, for a runner whose
+     * vectors project a field by name. A vector states the id of the fact a
+     * field is read from and no value for the field itself, so a fact that
+     * carries nothing under that name reads as absent however the field was
+     * projected, and a runner comparing values cannot tell a field read from
+     * the wrong fact, or omitted entirely, from the right answer. A value per
+     * fact closes that. It is not applied to a `Jinaga.User` given a
+     * `userPublicKey`: that fact is the keystore's, and another field would
+     * change its hash and so its identity.
      */
     constructor(
         private readonly name: string,
-        private readonly userPublicKey?: (id: FactId) => string
+        private readonly userPublicKey?: (id: FactId) => string,
+        private readonly projectedFields?: (fact: VectorFact) => { [field: string]: any }
     ) { }
 
     /** The fact this vector id names, once a stored batch has carried it. */
@@ -120,7 +130,7 @@ export class VectorReplay {
             ? (this.userPublicKey === undefined
                 ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
                 : { publicKey: this.userPublicKey(fact.id) })
-            : { vector: this.name, id: fact.id };
+            : { vector: this.name, id: fact.id, ...this.projectedFields?.(fact) };
         const hash = computeHash(fields, predecessors);
         this.references.set(fact.id, { type: fact.type, hash });
         return { fact: { type: fact.type, hash, predecessors, fields }, signatures: [] };

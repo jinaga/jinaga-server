@@ -548,9 +548,28 @@ function fieldsKey(fields: { [field: string]: any }): string {
 }
 
 /** The fields of a projected fact: every value that is not a predecessor. */
-function projectedFields(value: any): { [field: string]: any } {
+function fieldsOfProjected(value: any): { [field: string]: any } {
     return Object.fromEntries(Object.entries(value)
         .filter(([name, field]) => name !== "type" && typeof field !== "object"));
+}
+
+/**
+ * Every field name a projection reads, at any depth.
+ *
+ * A vector states the id of the fact a field is read from and no value for the
+ * field itself, and `VectorReplay` gives a fact only the fields that keep its
+ * hash apart, so nothing carries a projected field's name and every such cell
+ * reads as absent on both sides of the comparison. The replay gives each fact
+ * a value of its own under each of these names, derived from the vector rather
+ * than stated by it, so that a field read from the wrong fact, or left out of
+ * the response altogether, no longer compares equal to the right answer.
+ */
+function projectedFieldNames(projection: any): string[] {
+    const { singular, children } = componentsOf(projection);
+    return [
+        ...singular.filter(component => component.type === "field").map(component => component.field),
+        ...children.flatMap(component => projectedFieldNames(component.projection))
+    ];
 }
 
 /**
@@ -646,13 +665,19 @@ async function replicaOf(vector: FactReadVector): Promise<Replica> {
             }
         }
     }
-    const replay = new VectorReplay(vector.name, id => {
-        const key = publicKeys.get(id);
-        if (key === undefined) {
-            throw new Error(`${vector.name} names user ${id}, whom no save step declares.`);
-        }
-        return key;
-    });
+    const fieldNames = [...new Set(projectedFieldNames(vector.specification.projection))];
+    const replay = new VectorReplay(
+        vector.name,
+        id => {
+            const key = publicKeys.get(id);
+            if (key === undefined) {
+                throw new Error(`${vector.name} names user ${id}, whom no save step declares.`);
+            }
+            return key;
+        },
+        // One value per fact under each name the projection reads, so the
+        // comparison of a field cell is of a value only the right fact carries.
+        fact => Object.fromEntries(fieldNames.map(name => [name, `${name} of ${fact.id}`])));
 
     const factManager = new FactManager(
         new PassThroughFork(storage),
@@ -769,7 +794,7 @@ async function replicaOf(vector: FactReadVector): Promise<Replica> {
                     return null;
                 }
                 return component.type === "fact"
-                    ? `${found.type}|${fieldsKey(projectedFields(found))}`
+                    ? `${found.type}|${fieldsKey(fieldsOfProjected(found))}`
                     : found;
             }),
             children: children.map(component => (value[component.name] as any[])
