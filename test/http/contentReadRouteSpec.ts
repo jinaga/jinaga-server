@@ -32,7 +32,7 @@ import { ContentPolicy, ContentService } from "../../src/content/content-service
 import { DeclaredContentPolicy } from "../../src/content/declared-content-policy";
 import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { FileSystemObjectStore, contentHash } from "../../src/content/object-store";
-import { HttpRouter, RequestUser } from "../../src/http/router";
+import { exceptContentRoutes, HttpRouter, RequestUser } from "../../src/http/router";
 import { JinagaServer } from "../../src/jinaga-server";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 
@@ -266,6 +266,11 @@ const CONNECTED_TWO_GIVEN_PROOF = `
     } => d
 `;
 
+// Where these tests mount the handler, named once, so the exclusion pattern
+// and the request URLs are derived from one value rather than agreeing by
+// hand.
+const jinagaPath = "/jinaga";
+
 describe("POST /content/:factType/:factHash/read", () => {
     let server: Server;
     let baseUrl: string;
@@ -365,14 +370,23 @@ describe("POST /content/:factType/:factHash/read", () => {
 
         currentUser = requestUserOf(memberIdentity);
         const app = express();
-        app.use(express.text());
         app.use((req, _res, next) => {
             if (currentUser) {
                 (req as any).user = currentUser;
             }
             next();
         });
-        app.use(router.handler);
+        // The host setup `README.md` documents, and the one `src/debug.ts` and
+        // `replicator/index.ts` use: the parsers the other routes need,
+        // mounted everywhere except where a content route reads the request
+        // stream itself. `exceptContentRoutes` is the library's own, imported
+        // rather than restated, so every case below runs against the
+        // derivation a host actually gets. A suite that mounted
+        // `express.text()` over the content routes would pass while a
+        // replicator answered 400 to every read.
+        app.use(exceptContentRoutes(jinagaPath), express.json());
+        app.use(exceptContentRoutes(jinagaPath), express.text());
+        app.use(jinagaPath, router.handler);
         server = app.listen(0);
         await new Promise<void>(resolve => server.once("listening", () => resolve()));
         baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -404,7 +418,7 @@ describe("POST /content/:factType/:factHash/read", () => {
         headers: { [name: string]: string } = {}
     ): Promise<Response> {
         return fetch(
-            `${baseUrl}/content/${encodeURIComponent(key.type)}/${encodeURIComponent(key.hash)}/read`,
+            `${baseUrl}${jinagaPath}/content/${encodeURIComponent(key.type)}/${encodeURIComponent(key.hash)}/read`,
             {
                 method: "POST",
                 headers: { "Content-Type": "text/plain", ...headers },
@@ -579,7 +593,7 @@ describe("POST /content/:factType/:factHash/read", () => {
         // the preflight appears and disappears with the route it describes
         // (#282 answers the upload's for the same reason).
         const response = await fetch(
-            `${baseUrl}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}/read`,
+            `${baseUrl}${jinagaPath}/content/${encodeURIComponent(plainDocument.type)}/${encodeURIComponent(plainDocument.hash)}/read`,
             { method: "OPTIONS" });
 
         expect(response.status).toBe(204);
@@ -775,6 +789,54 @@ function headersApartFromDate(response: Response): { [name: string]: string } {
     });
     return headers;
 }
+
+// `exceptContentRoutes` has only the path to tell a route that reads the
+// request stream itself from one whose body a parser must read. The cases
+// below pin that distinction on the pattern directly, rather than only through
+// a server: an exclusion that covered the read would leave `express.text()`
+// off the one route that needs it, and every content read would answer 400
+// under the host setup `README.md` documents.
+describe("the body-parser exclusion", () => {
+    // Express matches a `use` pattern against the pathname, so these are the
+    // pathnames a host's parsers are offered.
+    const upload = `${jinagaPath}/content/${Document.Type}/abc`;
+    const readPath = `${upload}/read`;
+
+    it("keeps a parser off the upload, which reads its own stream", () => {
+        expect(exceptContentRoutes(jinagaPath).test(upload)).toBe(false);
+    });
+
+    it("lets a parser reach the read, whose body is a text proof", () => {
+        expect(exceptContentRoutes(jinagaPath).test(readPath)).toBe(true);
+    });
+
+    it("decides both without regard to case, as Express routes them", () => {
+        expect(exceptContentRoutes(jinagaPath).test(upload.toUpperCase())).toBe(false);
+        expect(exceptContentRoutes(jinagaPath).test(readPath.toUpperCase())).toBe(true);
+    });
+
+    it("decides both through a doubled slash, as Express routes them", () => {
+        const doubled = `${jinagaPath}//content/${Document.Type}/abc`;
+        expect(exceptContentRoutes(jinagaPath).test(doubled)).toBe(false);
+        expect(exceptContentRoutes(jinagaPath).test(`${doubled}/read`)).toBe(true);
+    });
+
+    it("keeps a parser off an upload whose own hash ends in the suffix", () => {
+        // A content hash is percent-encoded in the path, so it cannot hold a
+        // literal `/` and cannot end in `/read` however it is spelled. An
+        // upload is excluded whatever its hash, which is the safe way round:
+        // the suffix readmits only a path that really ends in the read's own
+        // segment.
+        const hash = encodeURIComponent("abc/read");
+        expect(exceptContentRoutes(jinagaPath).test(
+            `${jinagaPath}/content/${Document.Type}/${hash}`)).toBe(false);
+    });
+
+    it("leaves every route outside the content prefix to the parsers", () => {
+        expect(exceptContentRoutes(jinagaPath).test(`${jinagaPath}/read`)).toBe(true);
+        expect(exceptContentRoutes(jinagaPath).test(`${jinagaPath}/feeds`)).toBe(true);
+    });
+});
 
 // The route is mounted by `JinagaServer.create`, and only where both halves of
 // the content configuration are given, exactly as `PUT` is (#282). A server

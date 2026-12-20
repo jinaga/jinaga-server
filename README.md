@@ -108,14 +108,19 @@ connection string. If you pass your own `pg` `Pool` as `pgStore` or
 ## Serving content
 
 A server configured to hold content objects mounts routes under `/content/`.
-Those routes read the request body themselves: an upload is streamed into the
-object store and bounded by the `maxBytes` the fact's type declares. **Do not
-let a body parser cover them.** A parser consumes the bytes before the route
-sees them, and the upload is then refused as a hash mismatch.
 
-Mount the parsers the other routes need everywhere except there, using
-`exceptContentRoutes` to build the pattern from wherever you mounted the
-handler:
+The upload, `PUT /content/:factType/:factHash`, reads the request body itself:
+the bytes are streamed into the object store and bounded by the `maxBytes` the
+fact's type declares. **Do not let a body parser cover it.** A parser consumes
+the bytes before the route sees them, and the upload is then refused as a hash
+mismatch.
+
+The read, `POST /content/:factType/:factHash/read`, is the opposite: its body
+is not an object's bytes but a proof, in the same `text/plain` format
+`POST /feeds` takes, so `express.text()` is what reads it and must cover it.
+
+`exceptContentRoutes` draws that line for you, so mount the parsers the other
+routes need behind it, using the path you mounted the handler at:
 
 ```js
 const { JinagaServer, exceptContentRoutes } = require('jinaga-server');

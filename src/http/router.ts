@@ -302,15 +302,25 @@ const contentRoutePrefix = "/content";
 /** The route, as both `put` and `setOptions` address it. */
 const contentRoute = `${contentRoutePrefix}/:factType/:factHash`;
 
+/**
+ * What distinguishes the read from the upload, in the path alone.
+ *
+ * Stated once because two parties read it: the route, and
+ * {@link exceptContentRoutes}, which has only the path to tell a route that
+ * streams its body from one that does not. A literal in either would drift
+ * from the other the moment the read moved.
+ */
+const contentReadSuffix = "/read";
+
 /** The read, as both `post` and `setOptions` address it (#283). */
-const contentReadRoute = `${contentRoute}/read`;
+const contentReadRoute = `${contentRoute}${contentReadSuffix}`;
 
 function escapeForRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
- * A path pattern that matches every request except the content routes, for a
+ * A path pattern that matches every request except the content upload, for a
  * host that mounts this handler at `mountPath`.
  *
  * Mount body parsers behind it:
@@ -321,10 +331,18 @@ function escapeForRegExp(text: string): string {
  * app.use("/jinaga", handler);
  * ```
  *
- * The content routes read the request stream themselves, so a parser in front
- * of one consumes the upload before the route sees it and the write is refused
- * as a hash mismatch. The route does not try to recover a body that has
- * already been read, so keeping the parsers off it is the host's part.
+ * The upload reads the request stream itself, so a parser in front of it
+ * consumes the bytes before the route sees them and the write is refused as a
+ * hash mismatch. The route does not try to recover a body that has already
+ * been read, so keeping the parsers off it is the host's part.
+ *
+ * **The content read is not excluded** (#283). Its body is not an object's
+ * bytes: it is a proof, in the same `text/plain` format `POST /feeds` takes,
+ * and one format means one parser and one limit rather than two
+ * (Constitution, Article 4). Excluding it would leave `express.text()` off a
+ * route whose body only `express.text()` reads, and every content read would
+ * answer 400 under exactly the host setup this function exists to produce.
+ * The upload's exclusion is unchanged, so a host needs no edit.
  *
  * **The pattern ignores case**, because Express matches routes
  * case-insensitively by default. `PUT /JINAGA/CONTENT/...` reaches the content
@@ -341,7 +359,16 @@ export function exceptContentRoutes(mountPath: string): RegExp {
     // well as `/jinaga/content/...`, so the exclusion takes any run of
     // slashes between the mount path and the prefix.
     const prefix = escapeForRegExp(contentRoutePrefix.replace(/^\//, ""));
-    return new RegExp(`^(?!${escapeForRegExp(mounted)}/+${prefix}/)`, "i");
+    // The inner lookahead is what readmits the read. Express matches a `use`
+    // pattern against the pathname alone, with no query string, so anchoring
+    // the suffix at the end of the string reads the whole of what Express
+    // routed. A path that merely contains the suffix elsewhere is still
+    // excluded, which is the safe way round: an upload's hash is
+    // percent-encoded, so it cannot hold a literal `/` and cannot end in this
+    // suffix by accident.
+    const read = escapeForRegExp(contentReadSuffix);
+    return new RegExp(
+        `^(?!${escapeForRegExp(mounted)}/+${prefix}/(?!.*${read}$))`, "i");
 }
 
 /**
