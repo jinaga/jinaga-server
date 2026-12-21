@@ -269,6 +269,89 @@ IF (SELECT to_regclass('public.content') IS NULL) THEN
 END IF;
 
 --
+-- Feed log (JinagaServerConfig.feedLog, off by default).
+--
+-- A concurrent sparse log per feed instance (jinaga/jinaga-spec#158). The
+-- instance row holds the next unallocated position and the published
+-- watermark; a reservation row is a range of positions a writer holds while it
+-- inserts; a tuple row is one tuple of the feed at its position. Readers see
+-- only positions at or below the watermark. Every row can be rebuilt from the
+-- facts, so deleting all three tables' rows loses nothing: the server falls
+-- back to the feed query and rebuilds logs on demand.
+--
+-- A tuple whose negative condition later becomes true is marked removed and
+-- keeps its position as a permanent gap. A tuple row with no position is a
+-- tombstone written before its insert arrived; the unique key on the tuple's
+-- facts is what makes the later insert land on it rather than beside it.
+--
+
+IF (SELECT to_regclass('public.feed_log_instance') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_instance (
+        instance_id serial PRIMARY KEY,
+        instance_key text NOT NULL,
+        shape_key text NOT NULL,
+        specification text NOT NULL,
+        givens jsonb NOT NULL,
+        labels jsonb NOT NULL,
+        fact_types text[] NOT NULL,
+        generation integer NOT NULL,
+        state text NOT NULL,
+        next_position bigint NOT NULL,
+        watermark bigint NOT NULL,
+        CONSTRAINT ck_feed_log_instance_state
+            CHECK (state IN ('initializing', 'ready', 'evicted')),
+        CONSTRAINT ck_feed_log_instance_watermark
+            CHECK (watermark < next_position)
+    );
+
+    CREATE UNIQUE INDEX ux_feed_log_instance_key ON public.feed_log_instance USING btree (instance_key);
+
+    ALTER TABLE public.feed_log_instance OWNER TO postgres;
+
+END IF;
+
+IF (SELECT to_regclass('public.feed_log_reservation') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_reservation (
+        instance_id integer NOT NULL,
+        generation integer NOT NULL,
+        first_position bigint NOT NULL,
+        last_position bigint NOT NULL,
+        status text NOT NULL,
+        reserved_at timestamp NOT NULL
+            DEFAULT (now() at time zone 'utc'),
+        CONSTRAINT pk_feed_log_reservation
+            PRIMARY KEY (instance_id, generation, first_position),
+        CONSTRAINT ck_feed_log_reservation_status
+            CHECK (status IN ('pending', 'committed'))
+    );
+
+    ALTER TABLE public.feed_log_reservation OWNER TO postgres;
+
+END IF;
+
+IF (SELECT to_regclass('public.feed_log_tuple') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_tuple (
+        instance_id integer NOT NULL,
+        generation integer NOT NULL,
+        position bigint,
+        hashes text[] NOT NULL,
+        fact_bookmark integer[] NOT NULL,
+        removed boolean NOT NULL DEFAULT false
+    );
+
+    CREATE UNIQUE INDEX ux_feed_log_tuple ON public.feed_log_tuple USING btree (instance_id, hashes);
+
+    CREATE INDEX ix_feed_log_tuple_position ON public.feed_log_tuple USING btree (instance_id, position)
+        WHERE position IS NOT NULL;
+
+    ALTER TABLE public.feed_log_tuple OWNER TO postgres;
+
+END IF;
+
+--
 -- Every edge runs from a lower fact id to a higher one. Kept in step with the
 -- block of the same name at the end of ../../setup.sql, which this file is a
 -- trimmed copy of: it holds the table creation and not the migrations, because

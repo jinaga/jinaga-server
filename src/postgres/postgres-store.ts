@@ -52,6 +52,8 @@ import {
 } from "./maps";
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
+import { FeedLogController, PostgresFeedLog } from "./feed-log";
+import { FeedLogThresholds } from "../feeds/feed-log/demand";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
 
 interface PostgresFactRecord extends FactRecord {
@@ -310,6 +312,7 @@ export class PostgresStore implements Storage {
     private idOrderValidatedPromise: Promise<boolean> | null = null;
 
     private readonly feedStatements: FeedStatementMode;
+    private readonly feedLog: PostgresFeedLog | null;
 
     /**
      * `feedStatements` is screened here as well as in `JinagaServer.create`,
@@ -325,10 +328,28 @@ export class PostgresStore implements Storage {
     constructor (
         pool: Pool,
         private schema: string,
-        feedStatements?: FeedStatementMode
+        feedStatements?: FeedStatementMode,
+        feedLog?: FeedLogThresholds | null
     ) {
         this.connectionFactory = new ConnectionFactory(pool);
         this.feedStatements = validateFeedStatements(feedStatements);
+        // The feed log exists only when it is configured, and every hook below
+        // asks for it first, so a store without one runs exactly the
+        // statements it ran before the log existed.
+        this.feedLog = feedLog
+            ? new PostgresFeedLog({
+                connectionFactory: this.connectionFactory,
+                schema,
+                loadFactTypesFromFeed: feed => this.loadFactTypesFromFeed(feed),
+                loadRolesFromFeed: (feed, factTypes) => this.loadRolesFromFeed(feed, factTypes),
+                idOrderValidated: () => this.idOrderValidated()
+            }, feedLog)
+            : null;
+    }
+
+    /** The feed log's controls, or null when this store has no feed log. */
+    get feedLogController(): FeedLogController | null {
+        return this.feedLog;
     }
 
     close() {
@@ -429,6 +450,12 @@ export class PostgresStore implements Storage {
             });
             this.factTypeMap = mergeFactTypes(this.factTypeMap, factTypes);
             this.roleMap = mergeRoleMaps(this.roleMap, roles);
+            if (this.feedLog && newEnvelopes.length > 0) {
+                // After the commit, so that the logs append only committed
+                // tuples, and before returning, so that the observers the
+                // caller notifies next read logs that already hold them.
+                await this.feedLog.afterSave(newEnvelopes.map(envelope => envelope.fact));
+            }
             return newEnvelopes;
         }
         else {
@@ -684,6 +711,13 @@ export class PostgresStore implements Storage {
      * `plan_cache_mode` arrived in 12.
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
+        if (this.feedLog) {
+            const outcome = await this.feedLog.read(feed, start, bookmark);
+            if ("served" in outcome) {
+                return outcome.served;
+            }
+            bookmark = outcome.fallbackBookmark;
+        }
         const factTypes: FactTypeMap = await this.loadFactTypesFromFeed(feed);
         const roleMap: RoleMap = await this.loadRolesFromFeed(feed, factTypes);
         const idOrderValidated = await this.idOrderValidated();
@@ -937,6 +971,10 @@ export class PostgresStore implements Storage {
             });
             count += result.rowCount || 0;
         }
+        if (this.feedLog && count > 0) {
+            // A log holds tuples of facts, and does not follow a purge.
+            await this.feedLog.evictAll();
+        }
         return count;
     }
 
@@ -957,6 +995,9 @@ export class PostgresStore implements Storage {
         var result = await this.connectionFactory.with(async (connection) => {
             return await connection.query(purgeCommand, parameters);
         });
+        if (this.feedLog && (result.rowCount || 0) > 0) {
+            await this.feedLog.evictAll();
+        }
         return result.rowCount || 0;
     }
 

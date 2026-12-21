@@ -60,13 +60,25 @@ export function shapeKey(feed: Specification): string {
  * does not move when a reader reaches the same feed by another path.
  */
 export function instanceKey(feed: Specification, namedStart: ReferencesByName): string {
+    return instanceKeyer(feed)(namedStart);
+}
+
+/**
+ * The instance key of a feed as a function of its start facts, for a caller
+ * that keys many instances of one feed. The skeleton is derived once rather
+ * than once per instance, and the derivation is the one `instanceKey` runs.
+ */
+export function instanceKeyer(feed: Specification): (namedStart: ReferencesByName) => string {
     const skeleton = skeletonOfSpecification(feed);
-    const start: FactReference[] = skeleton.inputs.map(input =>
-        namedStart[feed.given[input.inputIndex].label.name]);
-    return keyOf({
-        shape: shapeKey(feed),
-        start
-    });
+    const shape = keyOf(skeleton);
+    return namedStart => {
+        const start: FactReference[] = skeleton.inputs.map(input =>
+            namedStart[feed.given[input.inputIndex].label.name]);
+        return keyOf({
+            shape,
+            start
+        });
+    };
 }
 
 /** Both keys of the feed a {@link FeedObject} describes. */

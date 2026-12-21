@@ -18,6 +18,8 @@ interface SpecificationSqlQuery {
     sql: string;
     parameters: (string | number | number[])[];
     labels: SpecificationLabel[];
+    /** The name each of `labels` binds, in the same order, so a caller can pick outputs by name. */
+    labelNames: string[];
     bookmark: string;
 };
 
@@ -31,9 +33,14 @@ function factEqualityClauses(factEqualities: FactEqualityDescription[]): string 
         .join("");
 }
 
-function generateSqlQuery(queryDescription: QueryDescription, schema: string, bookmark: string, limit: number, idOrderValidated: boolean): SpecificationSqlQuery {
+function generateSqlQuery(queryDescription: QueryDescription, schema: string, bookmark: string, limit: number, idOrderValidated: boolean, includeFactIds: boolean = false): SpecificationSqlQuery {
+    // The feed log needs each output's fact id, to compute the fact-id
+    // bookmark of a tuple from a subset of the outputs. Every other caller
+    // leaves `includeFactIds` false and gets the statement it always got.
     const hashes = queryDescription.outputs
-        .map(output => `f${output.factIndex}.hash as hash${output.factIndex}`)
+        .map(output => includeFactIds
+            ? `f${output.factIndex}.hash as hash${output.factIndex}, f${output.factIndex}.fact_id as id${output.factIndex}`
+            : `f${output.factIndex}.hash as hash${output.factIndex}`)
         .join(", ");
     const factIds = queryDescription.outputs
         .map(output => `f${output.factIndex}.fact_id`)
@@ -145,6 +152,7 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
             type: output.type,
             index: output.factIndex
         })),
+        labelNames: queryDescription.outputs.map(output => output.label),
         bookmark: "[]"
     };
 }
@@ -399,13 +407,13 @@ export function sqlFromSpecification(start: FactReference[], schema: string, boo
  * the default bounds every output, which is correct whatever order the ids
  * were assigned in.
  */
-export function sqlFromFeed(feed: Specification, start: FactReference[], schema: string, bookmark: string, limit: number, factTypes: Map<string, number>, roleMap: Map<number, Map<string, number>>, idOrderValidated: boolean = false): SpecificationSqlQuery | null {
+export function sqlFromFeed(feed: Specification, start: FactReference[], schema: string, bookmark: string, limit: number, factTypes: Map<string, number>, roleMap: Map<number, Map<string, number>>, idOrderValidated: boolean = false, includeFactIds: boolean = false): SpecificationSqlQuery | null {
     const queryDescriptionBuilder = new QueryDescriptionBuilder(factTypes, roleMap);
     const queryDescription = buildQueryDescription(queryDescriptionBuilder, feed, start);
     if (!queryDescription.isSatisfiable()) {
         return null;
     }
-    const sql = generateSqlQuery(queryDescription, schema, bookmark, limit, idOrderValidated);
+    const sql = generateSqlQuery(queryDescription, schema, bookmark, limit, idOrderValidated, includeFactIds);
     return sql;
 }
 

@@ -43,12 +43,15 @@ import { DeclaredContentPolicy } from "./content/declared-content-policy";
 import { MemoryContentIndex } from "./content/memory-content-index";
 import { FileSystemObjectStore } from "./content/object-store";
 import { PostgresContentIndex } from "./content/postgres-content-index";
+import { FeedLogConfig, feedLogThresholds } from "./feeds/feed-log/config";
+import { FeedLogThresholds } from "./feeds/feed-log/demand";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
 import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
+import { FeedLogController } from "./postgres/feed-log";
 import { PostgresKeystore } from "./postgres/postgres-keystore";
 import { PostgresQueue } from "./postgres/postgres-queue";
 import { FeedStatementMode, PostgresStore, validateFeedStatements } from "./postgres/postgres-store";
@@ -144,7 +147,19 @@ export type JinagaServerConfig = {
      * neither behavior denotes no behavior, and server creation throws a
      * `RangeError`.
      */
-    feedStatements?: FeedStatementMode
+    feedStatements?: FeedStatementMode,
+    /**
+     * Serve frequently read feed instances from a feed log (jinaga-spec#158)
+     * rather than the feed query. Off unless `enabled` is true; off, the store
+     * runs the same statements it always has. Needs `pgStore`, and the tables
+     * `setup.sql` creates.
+     *
+     * An instance gets a log once it is read `initReads` times within
+     * `windowMs`, and loses it when its reads in the window fall below
+     * `evictReads`. `JinagaServerInstance.feedLog` changes these at runtime
+     * and pins instances to either path.
+     */
+    feedLog?: FeedLogConfig
 };
 
 export type JinagaServerInstance = {
@@ -152,7 +167,9 @@ export type JinagaServerInstance = {
     j: Jinaga,
     factManager: FactManager,
     withSession: (req: Request, callback: ((j: Jinaga) => Promise<void>)) => Promise<void>,
-    close: () => Promise<void>
+    close: () => Promise<void>,
+    /** The feed log's controls, when `feedLog.enabled` is set and facts are kept in Postgres. */
+    feedLog?: FeedLogController
 };
 
 const localDeviceIdentity = {
@@ -182,11 +199,12 @@ export class JinagaServer {
         // its statements named behind a pooler the operator meant to turn
         // them off for.
         const feedStatements = validateFeedStatements(config.feedStatements);
+        const feedLog = feedLogThresholds(config.feedLog);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
         const schema = validateSchema(config.pgStoreSchema);
-        const store = createStore(pool, schema, feedStatements);
+        const store = createStore(pool, schema, feedStatements, feedLog);
         const source = new ObservableSourceImpl(store);
         const webClient = createWebClient(config, syncStatusNotifier);
         const fork = createFork(config, webClient, store, pool, schema);
@@ -225,7 +243,10 @@ export class JinagaServer {
             withSession: (req, callback) => {
                 return withSession(store, keystore, authorizationRules, purgeConditions, req, callback);
             },
-            close
+            close,
+            ...(store instanceof PostgresStore && store.feedLogController
+                ? { feedLog: store.feedLogController }
+                : {})
         }
     }
 }
@@ -388,10 +409,11 @@ function makePool(config: JinagaServerConfig, pools: { [uri: string]: Pool }): P
 function createStore(
     pool: Pool | undefined,
     schema: string,
-    feedStatements: FeedStatementMode
+    feedStatements: FeedStatementMode,
+    feedLog: FeedLogThresholds | null
 ): Storage {
     if (pool) {
-        return new PostgresStore(pool, schema, feedStatements);
+        return new PostgresStore(pool, schema, feedStatements, feedLog);
     }
     else {
         return new MemoryStore();
