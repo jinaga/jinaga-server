@@ -243,6 +243,10 @@ const saveFactsLockKey = 1263186513;
  * (Constitution, Article 1). The join order of the same statement does not
  * vary by deployment, which is why the two `SET LOCAL` collapse limits have no
  * setting beside them.
+ *
+ * `"named"` needs PostgreSQL 12 or later, which is where `plan_cache_mode`
+ * was introduced. On an older server the `SET LOCAL` fails before the feed
+ * statement runs, so a deployment on one sets `"unnamed"`.
  */
 export type FeedStatementMode = "named" | "unnamed";
 
@@ -305,12 +309,26 @@ export class PostgresStore implements Storage {
     private roleMap: RoleMap = emptyRoleMap();
     private idOrderValidatedPromise: Promise<boolean> | null = null;
 
+    private readonly feedStatements: FeedStatementMode;
+
+    /**
+     * `feedStatements` is screened here as well as in `JinagaServer.create`,
+     * because this class is exported: a JavaScript caller can construct a
+     * store directly and pass a third argument the TypeScript union would have
+     * refused. A value reaching `feed` unscreened would take the named path
+     * for everything that is not exactly `"unnamed"`, so a deployment that
+     * meant to turn named statements off would find out at its first feed
+     * read. One derivation, called at both boundaries, and the default is read
+     * from `defaultFeedStatements` rather than restated in this signature
+     * (Constitution, Articles 2 and 3).
+     */
     constructor (
         pool: Pool,
         private schema: string,
-        private feedStatements: FeedStatementMode = defaultFeedStatements
+        feedStatements?: FeedStatementMode
     ) {
         this.connectionFactory = new ConnectionFactory(pool);
+        this.feedStatements = validateFeedStatements(feedStatements);
     }
 
     close() {
@@ -661,7 +679,9 @@ export class PostgresStore implements Storage {
      * the one thing the server cannot read off its own connection: behind a
      * transaction-mode pooler that does not track prepared statements, a named
      * statement fails with `prepared statement "feed_..." does not exist`.
-     * `feedStatements: "unnamed"` restores exactly what earlier releases sent.
+     * `feedStatements: "unnamed"` restores exactly what earlier releases sent,
+     * and it is also what a server on PostgreSQL 11 or older needs, since
+     * `plan_cache_mode` arrived in 12.
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
         const factTypes: FactTypeMap = await this.loadFactTypesFromFeed(feed);

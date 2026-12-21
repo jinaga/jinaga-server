@@ -139,8 +139,10 @@ export type JinagaServerConfig = {
      * pooler answers a named statement with `prepared statement "feed_..."
      * does not exist`. Nothing the server can read tells it what it is
      * connected through, which is why this is a setting and the join order
-     * beside it is not. A value that names neither behavior denotes no
-     * behavior, and server creation throws a `RangeError`.
+     * beside it is not. Set it to `"unnamed"` as well on PostgreSQL 11 or
+     * older, where `plan_cache_mode` does not exist. A value that names
+     * neither behavior denotes no behavior, and server creation throws a
+     * `RangeError`.
      */
     feedStatements?: FeedStatementMode
 };

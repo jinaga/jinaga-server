@@ -1,4 +1,6 @@
-import { FeedStatementMode, JinagaServer } from "../../src/index";
+import { Pool } from "pg";
+
+import { FeedStatementMode, JinagaServer, PostgresStore } from "../../src/index";
 
 // Issue #382. `feedStatements` chooses whether a feed read sends its statement
 // named, which lets PostgreSQL plan it once per connection instead of once per
@@ -46,5 +48,44 @@ describe("feedStatements configuration", () => {
 
         expect(instance.handler).toBeDefined();
         await instance.close();
+    });
+});
+
+// A review of this change observed that `PostgresStore` is exported, so a
+// JavaScript caller reaches the mode without passing through
+// `JinagaServer.create`. An unscreened value would take the named path for
+// everything that is not exactly "unnamed", so a deployment that set the mode
+// to turn named statements off would find out at its first feed read rather
+// than when it built the store. The pool is never connected to: the
+// constructor only hands it to a ConnectionFactory, and none of these cases
+// issues a statement.
+describe("PostgresStore feed statement mode", () => {
+    let pool: Pool;
+
+    beforeEach(() => {
+        pool = new Pool({ connectionString: "postgresql://nobody@localhost:1/none" });
+    });
+
+    afterEach(async () => {
+        await pool.end();
+    });
+
+    it.each([
+        ["an unrecognized word", "always"],
+        ["the empty string", ""],
+        ["a near miss of a valid value", "Named"],
+        ["a boolean", true],
+        ["null", null]
+    ])("refuses to build a store whose feed statement mode is %s", (_label, feedStatements) => {
+        expect(() => new PostgresStore(pool, "public", feedStatements as any))
+            .toThrow(RangeError);
+    });
+
+    it.each<[FeedStatementMode | undefined]>([
+        ["named"],
+        ["unnamed"],
+        [undefined]
+    ])("builds a store whose feed statement mode is %s", (feedStatements) => {
+        expect(new PostgresStore(pool, "public", feedStatements)).toBeDefined();
     });
 });
