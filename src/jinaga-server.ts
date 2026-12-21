@@ -51,7 +51,7 @@ import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
 import { PostgresKeystore } from "./postgres/postgres-keystore";
 import { PostgresQueue } from "./postgres/postgres-queue";
-import { PostgresStore } from "./postgres/postgres-store";
+import { FeedStatementMode, PostgresStore, validateFeedStatements } from "./postgres/postgres-store";
 
 
 export type JinagaServerConfig = {
@@ -122,7 +122,29 @@ export type JinagaServerConfig = {
      * is not a positive integer within the safe integer range denotes no
      * usable bound, and server creation throws a `RangeError`.
      */
-    maxSaveLineBytes?: number
+    maxSaveLineBytes?: number,
+    /**
+     * How a feed read sends its statement to PostgreSQL (#382).
+     *
+     * `"named"`, the default, names each feed statement after its own text, so
+     * the driver parses it once per connection and the transaction asks
+     * PostgreSQL for a generic plan. A feed's statement text depends on the
+     * feed and on nothing else, so one plan serves every read of it, and
+     * planning stops being paid per read. `"unnamed"` sends the statement
+     * without a name and sets no `plan_cache_mode`, which is what releases
+     * before this one did.
+     *
+     * Set it to `"unnamed"` when the server reaches PostgreSQL through a
+     * transaction-mode pooler that does not track prepared statements: such a
+     * pooler answers a named statement with `prepared statement "feed_..."
+     * does not exist`. Nothing the server can read tells it what it is
+     * connected through, which is why this is a setting and the join order
+     * beside it is not. Set it to `"unnamed"` as well on PostgreSQL 11 or
+     * older, where `plan_cache_mode` does not exist. A value that names
+     * neither behavior denotes no behavior, and server creation throws a
+     * `RangeError`.
+     */
+    feedStatements?: FeedStatementMode
 };
 
 export type JinagaServerInstance = {
@@ -155,11 +177,16 @@ export class JinagaServer {
         // the server fails to start rather than serving content requests the
         // limit does not govern.
         validateContentRateLimit(config.contentRateLimit);
+        // Beside them, and before the pool: a feed statement mode that names
+        // neither behavior would otherwise reach the store, which would send
+        // its statements named behind a pooler the operator meant to turn
+        // them off for.
+        const feedStatements = validateFeedStatements(config.feedStatements);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
         const schema = validateSchema(config.pgStoreSchema);
-        const store = createStore(pool, schema);
+        const store = createStore(pool, schema, feedStatements);
         const source = new ObservableSourceImpl(store);
         const webClient = createWebClient(config, syncStatusNotifier);
         const fork = createFork(config, webClient, store, pool, schema);
@@ -358,9 +385,13 @@ function makePool(config: JinagaServerConfig, pools: { [uri: string]: Pool }): P
     }
 }
 
-function createStore(pool: Pool | undefined, schema: string): Storage {
+function createStore(
+    pool: Pool | undefined,
+    schema: string,
+    feedStatements: FeedStatementMode
+): Storage {
     if (pool) {
-        return new PostgresStore(pool, schema);
+        return new PostgresStore(pool, schema, feedStatements);
     }
     else {
         return new MemoryStore();

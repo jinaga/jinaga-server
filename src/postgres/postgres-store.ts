@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import {
     canonicalPredecessors,
     FactEnvelope,
@@ -226,14 +227,108 @@ function advanceBookmark(bookmark: string, highWaterMark: number | null): string
  */
 const saveFactsLockKey = 1263186513;
 
+/**
+ * How `PostgresStore.feed` sends a feed statement to PostgreSQL.
+ *
+ * `"named"` gives the statement a name derived from its own text, so the
+ * driver parses it once per connection and PostgreSQL plans it once per
+ * connection rather than once per read. `"unnamed"` sends it without a name
+ * and sets no `plan_cache_mode`, which is what every release before this one
+ * did.
+ *
+ * The setting exists because a transaction-mode pooler such as pgbouncer
+ * rejects named statements unless it is configured to track them, and nothing
+ * the server can read tells it what it is connected through. That is a
+ * dimension along which deployments genuinely differ, so it is a setting
+ * (Constitution, Article 1). The join order of the same statement does not
+ * vary by deployment, which is why the two `SET LOCAL` collapse limits have no
+ * setting beside them.
+ *
+ * `"named"` needs PostgreSQL 12 or later, which is where `plan_cache_mode`
+ * was introduced. On an older server the `SET LOCAL` fails before the feed
+ * statement runs, so a deployment on one sets `"unnamed"`.
+ */
+export type FeedStatementMode = "named" | "unnamed";
+
+/**
+ * What a server that says nothing about `feedStatements` gets. Stated once,
+ * so the configuration's default and the store's own cannot disagree
+ * (Constitution, Article 2).
+ */
+export const defaultFeedStatements: FeedStatementMode = "named";
+
+/**
+ * Refuse a configuration whose feed statement mode names neither behavior.
+ *
+ * A policy file, a JavaScript caller, or an environment variable read into the
+ * configuration can carry any string, and the TypeScript union stops none of
+ * them. A value this module does not recognize denotes no behavior at all, and
+ * silently falling back to either one would leave an operator who asked for
+ * `"unnamed"` behind a pooler sending named statements. The guard stands where
+ * the representation stops (Constitution, Article 3).
+ *
+ * Omitting the setting is how a server asks for the default, so absence is
+ * accepted and only a stated value is screened.
+ */
+export function validateFeedStatements(
+    feedStatements: FeedStatementMode | undefined
+): FeedStatementMode {
+    if (feedStatements === undefined) {
+        return defaultFeedStatements;
+    }
+    if (feedStatements !== "named" && feedStatements !== "unnamed") {
+        throw new RangeError(
+            `feedStatements must be "named" or "unnamed", so it cannot be ` +
+            `${JSON.stringify(feedStatements)}. Omit feedStatements to send ` +
+            `feed statements named, or set it to "unnamed" behind a ` +
+            `transaction-mode pooler that does not track prepared statements.`);
+    }
+    return feedStatements;
+}
+
+/**
+ * The name a feed statement is sent under, derived from the statement itself.
+ *
+ * A prepared statement is identified on a connection by its name, so a name
+ * and the text it stands for have to agree. Deriving the name from the text
+ * leaves no second holder of which statements are prepared (Constitution,
+ * Article 2): a change to the generator changes the text, which changes the
+ * name, so a stale plan cannot be reached under a name the new text would use.
+ *
+ * SHA-1 is a 40-character digest, which with the prefix makes 45 characters,
+ * inside PostgreSQL's 63-byte identifier limit. Nothing here rests on the
+ * digest resisting an adversary; the statement text is the server's own.
+ */
+export function feedStatementName(sql: string): string {
+    return `feed_${createHash('sha1').update(sql, 'utf8').digest('hex')}`;
+}
+
 export class PostgresStore implements Storage {
     private connectionFactory: ConnectionFactory;
     private factTypeMap: FactTypeMap = emptyFactTypeMap();
     private roleMap: RoleMap = emptyRoleMap();
     private idOrderValidatedPromise: Promise<boolean> | null = null;
 
-    constructor (pool: Pool, private schema: string) {
+    private readonly feedStatements: FeedStatementMode;
+
+    /**
+     * `feedStatements` is screened here as well as in `JinagaServer.create`,
+     * because this class is exported: a JavaScript caller can construct a
+     * store directly and pass a third argument the TypeScript union would have
+     * refused. A value reaching `feed` unscreened would take the named path
+     * for everything that is not exactly `"unnamed"`, so a deployment that
+     * meant to turn named statements off would find out at its first feed
+     * read. One derivation, called at both boundaries, and the default is read
+     * from `defaultFeedStatements` rather than restated in this signature
+     * (Constitution, Articles 2 and 3).
+     */
+    constructor (
+        pool: Pool,
+        private schema: string,
+        feedStatements?: FeedStatementMode
+    ) {
         this.connectionFactory = new ConnectionFactory(pool);
+        this.feedStatements = validateFeedStatements(feedStatements);
     }
 
     close() {
@@ -559,6 +654,34 @@ export class PostgresStore implements Storage {
      *
      * The statement text is unchanged, and there is no option: the written
      * order does not vary by deployment.
+     *
+     * Pinning the order removed the join-order search and left the rest of
+     * planning, which grows with the number of joins: about 1 to 1.5 ms per
+     * join on a production deployment, where statements of 54 joins and more
+     * were 39% of the feed reads and 71% of the planning time, and planning as
+     * a whole was half of what the replicator spent. Every parameter of a feed
+     * read is a `$n` placeholder, so one feed sends one statement text on
+     * every read, from every reader, and one plan would serve all of them.
+     *
+     * So the statement is sent named, which `node-postgres` parses once per
+     * connection, and the transaction asks for the generic plan. Without
+     * `force_generic_plan`, PostgreSQL plans a named statement for itself on
+     * each of its first five executions on a connection before it will
+     * consider a generic one, and a feed read once a minute across a pool
+     * reaches its fifth execution on a given connection roughly an hour later,
+     * and again after every reconnect. Measured against the custom plan on the
+     * production deployment, the generic plan of each feed statement had an
+     * identical node count and executed in 0.82 to 0.98 of the time.
+     *
+     * `plan_cache_mode` is `SET LOCAL` beside the two collapse limits, so it
+     * reaches this statement and nothing else that uses the pooled connection
+     * afterward. Unlike the collapse limits this one does have a setting, for
+     * the one thing the server cannot read off its own connection: behind a
+     * transaction-mode pooler that does not track prepared statements, a named
+     * statement fails with `prepared statement "feed_..." does not exist`.
+     * `feedStatements: "unnamed"` restores exactly what earlier releases sent,
+     * and it is also what a server on PostgreSQL 11 or older needs, since
+     * `plan_cache_mode` arrived in 12.
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
         const factTypes: FactTypeMap = await this.loadFactTypesFromFeed(feed);
@@ -587,7 +710,13 @@ export class PostgresStore implements Storage {
         const { rows } = await this.connectionFactory.withTransaction(async (connection) => {
             await connection.query('SET LOCAL join_collapse_limit = 1');
             await connection.query('SET LOCAL from_collapse_limit = 1');
-            return await connection.query(sql.sql, sql.parameters);
+            if (this.feedStatements === "unnamed") {
+                return await connection.query(sql.sql, sql.parameters);
+            }
+            await connection.query('SET LOCAL plan_cache_mode = force_generic_plan');
+            return await connection.query(
+                { name: feedStatementName(sql.sql), text: sql.sql },
+                sql.parameters);
         });
         const tuples = rows.map(row => loadFactTuple(sql.labels, row));
         return {

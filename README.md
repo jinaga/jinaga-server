@@ -105,6 +105,28 @@ These variables apply only to a pool that Jinaga server builds from a
 connection string. If you pass your own `pg` `Pool` as `pgStore` or
 `pgKeystore`, it is used exactly as you configured it.
 
+## How feed statements are sent
+
+A feed's SQL text depends on the feed and on nothing else, so Jinaga server
+sends each feed read under a name derived from that text and asks PostgreSQL
+for a generic plan. The statement is then parsed and planned once per
+connection instead of once per read, which is most of what a busy replicator
+spends on a feed with many joins.
+
+This needs PostgreSQL 12 or later, where `plan_cache_mode` was introduced, and
+a connection the server can keep a prepared statement on. Set
+`feedStatements: "unnamed"` on `JinagaServerConfig` in either of two cases:
+
+- The server reaches PostgreSQL through a transaction-mode pooler, such as
+  pgbouncer, that is not configured to track prepared statements. Such a pooler
+  answers a named statement with `prepared statement "feed_..." does not exist`.
+- The server is PostgreSQL 11 or older, which has no `plan_cache_mode`.
+
+`"unnamed"` sends exactly what releases before this setting existed sent.
+Nothing the server can read off its own connection tells it either of these, so
+it cannot choose for you. A value other than `"named"` or `"unnamed"` makes
+`JinagaServer.create` throw, naming the setting.
+
 ## Serving content
 
 A server configured to hold content objects mounts routes under `/content/`.

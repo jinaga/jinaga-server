@@ -14,4 +14,4 @@ export { JinagaServer, JinagaServerConfig, JinagaServerInstance, tracePool } fro
 export { Keystore } from "./keystore";
 export { MemoryKeystore } from "./memory/memory-keystore";
 export { PostgresKeystore } from "./postgres/postgres-keystore";
-export { PostgresStore } from "./postgres/postgres-store";
+export { FeedStatementMode, PostgresStore, validateFeedStatements } from "./postgres/postgres-store";
