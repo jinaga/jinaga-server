@@ -155,7 +155,69 @@ export interface FeedLogStats {
     /** Wall time of successful initializations, from start to ready, summed and largest. */
     initMsTotal: number;
     initMsMax: number;
+    /** Where the write path spends its time; cumulative. */
+    write: FeedLogWriteStats;
     instances: { instanceKey: string; status: InstanceStatus; mode: FeedLogMode; readsInWindow: number }[];
+}
+
+/**
+ * Cumulative cost of `afterSave`, the part of a save the log adds. Times are
+ * wall milliseconds in this process, including the wait for a pooled
+ * connection; `*Statements` count the statements sent to Postgres, transaction
+ * control included.
+ */
+export interface FeedLogWriteStats {
+    /** Calls of `afterSave` with at least one new fact. */
+    saves: number;
+    /** Saves that found at least one logged instance of a relevant type. */
+    savesWithLogged: number;
+    /** Wall time of every `afterSave`, end to end. */
+    totalMs: number;
+    /** The query for the logged instances whose shapes a saved type can change. */
+    lookupMs: number;
+    lookupStatements: number;
+    /** Instance rows the lookup returned, summed over saves. */
+    lookupRows: number;
+    /** The query for the saved facts' ids. */
+    factIdMs: number;
+    factIdStatements: number;
+    /** Inverse queries, by shape key. */
+    inverses: { [shapeKey: string]: FeedLogInverseStats };
+    removeMs: number;
+    removeStatements: number;
+    reserveMs: number;
+    reserveStatements: number;
+    insertMs: number;
+    insertStatements: number;
+    resolveMs: number;
+    resolveStatements: number;
+    /** Calls of `append`, retries included. */
+    appends: number;
+}
+
+export interface FeedLogInverseStats {
+    /** The shape's text, to name it. */
+    specification: string;
+    ms: number;
+    statements: number;
+    /** Rows the inverse queries returned. */
+    rows: number;
+    /** Rows that named a logged instance, and so became an add or a remove. */
+    matched: number;
+}
+
+function emptyWriteStats(): FeedLogWriteStats {
+    return {
+        saves: 0, savesWithLogged: 0, totalMs: 0,
+        lookupMs: 0, lookupStatements: 0, lookupRows: 0,
+        factIdMs: 0, factIdStatements: 0,
+        inverses: {},
+        removeMs: 0, removeStatements: 0,
+        reserveMs: 0, reserveStatements: 0,
+        insertMs: 0, insertStatements: 0,
+        resolveMs: 0, resolveStatements: 0,
+        appends: 0
+    };
 }
 
 type InstanceStatus = "none" | "initializing" | "ready";
@@ -229,6 +291,7 @@ export class PostgresFeedLog implements FeedLogController {
         initMsTotal: 0,
         initMsMax: 0
     };
+    private write = emptyWriteStats();
 
     constructor(
         private readonly host: FeedLogHost,
@@ -314,6 +377,10 @@ export class PostgresFeedLog implements FeedLogController {
             readyInstances: instances.filter(i => i.status === "ready").length,
             initializingInstances: instances.filter(i => i.status === "initializing").length,
             ...this.counters,
+            write: {
+                ...this.write,
+                inverses: Object.fromEntries(Object.entries(this.write.inverses).map(([k, v]) => [k, { ...v }]))
+            },
             instances
         };
     }
@@ -666,15 +733,32 @@ export class PostgresFeedLog implements FeedLogController {
         if (facts.length === 0) {
             return;
         }
+        const began = performance.now();
+        this.write.saves++;
+        try {
+            await this.keepLogs(facts);
+        }
+        finally {
+            this.write.totalMs += performance.now() - began;
+        }
+    }
+
+    private async keepLogs(facts: FactRecord[]): Promise<void> {
+        const w = this.write;
         const s = this.host.schema;
         const types = [...new Set(facts.map(f => f.type))];
+        let t = performance.now();
         const { rows: logged } = await this.host.connectionFactory.with(connection => connection.query(
             `SELECT instance_id, specification, givens, labels FROM ${s}.feed_log_instance` +
             ` WHERE state <> 'evicted' AND fact_types && $1::text[]`,
             [types]));
+        w.lookupMs += performance.now() - t;
+        w.lookupStatements++;
+        w.lookupRows += logged.length;
         if (logged.length === 0) {
             return;
         }
+        w.savesWithLogged++;
 
         const byShape = new Map<string, { instanceId: number; givens: FactReference[]; labels: LogLabel[] }[]>();
         for (const row of logged) {
@@ -685,7 +769,10 @@ export class PostgresFeedLog implements FeedLogController {
 
         // A pinned fact is the inverse's given, so its id is not among the
         // query's outputs. It is read once per save.
+        t = performance.now();
         const pinIds = await this.factIds(facts);
+        w.factIdMs += performance.now() - t;
+        w.factIdStatements++;
 
         const adds = new Map<number, Map<string, LogTuple>>();
         const removes = new Map<number, Map<string, LogTuple>>();
@@ -700,6 +787,9 @@ export class PostgresFeedLog implements FeedLogController {
                     [i.givens.map(g => g.hash).join(","), i]));
                 const factTypes = await this.host.loadFactTypesFromFeed(shape.feed);
                 const roleMap = await this.host.loadRolesFromFeed(shape.feed, factTypes);
+                const inverseStats = w.inverses[shape.shapeKey] ??= {
+                    specification: text, ms: 0, statements: 0, rows: 0, matched: 0
+                };
                 for (const inverse of shape.inverses) {
                     for (const fact of facts.filter(f => f.type === inverse.pinType)) {
                         const sql = sqlFromFeed(inverse.specification, [{ type: fact.type, hash: fact.hash }],
@@ -707,8 +797,12 @@ export class PostgresFeedLog implements FeedLogController {
                         if (sql === null) {
                             continue;
                         }
+                        const queried = performance.now();
                         const { rows } = await this.host.connectionFactory.with(connection =>
                             connection.query(sql.sql, sql.parameters));
+                        inverseStats.ms += performance.now() - queried;
+                        inverseStats.statements++;
+                        inverseStats.rows += rows.length;
                         const column = new Map(sql.labels.map((l, i) => [sql.labelNames[i], l.index]));
                         const pinName = inverse.specification.given[0].label.name;
                         const pinId = pinIds.get(`${fact.type}:${fact.hash}`);
@@ -731,6 +825,7 @@ export class PostgresFeedLog implements FeedLogController {
                                     .map(l => idOf(row, l.name))
                                     .sort((a, b) => b - a)
                             };
+                            inverseStats.matched++;
                             const into = inverse.operation === "add" ? adds : removes;
                             const map = into.get(target.instanceId) ?? new Map<string, LogTuple>();
                             map.set(tuple.hashes.join(","), tuple);
@@ -742,7 +837,10 @@ export class PostgresFeedLog implements FeedLogController {
             }
 
             if (removes.size > 0) {
+                t = performance.now();
                 await this.remove(removes);
+                w.removeMs += performance.now() - t;
+                w.removeStatements += 3;
             }
             if (adds.size > 0) {
                 const batches = [...adds.entries()].map(([instanceId, tuples]) => ({
@@ -822,8 +920,11 @@ export class PostgresFeedLog implements FeedLogController {
             return true;
         }
         const ids = nonEmpty.map(b => b.instanceId);
+        const w = this.write;
+        w.appends++;
 
         // Reserve: a short lock on each instance row, to move N and record the range.
+        let t = performance.now();
         const reservations = await this.host.connectionFactory.withTransaction(async connection => {
             const { rows: locked } = await connection.query(
                 `SELECT instance_id, generation, next_position FROM ${s}.feed_log_instance` +
@@ -852,8 +953,10 @@ export class PostgresFeedLog implements FeedLogController {
                         last_position: r.last
                     })))]);
             }
+            w.reserveStatements += 3 + locked.length + (reserved.length > 0 ? 1 : 0);
             return reserved;
         });
+        w.reserveMs += performance.now() - t;
         if (reservations.length === 0) {
             // Every instance was evicted meanwhile; nothing to keep.
             return true;
@@ -864,6 +967,7 @@ export class PostgresFeedLog implements FeedLogController {
         // in the same transaction as the tuples; a reservation already
         // resolved has no row to update, and its tuples are not written.
         let committed = 0;
+        t = performance.now();
         try {
             committed = await this.host.connectionFactory.withTransaction(async connection => {
                 const keys = reservations.map(r => ({ instance_id: r.instanceId, generation: r.generation, first_position: r.first }));
@@ -893,16 +997,20 @@ export class PostgresFeedLog implements FeedLogController {
                         ` ON CONFLICT (instance_id, hashes) DO NOTHING`,
                         [JSON.stringify(rows)]);
                 }
+                w.insertStatements += 3 + (rows.length > 0 ? 1 : 0);
                 return owned.length;
             });
             this.counters.appendedTuples += reservations
                 .reduce((n, r) => n + r.tuples.length, 0);
         }
         finally {
+            w.insertMs += performance.now() - t;
             // Resolve: complete what committed, abort what did not. Both delete
             // the reservation and advance the watermark as far as the
             // remaining reservations allow.
+            t = performance.now();
             await this.resolve(reservations);
+            w.resolveMs += performance.now() - t;
         }
         return committed === reservations.length;
     }
@@ -928,6 +1036,7 @@ export class PostgresFeedLog implements FeedLogController {
                 `SELECT instance_id, generation, first_position, last_position, status FROM ${s}.feed_log_reservation` +
                 ` WHERE instance_id = ANY($1::integer[])`,
                 [ids]);
+            this.write.resolveStatements += 5;
             for (const row of locked) {
                 const pending = remaining
                     .filter(r => r.instance_id === row.instance_id && r.generation === row.generation)
@@ -936,6 +1045,7 @@ export class PostgresFeedLog implements FeedLogController {
                     .load(Number(row.next_position), Number(row.watermark), pending)
                     .resolve([]);
                 if (watermark !== Number(row.watermark)) {
+                    this.write.resolveStatements++;
                     await connection.query(
                         `UPDATE ${s}.feed_log_instance SET watermark = $2 WHERE instance_id = $1`,
                         [row.instance_id, watermark]);

@@ -1,7 +1,7 @@
 // Shared pieces of the feed load test: configuration, deterministic RNG, the
 // blog model's facts as FactRecords, the feed shapes, and small statistics.
 import { buildFeeds, computeHash, FactRecord, FactReference, Specification, SpecificationParser } from "jinaga";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync } from "fs";
 
 export const SCRATCH = process.env.LOAD_SCRATCH ?? "/tmp/claude-0/s/920025926980/scratchpad";
 export const PGPORT = process.env.LOAD_PGPORT ?? "5432";
@@ -163,3 +163,27 @@ export function latencySummary(xs: number[]) {
 export const round = (x: number, d = 3) => Number.isFinite(x) ? Math.round(x * 10 ** d) / 10 ** d : "";
 
 export function sleep(ms: number) { return new Promise<void>(r => setTimeout(r, ms)); }
+
+// ---------------------------------------------------------------- Probes
+
+const CLK_TCK = 100; // getconf CLK_TCK on Linux x86_64
+
+/** CPU seconds of the postmaster, its live children, and its reaped children. */
+export function postgresCpuSeconds(): number {
+    const pid = Number(readFileSync(`${PGDATA}/postmaster.pid`, "utf8").split("\n")[0]);
+    const statOf = (p: number | string) => {
+        const s = readFileSync(`/proc/${p}/stat`, "utf8");
+        return s.slice(s.lastIndexOf(")") + 2).split(" "); // fields from #3 (state)
+    };
+    // after ")": [0]=state [1]=ppid ... utime=#14 -> [11], stime [12], cutime [13], cstime [14]
+    const pm = statOf(pid);
+    let ticks = Number(pm[11]) + Number(pm[12]) + Number(pm[13]) + Number(pm[14]);
+    for (const d of readdirSync("/proc")) {
+        if (!/^\d+$/.test(d)) continue;
+        try {
+            const f = statOf(d);
+            if (Number(f[1]) === pid) ticks += Number(f[11]) + Number(f[12]);
+        } catch { /* exited */ }
+    }
+    return ticks / CLK_TCK;
+}

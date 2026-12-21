@@ -14,6 +14,8 @@ write), with the feed log off (`fallback`) and on (`log`, `log-forced`).
 | `mechanism.ts` | **Adapter** to the feed-log API: builds the store per mechanism, pins instances, reads log stats. The only file that knows the log API (`LOG-API` markers). |
 | `common.ts` | Config, seeded RNG, Zipf, fact builders, feed shapes, manifest. |
 | `run-matrix.sh` | The full matrix; appends to `results/*.csv`. |
+| `writecost.ts` / `run-writecost.sh` | Write-cost microbenchmark: no readers; logs k instances of chosen shapes, then W writers save one fact type at a time; one row per (W, type) in `results/writecost.csv` with Postgres CPU per save, latency, `pg_stat_statements` by statement category (exec and plan; it turns on `track_planning` for the load database), and the log's `stats().write` breakdown of `afterSave`. |
+| `analyze-writecost.py` | Summarises `writecost.csv`: overhead per shape, type and k against the disabled log, cost versus k, additivity, and the per-shape and per-instance thresholds (`results/writecost-summary.json`). |
 | `analyze.py` | Summarises `results/` into markdown tables and `results/summary.json`, including the break-even read count per logged feed instance. |
 | `RESULTS.md` | The measurements of December 2026 and what they show. |
 
@@ -79,6 +81,7 @@ whose API the adapter cannot find exits 3 instead of running the fallback.
 ./reset.sh && npx ts-node --transpile-only run.ts --mode matrix -m fallback -R 50 -W 4
 ./reset.sh && npx ts-node --transpile-only run.ts --mode sweep -m log-forced -W 4
 ./run-matrix.sh                  # everything; see the header for env overrides
+./run-writecost.sh               # write cost per shape (~100 min); REPS, WRITERS, CONFIGS
 ```
 
 Defaults: 60 s measured after 15 s warm-up, pool 20 (`--pool`; the server's

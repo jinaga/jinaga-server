@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { performance, monitorEventLoopDelay } from "perf_hooks";
 import { Client, Pool } from "pg";
 import {
-    ADMIN_URI, APP_URI, latencySummary, loadManifest, Manifest, mk, PGDATA, ref, Rng, round,
+    ADMIN_URI, APP_URI, latencySummary, loadManifest, Manifest, mk, postgresCpuSeconds, ref, Rng, round,
     Shape, ShapeName, SHAPES, sleep, T, Zipf
 } from "./common";
 import { createMechanism, keyOf, LogStats, Mechanism, MechanismName, MechanismUnavailable } from "./mechanism";
@@ -323,29 +323,6 @@ function sweepInstances(): Instance[] {
 }
 
 // ---------------------------------------------------------------- probes
-
-const CLK_TCK = 100; // getconf CLK_TCK on Linux x86_64
-
-/** CPU seconds of the postmaster, its live children, and its reaped children. */
-function postgresCpuSeconds(): number {
-    const pid = Number(readFileSync(`${PGDATA}/postmaster.pid`, "utf8").split("\n")[0]);
-    const statOf = (p: number | string) => {
-        const s = readFileSync(`/proc/${p}/stat`, "utf8");
-        return s.slice(s.lastIndexOf(")") + 2).split(" "); // fields from #3 (state)
-    };
-    // after ")": [0]=state [1]=ppid ... utime=#14 -> [11], stime [12], cutime [13], cstime [14]
-    const pm = statOf(pid);
-    let ticks = Number(pm[11]) + Number(pm[12]) + Number(pm[13]) + Number(pm[14]);
-    const { readdirSync } = require("fs");
-    for (const d of readdirSync("/proc")) {
-        if (!/^\d+$/.test(d)) continue;
-        try {
-            const f = statOf(d);
-            if (Number(f[1]) === pid) ticks += Number(f[11]) + Number(f[12]);
-        } catch { /* exited */ }
-    }
-    return ticks / CLK_TCK;
-}
 
 async function dbStats(admin: Client) {
     const { rows } = await admin.query(

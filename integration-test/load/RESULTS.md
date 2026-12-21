@@ -34,13 +34,15 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
    ≥1/s were logged, at ≤0.25/s none, at 0.5/s some (26 of 48 feed instances
    ready in both repetitions). Demand counts per *feed*, so a two-feed
    specification read at 1/s puts 0.5/s on each feed.
-4. **The cost that does not amortize is write latency.** With any instance of a
-   shape logged, a save pays one lookup plus one inverse query per relevant
-   inverse per new fact, then three short transactions, synchronously. At low
-   load write p50 rises from ~5 ms to 16–36 ms. The inverse queries run for
-   every saved fact of the pinned type, whichever instance it lands in, so this
-   cost is per *shape*, not per logged instance; the demand threshold does not
-   control it.
+4. **The cost that does not amortize is the write path; it is now measured
+   per shape (see [Write cost per shape](#write-cost-per-shape)).** A logged
+   shape adds 1.0–1.2 ms of Postgres CPU to every save of a fact type its
+   inverses pin (3.8 ms for a deletion under `siteLivePosts`), whichever
+   instance it lands in; a save that lands in a logged instance adds ~3 ms
+   more; and every logged instance adds ~0.3 µs to every save of every type.
+   Logging a shape pays when its logged instances together serve about 2
+   reads per relevant write (8 per deletion), and an instance pays when it
+   serves about 6 reads per write that lands in it.
 5. **Under load (R × W matrix) the log serves 2.4–3.2× the reads at 3–4× lower
    p50**, with 25–45× fewer buffer hits per read, and Postgres CPU per read
    drops 3× at matched write ratio (R=10, W=16: 1.41 → 0.46 ms). The faster
@@ -194,6 +196,188 @@ generator up to 1.3.
   intervals.
 - **History.** Two sizes measured (~50 and ~360 tuples per feed instance). The
   break-even count did not move between them; larger histories were not tested.
-- **Write path not isolated.** The lookup query every save makes once the log
-  is enabled, and the per-shape inverse queries, were not measured apart from
-  the rest of the write.
+- **Write path.** Isolated in [Write cost per shape](#write-cost-per-shape),
+  without readers. Under read load the log's write latency rose further (p50
+  16–36 ms) than the isolated cost explains (+2–8 ms); a likely cause is that
+  a save with the log takes 5–7 pooled connections in sequence instead of
+  one, each queued behind readers. That was not measured.
+
+## Write cost per shape
+
+Measured 2026-12-21 with `writecost.ts` (`run-writecost.sh`): no readers,
+W closed-loop writers saving one fact type at a time, 2 s warm-up and 10 s
+measured per segment, every process from the restored seed. Configurations:
+log disabled; log enabled with no instance; each shape alone and all three
+together with k ∈ {1, 10, 100, all} instances logged (every feed of the shape;
+k = 1000 too for `postComments`; "all" is 300 sites or 20,000 posts); W ∈ {1,
+4, 16}; 2 repetitions. Write targets are uniform over the population (a site
+for a post, a post for a comment or title, a live post for a deletion), so a
+fraction k/N of the relevant saves lands in a logged instance.
+
+Instrumentation: `FeedLogController.stats().write` (new) times each part of
+`afterSave` and counts its statements: the logged-instance lookup, the
+fact-id query, the inverse queries per shape, and the remove, reserve, insert
+and resolve transactions. Timers run inside `afterSave` only, so nothing runs
+with the log disabled. Postgres CPU per save is `/proc` over the cluster net of
+its idle rate; `pg_stat_statements` (with `track_planning` on for the load
+database) gives exec and plan time by statement category.
+`python3 analyze-writecost.py` regenerates every table here and
+`results/writecost-summary.json`. Raw rows: `results/writecost.csv`,
+`results/writecost-statements.csv`.
+
+Relevant types (the pin types of a shape's inverses): `sitePosts` → post;
+`siteLivePosts` → post and deletion (both feeds); `postComments` → comment.
+Title saves are relevant to none.
+
+### Findings
+
+1. **The cost has three parts, and only one is per shape.**
+   - *Per shape, per relevant save* (c_S): the fact-id query (~0.55 ms wall,
+     shared by all shapes a save touches) and one inverse query per relevant
+     inverse (0.75 ms wall each; 1.8 ms each for the two deletion inverses of
+     `siteLivePosts`). Flat in k from 1 to 300 (inverse 0.73–0.88 ms for
+     posts). **c_S = 1.00 [0.80, 1.20] ms of Postgres CPU per post for
+     `sitePosts`, 1.21 [1.04, 1.39] per post and 3.79 [3.54, 4.04] per
+     deletion for `siteLivePosts`, 0.96 [0.65, 1.26] per comment for
+     `postComments`.**
+   - *Per hit*: a relevant save that lands in a logged instance runs reserve,
+     insert and resolve, three transactions of ~16 statements: **2.8–3.4 ms of
+     Postgres CPU per hit** (both estimates agree: k=all − k=1 by `/proc`, and
+     the append statements alone by the model below), +4.3–4.8 ms wall.
+   - *Per logged instance, on every save*: the lookup has no index on
+     `fact_types`, so it scans every instance row and returns every instance of
+     the relevant shapes. **0.31 µs of Postgres CPU per logged feed instance
+     per save of any type** (irrelevant post/deletion saves, up to 20,000
+     instances); for relevant saves it also ships and maps those rows: 34 ms
+     lookup + 15 ms JavaScript per comment at 20,000 logged `postComments`.
+2. **Planning dominates.** The inverse and fact-id statements spend 87–96% of
+   their Postgres time planning (each runs as an unnamed statement): for a
+   deletion under `siteLivePosts`, 2.33 ms of which 96% is plan. Execution is
+   0.03–0.06 ms.
+3. **Shapes add.** All three logged together cost, per post at k=1, 1.70 ms
+   against 2.27 for the sum of each alone less the shared lookup; the
+   difference is the fact-id query, which runs once per save however many
+   shapes. The inverse parts add exactly (1.49 ms wall against 0.73 + 0.79).
+4. **Latency.** At W=1 a relevant save gains its `afterSave` wall time: +1.7
+   to +1.8 ms per post (p50 2.8 → 5.2 ms at k=10), +4.4 to +4.8 ms per
+   deletion, plus ~4.5 ms per hit. At W ≥ 4 it disappears into the queue for
+   the save lock: `afterSave` runs after commit, outside the lock, and post
+   throughput at k=10 rose (425 → 472–506 saves/s at W=4) while p50 held or
+   fell. Postgres CPU per save does not depend on W (post 1.07–1.44 ms at
+   k=10 for W 1–16).
+5. **Fact types with two or more predecessors cost ~50 ms to save with the log
+   off** (comment 50.7, title 48.5 ms of Postgres CPU; post 1.65). The insert
+   CTE's plan sequentially scans `fact` twice when it has more than one edge
+   row (auto_explain). This is independent of the log and grows with the
+   fact table; it also makes `/proc` deltas for comment and title saves
+   unusable (±2–6 ms noise, and a smaller table in log runs, which save fewer
+   posts before those segments). Comment costs therefore come from the model.
+
+Model, for comment saves: Δ CPU per save = `pg_stat_statements` exec + plan of
+the log's statements + β × the log's statement count. Fitted on the 72
+post/deletion segments at W=1: **β = 0.138 ms per statement, rmse 0.28 ms**.
+β is what each statement costs outside pss: parse, analyze, protocol,
+transaction bookkeeping.
+
+### Breakdown, W=1 (relevant saves; means of 2 reps, wall ms per save unless noted)
+
+| shapes | k | type | Δ PG CPU ms | afterSave | lookup | fact ids | inverse | reserve+insert+resolve | remove | JS | lookup rows |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | 0 | post | 0.08 | 0.27 | 0.27 | – | – | – | – | 0.01 | 0 |
+| sitePosts | 1 | post | 1.08 | 1.69 | 0.32 | 0.52 | 0.73 | 0.01 | – | 0.10 | 1 |
+| sitePosts | all (300) | post | 4.15 | 7.68 | 0.99 | 0.68 | 0.88 | 4.76 | – | 0.36 | 300 |
+| siteLivePosts | 1 | post | 1.29 | 1.81 | 0.34 | 0.55 | 0.79 | 0.01 | – | 0.11 | 1 |
+| siteLivePosts | 1 | deletion | 4.00 | 4.78 | 0.37 | 0.59 | 3.62 | 0.01 | – | 0.19 | 2 |
+| siteLivePosts | all (300) | deletion | 8.09 | 13.53 | 1.93 | 0.75 | 3.72 | 4.69 | 1.58 | 0.87 | 601 |
+| postComments | 1 | comment | 0.96 (model) | 2.27 | 0.48 | 0.70 | 0.90 | – | – | 0.19 | 1 |
+| postComments | all (20k) | comment | 30.5 ±5.9 | 60.0 | 33.9 | 2.72 | 2.37 | 5.98 | – | 15.1 | 19,983 |
+| all three | 1 | post | 1.70 | 2.56 | 0.33 | 0.53 | 1.49 | 0.02 | – | 0.18 | 2 |
+| all three | all | post | 14.9 | 19.7 | 10.5 | 0.74 | 1.84 | 5.87 | – | 0.74 | 601 |
+
+Irrelevant saves pay the lookup only: 0.27 ms wall and 0.08–0.21 ms CPU with
+no instance; post and deletion saves with 20,000 `postComments` instances
+logged cost +6.1 and +6.5 ms CPU (lookup 6.4 ms), titles +7.7 ms wall.
+
+### Cost versus k (W=1, Δ Postgres CPU ms per relevant save)
+
+| shape, type | k=1 | 10 | 100 | all | appended per save at all |
+|---|---|---|---|---|---|
+| sitePosts, post | 1.08 ±0.20 | 1.44 ±0.03 | 2.35 ±0.13 | 4.15 ±0.12 | 1.00 |
+| siteLivePosts, post | 1.29 ±0.17 | 1.22 ±0.06 | 2.03 ±0.37 | 4.03 ±0.01 | 1.00 |
+| siteLivePosts, deletion | 4.00 ±0.25 | 3.50 ±0.50 | 5.44 ±0.54 | 8.09 ±0.27 | 1.00 |
+| all three, post | 1.70 ±0.10 | 2.10 ±0.09 | 3.17 ±0.36 | 14.9 ±0.34 | 2.00 |
+
+Growth with k is the hit fraction (k/300) times ~3 ms, plus the lookup. **The
+cost is per shape in the sense the earlier finding meant**: a shape with one
+logged instance already makes every relevant save pay c_S. It is not flat in
+k: appends grow with the share of relevant writes that land in logged
+instances, and the lookup with the number of logged instances.
+
+### Thresholds
+
+With s = CPU saved per read by a logged instance (0.48 [0.42, 0.56] ms, from
+the rate sweep), init I ≈ 6 ms per feed instance, a ≈ 3 ms per hit and
+τ ≈ 0.31 µs per logged instance per save:
+
+- **Per shape.** Logging any instance of S pays when Σ over its logged
+  instances of r_i × s > Σ over its relevant types of w_t × c_S,t, i.e. when
+  the logged instances together serve **ρ_S = c_S / s reads per relevant
+  write**:
+
+  | shape | relevant type | c_S ms CPU | ρ_S reads per relevant write [lo, hi] | wall per relevant save (W=1) |
+  |---|---|---|---|---|
+  | sitePosts | post | 1.00 | 2.1 [1.4, 2.9] | 1.4 ms |
+  | siteLivePosts | post | 1.21 | 2.5 [1.9, 3.3] | 1.5 ms |
+  | siteLivePosts | deletion | 3.79 | 7.9 [6.3, 9.6] | 4.5 ms |
+  | postComments | comment | 0.96 | 2.0 [1.2, 3.0] | 1.8 ms |
+
+  [lo, hi] combines the extremes of c_S over repetitions (± the model's rmse
+  for comments) with the range of s.
+- **Per instance**, given its shape is logged: an instance pays when
+  r_i × s > I / lifetime + w_i × a + τ × W_total, where w_i is the rate of
+  relevant saves that land in it and W_total the rate of all saves: **r_i ≥
+  0.5/s (the existing demand threshold) and r_i ≥ 6.3 [5.0, 8.1] × w_i and
+  r_i ≥ W_total / 1,500**.
+
+**Against the 100:1 workload.** Reads are 100× writes overall, so a shape
+whose logged instances receive a fraction g of all reads and whose relevant
+types are a fraction f of all writes pays when 100 g / f > ρ_S, i.e. g/f >
+0.02 (posts, comments) or 0.08 (deletions under a negative shape). In the
+matrix workload of this study (two thirds of reads on the site shapes, and
+about half of all writes are posts or deletions of those sites) g/f ≈ 1: the
+log pays by ~12–50× on CPU. Per instance, writes
+followed readers, so r_i/w_i ≈ 100 ≫ 6.3. A shape fails the rule only when
+its writes are spread over many instances and its reads concentrated on a few,
+or when its write rate exceeds its read rate. The instance term matters only
+at high write rates: at 1,000 saves/s an instance needs 0.67 reads/s, above
+the demand threshold.
+
+Uncertainty: c_S for posts is measured to ±0.2 ms (2 reps); comments rest on
+the model (rmse 0.28 ms); s is from ~50-tuple instances and grows with
+history (0.99 ms at ~360 tuples), which lowers ρ_S for larger instances; the
+lookup tax is fitted through 16 points of which the largest (20,000 instances)
+dominates; all on a warm cache with 4 shared vCPU.
+
+### Recommended write-path fixes (not implemented)
+
+1. **Prepare the inverse and fact-id statements** (named statements, as the
+   read path's `feedStatements` mode already does). Planning is 87–96% of
+   their Postgres time. Estimated effect: c_S per post 1.0 → ~0.5 ms, per
+   deletion 3.8 → ~1.4 ms, so ρ_S ≈ 1 and ≈ 3.
+2. **Look up instances by the givens the inverse produced, not by fact
+   type.** Run the inverse first, then fetch only the matched instances by
+   `instance_key` (indexed); skip the lookup entirely for a type no logged
+   shape pins (an in-process set of logged shapes, or a GIN index on
+   `fact_types`). Removes τ (6.4 ms per save at 20,000 instances) and the
+   49 ms per relevant save at 20,000 `postComments` instances.
+3. **Fold reserve, insert and resolve into one transaction or one function
+   call.** ~16 statements × β ≈ 2.2 ms of the ~3 ms per hit is per-statement
+   overhead; 4–5 statements would bring a hit to ~1 ms (a ≈ 1, instance ratio
+   ≈ 2). The separate reservation transaction exists for concurrent appends
+   (#158 §5); since saves are already serialized by the save lock, holding the
+   instance row across the insert costs little, but this changes the protocol
+   and needs its own proof.
+
+With all three, the shape term becomes ~1 read per relevant write and the
+instance term ~2 reads per landed write, and the binding threshold is again
+the init's amortization.
