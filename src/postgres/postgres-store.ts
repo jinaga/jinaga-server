@@ -340,6 +340,7 @@ export class PostgresStore implements Storage {
             ? new PostgresFeedLog({
                 connectionFactory: this.connectionFactory,
                 schema,
+                feedStatements: this.feedStatements,
                 loadFactTypesFromFeed: feed => this.loadFactTypesFromFeed(feed),
                 loadRolesFromFeed: (feed, factTypes) => this.loadRolesFromFeed(feed, factTypes),
                 idOrderValidated: () => this.idOrderValidated()

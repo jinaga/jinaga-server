@@ -49,6 +49,11 @@ export interface LogStats {
     initMsTotal: number;
     initMsMax: number;
     backfilledTuples: number;
+    /** afterSave: calls, wall ms, pooled connections checked out and wall ms waiting for them. */
+    afterSaves: number;
+    afterSaveMs: number;
+    afterSaveAcquisitions: number;
+    afterSavePoolWaitMs: number;
 }
 
 export interface Mechanism {
@@ -140,6 +145,10 @@ export function createMechanism(pool: Pool, name: MechanismName, options: Mechan
                 initMsTotal: st.initMsTotal ?? forcedInitMsTotal,
                 initMsMax: st.initMsMax ?? forcedInitMsMax,
                 backfilledTuples: st.backfilledTuples ?? 0,
+                afterSaves: st.write?.saves ?? 0,
+                afterSaveMs: st.write?.totalMs ?? 0,
+                afterSaveAcquisitions: st.write?.acquisitions ?? 0,
+                afterSavePoolWaitMs: st.write?.poolWaitMs ?? 0,
             };
         },
         logTablePatterns,

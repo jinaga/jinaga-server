@@ -52,7 +52,8 @@ type FactType = "title" | "post" | "comment" | "deletion";
 /** Statement categories, first match wins. Anything else is the save's own work. */
 const CATEGORIES: [string, RegExp][] = [
     ["txctl", /^(BEGIN|COMMIT|ROLLBACK)$/i],
-    ["lookup", /FROM public\.feed_log_instance WHERE state <> \S+ AND fact_types/],
+    // Before the write-path fixes the lookup selected by fact type; since, by instance key.
+    ["lookup", /FROM public\.feed_log_instance WHERE (state <> \S+ AND fact_types|instance_key = ANY)/],
     ["factid", /AS v \(name, hash\)/],
     ["reserve", /SELECT instance_id, generation, next_position FROM|SET next_position|INSERT INTO public\.feed_log_reservation/],
     ["remove", /INSERT INTO public\.feed_log_tuple .*removed\)/],
@@ -71,14 +72,15 @@ function categorize(query: string): string {
 
 async function statementsByCategory(admin: Client) {
     const { rows } = await admin.query(`
-        SELECT s.calls, s.total_exec_time, s.total_plan_time, regexp_replace(s.query, '\\s+', ' ', 'g') AS query
+        SELECT s.calls, s.plans, s.total_exec_time, s.total_plan_time, regexp_replace(s.query, '\\s+', ' ', 'g') AS query
         FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
         WHERE d.datname = current_database() AND s.query NOT ILIKE '%pg_stat_statements%'`);
-    const out: Record<string, { calls: number; ms: number; planMs: number }> = {};
-    for (const c of CATEGORY_NAMES) out[c] = { calls: 0, ms: 0, planMs: 0 };
+    const out: Record<string, { calls: number; plans: number; ms: number; planMs: number }> = {};
+    for (const c of CATEGORY_NAMES) out[c] = { calls: 0, plans: 0, ms: 0, planMs: 0 };
     for (const r of rows) {
         const c = categorize(String(r.query).trim());
         out[c].calls += Number(r.calls);
+        out[c].plans += Number(r.plans);
         out[c].ms += Number(r.total_exec_time);
         out[c].planMs += Number(r.total_plan_time);
     }
@@ -257,6 +259,7 @@ async function main() {
                 row[`pss_${c}_calls_per_save`] = per(pss.out[c].calls);
                 row[`pss_${c}_ms_per_save`] = per(pss.out[c].ms);
                 row[`pss_${c}_plan_ms_per_save`] = per(pss.out[c].planMs);
+                row[`pss_${c}_plans_per_save`] = per(pss.out[c].plans);
             }
             if (w0 && w1) {
                 const a = w0.write, b = w1.write;
@@ -270,6 +273,11 @@ async function main() {
                     row[`as_${k.replace(/Statements$/, "")}_stmts_per_save`] = per(d(k));
                 }
                 row.as_lookup_rows_per_save = per(d("lookupRows"));
+                // Counters added with the write-path fixes; absent (NaN → "") before.
+                row.as_skipped_per_save = b.savesSkipped === undefined ? "" : per(d("savesSkipped"));
+                row.as_lookup_keys_per_save = b.lookupKeys === undefined ? "" : per(d("lookupKeys"));
+                row.as_acquisitions_per_save = b.acquisitions === undefined ? "" : per(d("acquisitions"));
+                row.as_pool_wait_ms_per_save = b.poolWaitMs === undefined ? "" : per(d("poolWaitMs"));
                 row.as_appends_per_save = per(d("appends"));
                 row.appended_per_save = per(w1.appendedTuples - w0.appendedTuples);
                 row.removed_per_save = per(w1.removedTuples - w0.removedTuples);
@@ -291,7 +299,7 @@ async function main() {
             if (W === O.writers[0]) {
                 for (const r of pss.rows) appendCsv("writecost-statements.csv", {
                     run_id: runId, writers: W, fact_type: type, category: categorize(String(r.query).trim()),
-                    calls: r.calls, total_exec_ms: round(Number(r.total_exec_time), 2),
+                    calls: r.calls, plans: r.plans, total_exec_ms: round(Number(r.total_exec_time), 2),
                     total_plan_ms: round(Number(r.total_plan_time), 2), query: String(r.query).slice(0, 300),
                 });
             }

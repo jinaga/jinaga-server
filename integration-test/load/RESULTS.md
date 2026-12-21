@@ -42,7 +42,10 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
    more; and every logged instance adds ~0.3 µs to every save of every type.
    Logging a shape pays when its logged instances together serve about 2
    reads per relevant write (8 per deletion), and an instance pays when it
-   serves about 6 reads per write that lands in it.
+   serves about 6 reads per write that lands in it. **After write-path fixes
+   1 and 2 the shape term is 0.24–0.41 ms (under 1 read per relevant write)
+   and the per-instance tax is gone; see
+   [After write-path fixes 1 and 2](#after-write-path-fixes-1-and-2).**
 5. **Under load (R × W matrix) the log serves 2.4–3.2× the reads at 3–4× lower
    p50**, with 25–45× fewer buffer hits per read, and Postgres CPU per read
    drops 3× at matched write ratio (R=10, W=16: 1.41 → 0.46 ms). The faster
@@ -200,7 +203,8 @@ generator up to 1.3.
   without readers. Under read load the log's write latency rose further (p50
   16–36 ms) than the isolated cost explains (+2–8 ms); a likely cause is that
   a save with the log takes 5–7 pooled connections in sequence instead of
-  one, each queued behind readers. That was not measured.
+  one, each queued behind readers. Measured since: see
+  [Pool use by a logged save](#pool-use-by-a-logged-save).
 
 ## Write cost per shape
 
@@ -358,7 +362,10 @@ history (0.99 ms at ~360 tuples), which lowers ρ_S for larger instances; the
 lookup tax is fitted through 16 points of which the largest (20,000 instances)
 dominates; all on a warm cache with 4 shared vCPU.
 
-### Recommended write-path fixes (not implemented)
+### Recommended write-path fixes
+
+Fixes 1 and 2 are implemented and remeasured in
+[After write-path fixes 1 and 2](#after-write-path-fixes-1-and-2); fix 3 is not.
 
 1. **Prepare the inverse and fact-id statements** (named statements, as the
    read path's `feedStatements` mode already does). Planning is 87–96% of
@@ -381,3 +388,203 @@ dominates; all on a warm cache with 4 shared vCPU.
 With all three, the shape term becomes ~1 read per relevant write and the
 instance term ~2 reads per landed write, and the binding threshold is again
 the init's amortization.
+
+## After write-path fixes 1 and 2
+
+Measured 2026-12-21, same container, harness and method as above (write-cost
+grid: 19 configurations × W ∈ {1, 4, 16} × 4 types, 2 reps, restored seed
+before every process; matrix: R ∈ {10, 100, 500} × W ∈ {1, 16} × {fallback,
+log}, 60 s after 15 s warm-up, 2 reps, `initReads` 30 / `windowMs` 60 000 /
+`evictReads` 8). Raw rows: `results/after-fixes-1-2/`; the code before the
+fixes (commit 2874141) was rerun on the matrix's log cells in the same session
+with the new pool counters: `results/before-fixes-pool-probe/`.
+`python3 analyze-writecost.py results/after-fixes-1-2` regenerates the
+write-cost tables.
+
+### What changed
+
+1. **Named statements.** The inverse queries, the fact-id query and the new
+   instance lookup are sent as named statements (`flog_<sha1 of the text>`),
+   as the read path's feed statements are, and unnamed under
+   `feedStatements: "unnamed"`. The SQL is unchanged. There is one name per
+   (shape, inverse), plus the fact-id and lookup statements, so the number
+   per connection is bounded by the logged shapes. PostgreSQL switched every
+   inverse and fact-id statement to a cached generic plan: `pg_stat_statements`
+   records 0 plans per save for them (before: one per call, 87–96% of their
+   time). The lookup by `instance_key = ANY($1)` is still custom-planned on
+   each call (~0.04 ms), because its generic plan's row estimate is worse.
+2. **Only the instances an inverse names.** `afterSave` keeps an in-process
+   set of logged shapes (a reference count per shape of its instances that
+   are initializing or ready). A save whose types no logged shape's inverses
+   pin sends no statement. Otherwise it runs those shapes' inverses first,
+   computes the instance key of each returned row from its givens, and reads
+   `feed_log_instance` by `instance_key` (the existing unique index) for those
+   keys only; the fact-id query runs only when a row named a logged instance.
+   No index was needed.
+
+**Multi-process caveat.** The set is per process, so a save committed by
+another process sharing the database is not appended to this process's logs
+(before, every process found every log in `feed_log_instance`). A deployment
+with the log enabled must save through one process until the set of logged
+shapes is shared through the database.
+
+**The backfill race still holds.** A shape enters the set synchronously in
+`startInitialize`, before step 1's `INSERT` is sent, and leaves it only after
+the instance's eviction has committed (or its initialization failed and its
+row was evicted). A save that commits after the backfill snapshot reads the
+set after that commit, hence after step 1 committed, hence after the shape
+entered the set; it runs the shape's inverse and looks up the instance in a
+statement that starts after step 1 committed, so it sees the row and appends.
+The argument in `PostgresFeedLog.initialize` is updated. Evidence: the
+integration test "backfills while writers save, with no tuple lost or
+doubled" fails 3 of 3 runs when the shape is added to the set only once the
+log is ready (a mutant), and passes with the shape added before step 1.
+
+Tests: all eight tests in `integration-test/jinaga-test/feed-log.test.js`
+(the seven that existed and one new) pass against PostgreSQL 16, in 5
+consecutive runs. A new one, "reads only the logged instances a save's
+inverses name, and none for a type no logged shape pins", logs four sites and
+saves a post with its title into one: the lookup returns 1 row (before the
+fix: 9, every non-evicted instance of the post and title types in the
+database), and a save of a site sends no lookup (before: 1). `npm run build`
+and `npm test` pass.
+
+### Write cost, before → after (W=1, Postgres CPU per relevant save, means of 2 reps)
+
+| shape | relevant type | c_S before | c_S after [lo, hi] | ρ_S before | ρ_S after [lo, hi] | afterSave wall per relevant save, before → after |
+|---|---|---|---|---|---|---|
+| sitePosts | post | 1.00 | 0.33 [0.27, 0.38] | 2.1 | 0.7 [0.5, 0.9] | 1.69 → 0.65 ms |
+| siteLivePosts | post | 1.21 | 0.24 [0.19, 0.28] | 2.5 | 0.5 [0.3, 0.7] | 1.81 → 0.62 ms |
+| siteLivePosts | deletion | 3.79 | 0.41 [0.40, 0.42] | 7.9 | 0.9 [0.7, 1.0] | 4.78 → 0.89 ms |
+| postComments | comment (model) | 0.96 | 0.32 [0.07, 0.58] | 2.0 | 0.7 [0.1, 1.4] | 2.27 → 1.25 ms |
+
+c_S is now Δ CPU at k=1 against the log disabled: with no logged instance an
+enabled log sends nothing, so nothing is subtracted (before, the lookup every
+save paid was subtracted and counted as a separate tax). The lookup is now
+inside c_S. ρ_S = c_S / 0.48 [0.42, 0.56] ms saved per read; [lo, hi] combine
+the repetitions' extremes with the range of s (comments: ± the model's rmse,
+β = 0.113 ms per statement, rmse 0.25 ms, refitted on the 72 post/deletion
+segments of these runs). Where the wall time went for a post at k=1: lookup
+0.19 ms, inverse 0.32 ms (0.73 before), fact ids 0 (0.52 before, now only on
+a hit), JavaScript 0.12 ms. In Postgres the inverse costs 0.043 ms per post
+(0.378 before) and the two deletion inverses 0.084 ms (2.33 before).
+
+**Per hit** (a relevant save landing in a logged instance; fix 3 not done):
+2.2–3.5 ms of Postgres CPU by `/proc` (k=all − k=1), 2.4–3.0 by the
+statement model; before 2.8–3.4. About 4–5 ms of wall at W=1.
+
+**The per-instance term is gone.** Saves of a type no logged shape pins send
+no statement: the fitted tax is 0.013 µs per logged feed instance per save
+(before 0.31 µs), i.e. zero within noise; a post saved with 20,000
+`postComments` instances logged costs +0.15–0.35 ms CPU over the disabled log
+whatever the number of instances (before +6.1 ms), and `afterSave` takes 0.01
+ms. For relevant saves the lookup reads only the named instance: at 20,000
+logged `postComments` instances a comment's `afterSave` takes 6.05 ms (before
+60.0), its lookup 0.50 ms (before 33.9; 0.38 ms at k=1) and its JavaScript
+0.29 ms (before 15.1). What still grows with k is the share of saves that
+land in a logged instance (appended per save k/N), times the per-hit cost:
+
+| shape, type | k=1 | 10 | 100 | all | appended per save at all |
+|---|---|---|---|---|---|
+| sitePosts, post | 0.33 ±0.05 (1.08) | 0.44 ±0.25 (1.44) | 1.11 ±0.33 (2.35) | 2.54 ±0.41 (4.15) | 1.00 |
+| siteLivePosts, post | 0.24 ±0.04 (1.29) | 0.54 ±0.06 (1.22) | 1.22 ±0.13 (2.03) | 3.40 ±0.01 (4.03) | 1.00 |
+| siteLivePosts, deletion | 0.41 ±0.01 (4.00) | 0.59 ±0.04 (3.50) | 1.67 ±0.38 (5.44) | 3.87 ±0.00 (8.09) | 1.00 |
+| all three, post | 0.50 ±0.12 (1.70) | 0.74 ±0.03 (2.10) | 1.72 ±0.50 (3.17) | 3.15 ±0.05 (14.9) | 2.00 |
+
+Δ Postgres CPU ms per relevant save at W=1, after (before). Comment and
+title saves cost ~45 ms with the log off (the two-predecessor insert plan,
+finding 5 above), so their `/proc` deltas (±2–8 ms) remain unusable; comments
+use the model.
+
+**Writers.** At W ≥ 4 the cost still disappears into the save lock's queue:
+at k=10, post throughput 452 → 427–462 saves/s at W=4 and 377 → 402–444 at
+W=16, deletions 419 → 484 and 380 → 441. At W=1 a relevant save gains ~0.9–1.3
+ms of p50 (2.4 → 3.3–3.6 ms; before +2.4 to +4.7 ms).
+
+### End to end: the matrix
+
+| cell | mech | reads/s | ratio | write p50 ms | write p99 ms | PG CPU ms/read | conns per save | pool wait ms per save | afterSave ms (conns, pool wait) |
+|---|---|---|---|---|---|---|---|---|---|
+| R=10 W=1 | fallback | 1649 ±79 | 100 | 10.1 | 111 | 1.5 | 1.0 | 0.02 | – |
+| R=10 W=1 | log, before | 5020 ±164 | 261 | 42.8 | 129 | 0.361 | 6.7 | 0.06 | 22.0 |
+| R=10 W=1 | log, after | 5046 ±110 | 253 | 41.1 | 127 | 0.352 | 6.4 | 0.05 | 20.1 (5.4, 0.08) |
+| R=10 W=16 | fallback | 1591 ±54 | 100 | 13.3 | 155 | 1.6 | 1.0 | 0.02 | – |
+| R=10 W=16 | log, before | 4077 ±123 | 98.5 | 323 | 637 | 0.499 | 6.7 | 4.1 | 28.6 |
+| R=10 W=16 | log, after | 4283 ±2 | 98.5 | 305 ±25 | 657 | 0.467 | 6.5 | 4.0 | 24.4 (5.5, 3.5) |
+| R=100 W=1 | fallback | 2438 ±98 | 134 | 33.7 | 151 | 1.0 | 1.0 | 12.3 | – |
+| R=100 W=1 | log, before | 6276 ±75 | 1190 | 196 | 310 | 0.223 | 6.6 | 42.4 | 120 |
+| R=100 W=1 | log, after | 6235 ±292 | 1144 | 193 | 309 | 0.222 | 6.3 | 40.2 | 115 (5.3, 34.2) |
+| R=100 W=16 | fallback | 2577 ±59 | 100 | 186 | 527 | 1.1 | 1.0 | 13.9 | – |
+| R=100 W=16 | log, before | 6436 ±168 | 204 | 501 | 833 | 0.308 | 6.7 | 86.2 | 105 |
+| R=100 W=16 | log, after | 6715 ±193 | 210 | 491 | 790 | 0.291 | 6.4 | 79.3 | 94.5 (5.4, 66.7) |
+| R=500 W=1 | fallback | 4747 ±304 | 428 | 72.1 | 177 | 0.499 | 1.0 | 42.4 | – |
+| R=500 W=1 | log, before | 10392 ±277 | 4551 | 481 | 634 | 0.109 | 6.6 | 243 | 320 |
+| R=500 W=1 | log, after | 10387 ±249 | 4467 | 492 | 634 | 0.107 | 6.4 | 238 | 313 (5.4, 201) |
+| R=500 W=16 | fallback | 4299 ±362 | 141 | 519 | 859 | 0.596 | 1.0 | 53.7 | – |
+| R=500 W=16 | log, before | 12006 ±89 | 510 | 680 | 1083 | 0.144 | 6.6 | 246 | 264 |
+| R=500 W=16 | log, after | 11420 ±146 | 499 | 709 | 1093 | 0.149 | 6.3 | 249 | 266 (5.3, 210) |
+
+"Before" is commit 2874141 rerun in this session. Reads/s of the same cells
+in the first session were 1–15% higher for both mechanisms, so the container
+drifted between sessions; compare within this table. Means of 2 reps; ± is half the range where it matters.
+
+**Fixes 1 and 2 do not change the matrix.** Write latency, write throughput,
+read throughput and Postgres CPU per read of the log cells are within the
+repetition spread of the code before them (write p50 −6% to +4%, reads/s −5%
+to +5%). That is what the write-cost model predicts for this workload: only
+~114 feed instances are logged, so the per-instance tax was ~0.04 ms, and
+writes follow the readers, so nearly every save lands in a logged instance
+and pays the per-hit append (three transactions) that fix 3 addresses, not the
+per-shape term fixes 1 and 2 removed.
+
+### Pool use by a logged save
+
+The hypothesis holds, and it explains most of the loaded write latency at
+R ≥ 100. Counting every `pool.connect` a writer's `save` makes (wrapped,
+attributed through async context) and its wait:
+
+- A fallback save checks out **1.0** connection; a logged save **6.3–6.7**
+  (6.6–6.7 before the fixes; after, 5.3–5.5 of them in `afterSave`: inverse,
+  lookup, fact ids, reserve, insert, resolve).
+- With readers saturating the pool of 20, each checkout queues behind them.
+  Pool wait per logged save: 0.05 ms at R=10/W=1, 4 ms at R=10/W=16, 40 ms at
+  R=100/W=1, 79–86 ms at R=100/W=16, 238–249 ms at R=500 — 3.3–5.7× the
+  fallback save's single wait (12–54 ms at R ≥ 100), 3.3–6.2× counting the
+code before the fixes.
+- In `afterSave`, pool wait is 0.4% of its wall at R=10/W=1, 14% at
+  R=10/W=16, 30% at R=100/W=1, 71% at R=100/W=16 and 64–79% at R=500.
+- At R=10 the pool is not the cause: `afterSave` takes 20–24 ms with almost no
+  wait, against ~5 ms per hit idle. The generator ran at 99–102% of one core
+  (event-loop p99 15 ms), and a hit is ~18 sequential round trips, each
+  resumed by the busy event loop; that is the likely cause (inferred, not
+  isolated).
+
+So the remaining lever for write latency under read load is the number of
+connections and round trips per logged save: fix 3 (one transaction for
+reserve, insert and resolve), and running `afterSave` on one checked-out
+connection (or on the save's own, after its commit) would take a logged save
+from ~6.4 checkouts to 1–2.
+
+### Revised rule
+
+With s = 0.48 [0.42, 0.56] ms saved per read, I ≈ 6 ms per init, a ≈ 2.9
+[2.2, 3.5] ms of CPU per hit and τ ≈ 0:
+
+- **Per shape.** ρ_S = c_S / s: **0.7 reads per relevant post (sitePosts), 0.5
+  per post and 0.9 per deletion (siteLivePosts), 0.7 per comment
+  (postComments); every upper bound ≤ 1.4.** Under 100 reads per write the
+  shape term is met whenever g/f > ~0.01, where g is the share of all reads
+  its logged instances serve and f the share of all writes of its relevant
+  types: one percent of the reads per percent of the writes.
+- **Per instance** (shape logged): r_i ≥ 0.5/s (the demand threshold, 30 per
+  60 s; evict below 8) **and r_i ≥ a/s × w_i ≈ 6 [4, 8] × w_i**, where w_i is
+  the rate of relevant saves landing in it. The W_total / 1,500 term is gone.
+- **Binding term.** The per-hit ratio is now the only write term that is not
+  near 1, and it is unchanged by these fixes; the init's amortization (13
+  reads) and the demand threshold bind for most instances. Fix 3 would bring
+  a to ~1 ms and the instance ratio to ~2.
+
+Uncertainty: 2 repetitions; c_S after is 0.2–0.4 ms, so `/proc` resolution
+(±0.05 ms per save over ~3,000 saves) is now a visible fraction of it; the
+comment figures rest on the model (rmse 0.25 ms, larger than c_S's spread);
+s comes from ~50-tuple instances.

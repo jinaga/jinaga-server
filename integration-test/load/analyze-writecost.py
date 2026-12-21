@@ -192,6 +192,11 @@ for s, ts in RELEVANT.items():
         else:
             method = "model"
             m1 = modeled(s, "1", t); ma = modeled(s, "all", t); me = modeled("none", "0", t)
+        # Since the write-path fixes an enabled log with no instance sends no
+        # statement (a save of a type no logged shape pins is skipped), so its
+        # Δ is noise and nothing is subtracted; before them it was the lookup.
+        if not any(f(r, "as_lookup_stmts_per_save") > 0 for r in by.get(("log", "none", "0", t, 1), [])):
+            me = {"mean": 0.0}
         cs = {q: m1[q] - me["mean"] for q in ("mean", "min", "max")}
         if method == "model":   # widen by the model's error
             cs = {"mean": cs["mean"], "min": cs["min"] - rmse, "max": cs["max"] + rmse}

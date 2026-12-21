@@ -9,6 +9,7 @@
 // See README.md for every option and the CSV columns.
 import { FactFeed, FactReference, Specification } from "jinaga";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { AsyncLocalStorage } from "async_hooks";
 import { performance, monitorEventLoopDelay } from "perf_hooks";
 import { Client, Pool } from "pg";
 import {
@@ -85,6 +86,22 @@ const metrics = {
     clientReads: 0, storeReads: 0, readErrors: 0, writeErrors: 0, writes: 0,
     tuples: 0, emptyPages: 0, readLat: [] as number[], writeLat: [] as number[],
 };
+// Pooled connections checked out on behalf of a write (the save and, with the
+// log, its afterSave), and the wall time spent waiting for them: pool.connect
+// is wrapped and attributed to the writer through async context.
+const writerContext = new AsyncLocalStorage<boolean>();
+const writePool = { acquisitions: 0, waitMs: 0 };
+function instrumentPool(pool: Pool) {
+    const connect = pool.connect.bind(pool) as (...a: any[]) => any;
+    (pool as any).connect = (...args: any[]) => {
+        if (args.length > 0 || !writerContext.getStore()) return connect(...args);
+        const t0 = performance.now();
+        return (connect() as Promise<any>).then(client => {
+            if (measuring) { writePool.acquisitions++; writePool.waitMs += performance.now() - t0; }
+            return client;
+        });
+    };
+}
 const errorSamples: string[] = [];
 function noteError(kind: string, e: any) {
     if (errorSamples.length < 5) {
@@ -237,7 +254,7 @@ async function writerLoop(pickTarget: () => Instance | null) {
         const record = writeFor(inst);
         const t0 = performance.now();
         try {
-            await mech.store.save([{ fact: record, signatures: [] }]);
+            await writerContext.run(true, () => mech.store.save([{ fact: record, signatures: [] }]));
             if (measuring) {
                 metrics.writes++; metrics.writeLat.push(performance.now() - t0);
                 if (inst) inst.writes++;
@@ -394,6 +411,7 @@ async function main() {
     liveBySite = manifest.sites.map(s => s.posts.filter(p => !manifest.posts[p].deleted));
 
     const pool = new Pool({ connectionString: APP_URI, max: O.pool, idleTimeoutMillis: 0 });
+    instrumentPool(pool);
     const admin = new Client({ connectionString: ADMIN_URI });
     await admin.connect();
     try {
@@ -548,6 +566,11 @@ async function main() {
         log_backfilled_total: log1 ? log1.backfilledTuples : "",
         log_pin_pg_cpu_s: O.mechanism === "log-forced" ? round(pinPgCpuS, 3) : "",
         log_backfilled_window: d("backfilledTuples"),
+        write_conns_per_save: round(writePool.acquisitions / Math.max(1, metrics.writes), 3),
+        write_pool_wait_ms_per_save: round(writePool.waitMs / Math.max(1, metrics.writes), 3),
+        aftersave_ms_per_save: d("afterSaves") === "" ? "" : round(Number(d("afterSaveMs")) / Math.max(1, Number(d("afterSaves"))), 3),
+        aftersave_conns_per_save: d("afterSaves") === "" ? "" : round(Number(d("afterSaveAcquisitions")) / Math.max(1, Number(d("afterSaves"))), 3),
+        aftersave_pool_wait_ms_per_save: d("afterSaves") === "" ? "" : round(Number(d("afterSavePoolWaitMs")) / Math.max(1, Number(d("afterSaves"))), 3),
         log_rel_bytes: rel.total, log_rels: rel.detail, db_bytes: rel.dbBytes,
         top_statement: pss.top[0] ? String(pss.top[0].query).slice(0, 160) : "",
         error_sample: errorSamples[0] ?? "",

@@ -408,6 +408,34 @@ describe("feed log", () => {
         const stale = await drain(logStore, excludingFeed, start, first.bookmark);
         expect(stale.delivered.size).toBe(7);
     });
+
+    it("reads only the logged instances a save's inverses name, and none for a type no logged shape pins", async () => {
+        const sites = [];
+        for (let i = 0; i < 4; i++) {
+            const { site, start } = await newSite(logStore);
+            expect(await logStore.feedLogController.force(excludingFeed, start, "log")).toBe(true);
+            sites.push({ site, start });
+        }
+        const write = () => logStore.feedLogController.stats().write;
+
+        // A post with its title lands in one of the four logs. The save reads
+        // that one instance row, not every logged instance of its types.
+        const before = write();
+        const post = new Post(sites[0].site, "lands");
+        await logStore.save([...envelopes(post), ...envelopes(new Title(post, "lands"))]);
+        const after = write();
+        expect(after.lookupRows - before.lookupRows).toBe(1);
+        expect(sorted(await fullRead(logStore, excludingFeed, sites[0].start)))
+            .toEqual(sorted(await fullRead(fallbackStore, excludingFeed, sites[0].start)));
+        expect((await fullRead(logStore, excludingFeed, sites[0].start)).size).toBe(1);
+
+        // A site is a given of the shape, never pinned by an inverse: its save
+        // looks up nothing.
+        await newSite(logStore);
+        const afterSite = write();
+        expect(afterSite.lookupStatements - after.lookupStatements).toBe(0);
+        expect(afterSite.lookupRows - after.lookupRows).toBe(0);
+    });
 });
 
 function describe_(feed) {

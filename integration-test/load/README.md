@@ -17,7 +17,7 @@ write), with the feed log off (`fallback`) and on (`log`, `log-forced`).
 | `writecost.ts` / `run-writecost.sh` | Write-cost microbenchmark: no readers; logs k instances of chosen shapes, then W writers save one fact type at a time; one row per (W, type) in `results/writecost.csv` with Postgres CPU per save, latency, `pg_stat_statements` by statement category (exec and plan; it turns on `track_planning` for the load database), and the log's `stats().write` breakdown of `afterSave`. |
 | `analyze-writecost.py` | Summarises `writecost.csv`: overhead per shape, type and k against the disabled log, cost versus k, additivity, and the per-shape and per-instance thresholds (`results/writecost-summary.json`). |
 | `analyze.py` | Summarises `results/` into markdown tables and `results/summary.json`, including the break-even read count per logged feed instance. |
-| `RESULTS.md` | The measurements of December 2026 and what they show. |
+| `RESULTS.md` | The measurements of December 2026 and what they show. Runs after the write-path fixes are in `results/after-fixes-1-2/`; `results/before-fixes-pool-probe/` holds matrix runs of the code before them (commit 2874141) with the pool counters. |
 
 The data directory is not under the scratchpad because `/tmp/claude-0` is
 periodically reset to mode 700, which makes the postgres user lose its data
@@ -104,7 +104,12 @@ default is 10 via `POSTGRES_POOL_MAX`).
   `log_init_ms_window`; `log_backfilled_total`/`_window`, tuples written by
   backfills; `log_pin_pg_cpu_s`, Postgres CPU spent pinning the instances of a
   `log-forced` run before warm-up, i.e. the Postgres cost of their inits); sizes of
-  `feed_%` relations and of the database.
+  `feed_%` relations and of the database. Pool use by writes:
+  `write_conns_per_save` and `write_pool_wait_ms_per_save` count every pooled
+  connection a writer's `save` checks out (the save and, with the log, its
+  `afterSave`) and the wall time spent waiting for it (`pool.connect` wrapped,
+  attributed through async context); `aftersave_*` give the log's own share
+  from `stats().write`.
 - `instances.csv`, one row per instance read: shape, history size, target and
   achieved rate, reads, store reads, dropped arrivals, latency percentiles,
   `read_ms_per_s` (store time spent on the instance per second).
