@@ -1,0 +1,10 @@
+run_id,mode,mechanism,instance,shape,negative,given,history_tuples,clients,target_rate,achieved_rate,reads,store_reads,dropped,errors,nonempty_pages,tuples,writes,p50_ms,p95_ms,p99_ms,max_ms,mean_ms,read_ms_per_s
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,0,sitePosts,0,DzhsStOfKINW,3228,1,0,116.258,1163,1163,0,0,487,47639,19,6.452,21.498,30.021,45.444,8.46,983.55
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,1,siteLivePosts,1,DzhsStOfKINW,2917,1,0,65.776,658,658,0,0,183,16042,14,14.33,33.969,46.997,73.906,15.041,989.367
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,13,siteLivePosts,1,XSscukZEb6/Y,102,1,0,172.837,1729,1729,0,0,47,1342,19,4.757,12.727,17.542,34.053,5.64,974.796
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,15,sitePosts,0,uaORqMo4fhx1,291,1,0,195.928,1960,1960,0,0,183,13526,10,4.089,11.556,16.739,33.827,4.96,971.853
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,22,siteLivePosts,1,Ee9kTjW5cDXB,742,1,0,124.654,1247,1247,0,0,113,9150,7,7.017,17.271,23.57,37.051,7.884,982.787
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,36,sitePosts,0,umIevUUjZkSz,31,1,0,198.228,1983,1983,0,0,47,1805,13,4.049,11.607,17.125,34.431,4.906,972.505
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,41,postComments,0,sD6Woeaal77C,7,1,0,204.325,2044,2044,0,0,54,1438,16,3.836,11.482,16.45,31.881,4.747,969.93
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,93,sitePosts,0,Ee9kTjW5cDXB,802,1,0,186.332,1864,1864,0,0,226,19951,12,4.406,13.001,17.651,32.5,5.214,971.502
+2026-12-21T13-35-29-778Z_matrix_fallback_R10_W1_validation,matrix,fallback,97,siteLivePosts,1,oP7YXCTBGB6m,445,2,0,277.898,2780,1607,0,0,220,14431,32,6.125,15.034,19.857,46.067,6.985,1941.124

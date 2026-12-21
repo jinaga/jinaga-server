@@ -11,6 +11,7 @@ import {
     Trace
 } from "jinaga";
 import { PoolClient } from "pg";
+import { performance } from "perf_hooks";
 
 import { DemandTracker, FeedLogMode, FeedLogThresholds } from "../feeds/feed-log/demand";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../feeds/feed-log/log-bookmark";
@@ -149,6 +150,11 @@ export interface FeedLogStats {
     evictions: number;
     appendedTuples: number;
     removedTuples: number;
+    /** Tuples written by backfills of successful initializations. */
+    backfilledTuples: number;
+    /** Wall time of successful initializations, from start to ready, summed and largest. */
+    initMsTotal: number;
+    initMsMax: number;
     instances: { instanceKey: string; status: InstanceStatus; mode: FeedLogMode; readsInWindow: number }[];
 }
 
@@ -218,7 +224,10 @@ export class PostgresFeedLog implements FeedLogController {
         failedInitializations: 0,
         evictions: 0,
         appendedTuples: 0,
-        removedTuples: 0
+        removedTuples: 0,
+        backfilledTuples: 0,
+        initMsTotal: 0,
+        initMsMax: 0
     };
 
     constructor(
@@ -436,11 +445,15 @@ export class PostgresFeedLog implements FeedLogController {
             return Promise.resolve();
         }
         instance.status = "initializing";
+        const began = performance.now();
         return this.track(instance, this.initialize(instance)
             .then(ready => {
                 instance.status = ready ? "ready" : "none";
                 if (ready) {
+                    const elapsed = performance.now() - began;
                     this.counters.initializations++;
+                    this.counters.initMsTotal += elapsed;
+                    this.counters.initMsMax = Math.max(this.counters.initMsMax, elapsed);
                 }
                 else {
                     this.counters.failedInitializations++;
@@ -579,6 +592,7 @@ export class PostgresFeedLog implements FeedLogController {
                 await this.evictRow(instanceId);
                 return false;
             }
+            this.counters.backfilledTuples += tuples.length;
 
             // Step 4: open it to readers.
             const { rowCount } = await this.host.connectionFactory.with(connection => connection.query(
