@@ -42,6 +42,9 @@ const O = {
     rep: Number(opt("--rep", "1")),
     seed: Number(opt("--seed", "11")),
     label: opt("--label", ""),
+    // Every post goes to the first site pinned, so every relevant save lands
+    // in one logged instance: W writers contend for its lock.
+    hot: process.argv.includes("--hot"),
     out: opt("--out", `${__dirname}/results`),
 };
 
@@ -57,6 +60,9 @@ const CATEGORIES: [string, RegExp][] = [
     // Before the write-path fixes the lookup selected by fact type; since, by instance key.
     ["lookup", /FROM public\.feed_log_instance WHERE (state <> \S+ AND fact_types|instance_key = ANY)/],
     ["factid", /AS v \(name, hash\)/],
+    // The append in one transaction: its instance lock and its insert.
+    ["append", /^SELECT instance_id, next_position, watermark FROM .* FOR UPDATE|^WITH x AS .* fresh AS/],
+    ["remove", /^SELECT instance_id, generation FROM public\.feed_log_instance .* FOR UPDATE/],
     ["reserve", /SELECT instance_id, generation, next_position FROM|SET next_position|INSERT INTO public\.feed_log_reservation/],
     ["remove", /INSERT INTO public\.feed_log_tuple .*removed\)/],
     ["insert", /UPDATE public\.feed_log_reservation r SET status|INSERT INTO public\.feed_log_tuple/],
@@ -122,10 +128,11 @@ async function main() {
     let counter = 0;
     const epoch = Date.now();
     const fresh = () => new Date(epoch + counter++).toISOString();
+    let hotSite = -1;
 
     const make: Record<FactType, () => FactRecord> = {
         post: () => {
-            const site = rng.int(manifest.sites.length);
+            const site = hotSite >= 0 ? hotSite : rng.int(manifest.sites.length);
             const f = mk.post({ type: T.site, hash: manifest.sites[site].hash }, fresh());
             posts.push({ hash: f.hash, site, lastTitle: null });
             live.push(posts.length - 1);
@@ -174,6 +181,7 @@ async function main() {
             const j = i + rng.int(population - i);
             [order[i], order[j]] = [order[j], order[i]];
         }
+        if (O.hot && hotSite < 0 && shape.givenType === T.site && k > 0) hotSite = order[0];
         const starts: FactReference[][] = order.slice(0, k).map(i => [shape.givenType === T.post
             ? { type: T.post, hash: manifest.posts[i].hash }
             : { type: T.site, hash: manifest.sites[i].hash }]);
@@ -268,12 +276,15 @@ async function main() {
                 const d = (k: string) => b[k] - a[k];
                 row.as_saves = d("saves");
                 row.as_with_logged = d("savesWithLogged");
-                for (const k of ["totalMs", "lookupMs", "factIdMs", "removeMs", "reserveMs", "insertMs", "resolveMs"]) {
-                    row[`as_${k.replace(/Ms$/, "")}_ms_per_save`] = per(d(k));
+                // reserve/insert/resolve: #158's three transactions (before the
+                // append in one transaction); append: the one transaction.
+                for (const k of ["totalMs", "lookupMs", "factIdMs", "removeMs", "reserveMs", "insertMs", "resolveMs", "appendMs"]) {
+                    row[`as_${k.replace(/Ms$/, "")}_ms_per_save`] = b[k] === undefined ? "" : per(d(k));
                 }
-                for (const k of ["lookupStatements", "factIdStatements", "removeStatements", "reserveStatements", "insertStatements", "resolveStatements"]) {
-                    row[`as_${k.replace(/Statements$/, "")}_stmts_per_save`] = per(d(k));
+                for (const k of ["lookupStatements", "factIdStatements", "removeStatements", "reserveStatements", "insertStatements", "resolveStatements", "appendStatements"]) {
+                    row[`as_${k.replace(/Statements$/, "")}_stmts_per_save`] = b[k] === undefined ? "" : per(d(k));
                 }
+                row.as_legacy_evictions = b.legacyEvictions === undefined ? "" : d("legacyEvictions");
                 row.as_lookup_rows_per_save = per(d("lookupRows"));
                 // Counters added with the write-path fixes; absent (NaN → "") before.
                 row.as_skipped_per_save = b.savesSkipped === undefined ? "" : per(d("savesSkipped"));
@@ -308,7 +319,7 @@ async function main() {
                 });
             }
             console.log(`W=${W} ${type}: ${saves} saves, p50 ${round(l.p50)} ms, pg ${row.pg_cpu_ms_per_save_net} ms/save` +
-                (row.as_total_ms_per_save !== undefined ? `, afterSave ${row.as_total_ms_per_save} ms (lookup ${row.as_lookup_ms_per_save}, inverse ${row.as_inverse_ms_per_save}, reserve/insert/resolve ${row.as_reserve_ms_per_save}/${row.as_insert_ms_per_save}/${row.as_resolve_ms_per_save})` : ""));
+                (row.as_total_ms_per_save !== undefined ? `, afterSave ${row.as_total_ms_per_save} ms (lookup ${row.as_lookup_ms_per_save}, inverse ${row.as_inverse_ms_per_save}, reserve/insert/resolve ${row.as_reserve_ms_per_save}/${row.as_insert_ms_per_save}/${row.as_resolve_ms_per_save}, append ${row.as_append_ms_per_save})` : ""));
         }
     }
     await admin.end();

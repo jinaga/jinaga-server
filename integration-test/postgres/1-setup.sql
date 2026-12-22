@@ -271,18 +271,19 @@ END IF;
 --
 -- Feed log (JinagaServerConfig.feedLog, off by default).
 --
--- A concurrent sparse log per feed instance (jinaga/jinaga-spec#158). The
--- instance row holds the next unallocated position and the published
--- watermark; a reservation row is a range of positions a writer holds while it
--- inserts; a tuple row is one tuple of the feed at its position. Readers see
--- only positions at or below the watermark. Every row can be rebuilt from the
--- facts, so deleting all three tables' rows loses nothing: the server falls
--- back to the feed query and rebuilds logs on demand.
+-- A log per feed instance (jinaga/jinaga-spec#158). The instance row holds
+-- the published watermark W and next_position = W + 1; a tuple row is one
+-- tuple of the feed at its position, and the positions of a log are 1 to W.
+-- An append locks the instance row, inserts at W + 1, W + 2, ... and moves W,
+-- in one transaction. Readers see only positions at or below W. Every row can
+-- be rebuilt from the facts, so deleting the tables' rows loses nothing: the
+-- server falls back to the feed query and rebuilds logs on demand.
 --
 -- A tuple whose negative condition later becomes true is marked removed and
--- keeps its position as a permanent gap. A tuple row with no position is a
--- tombstone written before its insert arrived; the unique key on the tuple's
--- facts is what makes the later insert land on it rather than beside it.
+-- keeps its position, which readers pass over. A tuple row with no position
+-- is a tombstone written before its append arrived; the unique key on the
+-- tuple's facts is what makes the later append land on it rather than beside
+-- it, and the append gives it a position and leaves it removed.
 --
 
 IF (SELECT to_regclass('public.feed_log_instance') IS NULL) THEN
@@ -333,6 +334,10 @@ END IF;
 
 IF (SELECT to_regclass('public.feed_log_reservation') IS NULL) THEN
 
+    -- Reservations of #158's three-transaction append. The append in one
+    -- transaction writes none; an eviction still deletes an instance's rows,
+    -- to fence a writer of the earlier protocol during an upgrade.
+
     CREATE TABLE public.feed_log_reservation (
         instance_id integer NOT NULL,
         generation integer NOT NULL,
@@ -364,10 +369,38 @@ IF (SELECT to_regclass('public.feed_log_tuple') IS NULL) THEN
 
     CREATE UNIQUE INDEX ux_feed_log_tuple ON public.feed_log_tuple USING btree (instance_id, hashes);
 
-    CREATE INDEX ix_feed_log_tuple_position ON public.feed_log_tuple USING btree (instance_id, position)
+    ALTER TABLE public.feed_log_tuple OWNER TO postgres;
+
+END IF;
+
+IF (SELECT to_regclass('public.ux_feed_log_tuple_position') IS NULL) THEN
+
+    -- One row per position of a log. An append holds the instance row's lock
+    -- and takes the positions after the watermark, so no two rows share one;
+    -- the index makes any other route to a shared position an error, which
+    -- evicts the log, rather than a tuple a reader's page can skip. A
+    -- tombstone has no position until an append gives it one. Replaces the
+    -- non-unique index of the same columns. An instance that holds two rows
+    -- at one position, which neither protocol writes, is evicted first so
+    -- that the index can be built; its log is rebuilt on demand.
+    WITH dup AS (
+        SELECT DISTINCT instance_id FROM public.feed_log_tuple
+        WHERE position IS NOT NULL
+        GROUP BY instance_id, position HAVING count(*) > 1),
+    evicted AS (
+        UPDATE public.feed_log_instance i SET state = 'evicted'
+        FROM dup WHERE i.instance_id = dup.instance_id AND i.state <> 'evicted'
+        RETURNING md5(i.specification) AS text_md5),
+    released AS (
+        UPDATE public.feed_log_shape sh SET instances = sh.instances - e.n
+        FROM (SELECT text_md5, count(*)::integer AS n FROM evicted GROUP BY text_md5) e
+        WHERE sh.text_md5 = e.text_md5)
+    DELETE FROM public.feed_log_tuple t USING dup WHERE t.instance_id = dup.instance_id;
+
+    CREATE UNIQUE INDEX ux_feed_log_tuple_position ON public.feed_log_tuple USING btree (instance_id, position)
         WHERE position IS NOT NULL;
 
-    ALTER TABLE public.feed_log_tuple OWNER TO postgres;
+    DROP INDEX IF EXISTS public.ix_feed_log_tuple_position;
 
 END IF;
 

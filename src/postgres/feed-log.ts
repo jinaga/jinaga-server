@@ -16,7 +16,7 @@ import { performance } from "perf_hooks";
 
 import { DemandTracker, FeedLogMode, FeedLogThresholds } from "../feeds/feed-log/demand";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../feeds/feed-log/log-bookmark";
-import { pageOf, ReservationBook, ReservationStatus } from "../feeds/feed-log/reservations";
+import { pageOf } from "../feeds/feed-log/log-page";
 import { instanceKeyer, shapeKey } from "../feeds/feed-identity";
 import { parseBookmarkPositions } from "../util/bookmark";
 import { ConnectionFactory } from "./connection";
@@ -33,11 +33,21 @@ import { sqlFromFeed } from "./specification-sql";
  *
  * One log per feed instance (a feed specification together with its start
  * facts, keyed by `instanceKey` from `feed-identity.ts`). Each tuple of the
- * instance sits at a position. Positions are allocated by reservation and
- * published by watermark, as `reservations.ts` describes: a reader is served
- * positions at or below the watermark and nothing else, so no tuple can
- * appear behind a bookmark a reader holds. Positions are never reused within
- * a generation, and a log rebuilt after eviction is a new generation.
+ * instance sits at a position, and the positions are 1 to the instance's
+ * watermark `W`, with no gap. A reader is served positions at or below `W`
+ * and nothing else. An append takes the instance row's lock (`SELECT … FOR
+ * UPDATE`), inserts its new tuples at `W + 1, W + 2, …` and moves `W` past
+ * them, in one transaction that holds the lock until it commits (see {@link
+ * PostgresFeedLog.append}). So every row at or below `W` committed with `W`,
+ * and no tuple can appear behind a bookmark a reader holds. A position is
+ * never reused once published: an append that rolls back leaves `W` where it
+ * was, and the next append takes the positions it had used, which no reader
+ * was ever handed. A log rebuilt after eviction is a new generation.
+ *
+ * jinaga-spec states this protocol (`FeedLog.lean`) and proves it
+ * (`Proofs/FeedLog.lean`): positions dense in commit order, no late
+ * publication, read completeness, deadlock freedom under one lock order, and
+ * refinement of #158's reserve, insert and resolve run back to back.
  *
  * ## How it is kept
  *
@@ -56,8 +66,23 @@ import { sqlFromFeed } from "./specification-sql";
  *   that one read and nothing else.
  * - **Removal.** A feed from `buildFeeds` carries at most one, unnested,
  *   negative level, so a tuple it excludes stays excluded. The tuple's row is
- *   marked removed and its position stays a permanent gap (#158 §5.6). A
- *   restoring branch is a separate feed with a log of its own.
+ *   marked removed; it keeps its position, which readers pass over (#158
+ *   §5.6). A tuple excluded before it is appended gets a tombstone row with
+ *   no position, and the append that later meets it gives it the next
+ *   position and leaves it removed. A restoring branch is a separate feed
+ *   with a log of its own.
+ *
+ * ## Lock order
+ *
+ * Every transaction that writes a log's rows takes the rows of
+ * `feed_log_instance` it needs first, in `instance_id` order, then the rows
+ * of `feed_log_shape` in `text_md5` order, then rows of `feed_log_tuple`.
+ * An append, a removal and an eviction all hold an instance's row lock
+ * before they touch its tuples, so two of them never wait for one another
+ * on a tuple, and no cycle of waits can form (jinaga-spec's
+ * `ordered_no_cycle`). Step 1 of an initialization takes one instance row,
+ * then one shape row. The save's advisory lock plays no part: `afterSave`
+ * runs after the save has committed and released it.
  *
  * ## Which reads it serves
  *
@@ -102,8 +127,13 @@ import { sqlFromFeed } from "./specification-sql";
  *   crash between the commit and the append leaves the log without the tuple
  *   (#210's outbox closes that). A failed append evicts the instance, so a
  *   log never serves with a tuple missing while the process lives.
- * - A reservation stranded by a crash holds its instance's watermark until
- *   the instance is evicted.
+ * - Appends to one instance are serialized by its row lock, so the writers
+ *   of a hot instance queue for it. Appends to different instances do not.
+ * - A log kept by the earlier three-transaction protocol (#158: reserve,
+ *   insert, resolve) may hold a reservation stranded by a crash, and so rows
+ *   above `W`. An append finds that under the lock, as `next_position` other
+ *   than `W + 1`, and evicts the instance instead of appending to it (see
+ *   {@link PostgresFeedLog.append}).
  * - Shapes logged: feeds with no positive existential condition, no nested
  *   negation, and no condition on a given, whose every inverse names the
  *   feed's labels and givens. Every other feed is always served by the
@@ -213,16 +243,23 @@ export interface FeedLogWriteStats {
     factIdStatements: number;
     /** Inverse queries, by shape key. */
     inverses: { [shapeKey: string]: FeedLogInverseStats };
+    /** Removals: one transaction, the instance locks and the tombstones. */
     removeMs: number;
     removeStatements: number;
-    reserveMs: number;
-    reserveStatements: number;
-    insertMs: number;
-    insertStatements: number;
-    resolveMs: number;
-    resolveStatements: number;
-    /** Calls of `append`, retries included. */
+    /**
+     * Appends: one transaction each, the instance locks, the insert and the
+     * move of the watermark (before this protocol, the three transactions
+     * reserve, insert and resolve).
+     */
+    appendMs: number;
+    appendStatements: number;
+    /** Calls of `append`. */
     appends: number;
+    /**
+     * Instances an append found kept by the earlier protocol, with rows
+     * possibly above the watermark, and evicted instead of appending to.
+     */
+    legacyEvictions: number;
 }
 
 export interface FeedLogInverseStats {
@@ -244,10 +281,8 @@ function emptyWriteStats(): FeedLogWriteStats {
         factIdMs: 0, factIdStatements: 0,
         inverses: {},
         removeMs: 0, removeStatements: 0,
-        reserveMs: 0, reserveStatements: 0,
-        insertMs: 0, insertStatements: 0,
-        resolveMs: 0, resolveStatements: 0,
-        appends: 0
+        appendMs: 0, appendStatements: 0,
+        appends: 0, legacyEvictions: 0
     };
 }
 
@@ -617,15 +652,15 @@ export class PostgresFeedLog implements FeedLogController {
      * argument does not lean on that: it reads only the order of commits and
      * statements. Both cases can hold at once, when a save commits before the
      * snapshot but looks up after step 1. Then the backfill and the writer
-     * both append the tuple. The unique key on `(instance_id, hashes)` keeps
-     * one of them, and the other's position stays empty, which is a resolved
-     * gap readers pass over.
+     * both append the tuple. Both appends hold the instance row's lock, so the
+     * second sees the first's row and does not insert it again: the tuple
+     * takes one position and leaves no gap.
      *
-     * The same key settles a removal racing either append: whichever of the
-     * insert and the tombstone reaches the key second sees the first, whether
-     * or not the first has committed, because a unique index waits for it.
-     * So an exclusion that commits after the snapshot is not lost behind a
-     * backfilled row.
+     * A removal racing either append takes the same lock. Whichever comes
+     * second sees what the first wrote: an append meeting a tombstone gives
+     * it the next position and leaves it removed, and a removal meeting a
+     * positioned row marks it removed. So an exclusion that commits after the
+     * snapshot is not lost behind a backfilled row.
      *
      * Readers are not served from the log until step 4 marks it ready, so the
      * writers' tuples and the backfill can arrive in either order.
@@ -725,11 +760,8 @@ export class PostgresFeedLog implements FeedLogController {
                 return false;
             }
 
-            // Step 3: append the backfill through the same reservations writers use.
-            if (!await this.append([{ instanceId, tuples }])) {
-                await this.evictRow(instanceId);
-                return false;
-            }
+            // Step 3: append the backfill through the same append writers use.
+            await this.append([{ instanceId, tuples }], this.host.connectionFactory);
             this.counters.backfilledTuples += tuples.length;
 
             // Step 4: open it to readers.
@@ -781,34 +813,61 @@ export class PostgresFeedLog implements FeedLogController {
 
     /**
      * Mark the instances the condition selects evicted, uncount them from
-     * their shapes in the same transaction, and drop their rows. Deleting
-     * their reservations fences every writer that holds one: that writer's
-     * insert must update its reservation row to commit, and finds none. The
-     * rows of `alsoIds` are dropped even when they were evicted already.
-     *
-     * The instance rows are locked before the shape rows, as step 1 of an
-     * initialization locks them, and a shape's count is decremented by the
-     * number of its instances this statement moved out of a live state, so
-     * a concurrent initialization's increment is never lost.
+     * their shapes in the same transaction, and drop their rows. The rows of
+     * `alsoIds` are dropped even when they were evicted already.
      */
     private async evictWhere(condition: string, parameters: any[], connections: Connections, alsoIds: number[] = []): Promise<void> {
+        await connections.withTransaction(connection =>
+            this.evictLocked(connection, condition, parameters, alsoIds));
+    }
+
+    /**
+     * The body of an eviction, in a transaction the caller holds. It takes
+     * the instance rows first, in `instance_id` order, before it changes any
+     * row, so that it waits for an append or a removal holding one of them
+     * rather than holding a tuple that one waits for. Then the shape rows,
+     * in `text_md5` order. A shape's count drops by the number of its
+     * instances this transaction moved out of a live state, so a concurrent
+     * initialization's increment is never lost.
+     *
+     * Deleting the instances' reservations is for a writer of the earlier
+     * three-transaction protocol, which may still run in another process
+     * during an upgrade: it fences that writer, whose insert must update its
+     * reservation row to commit and finds none.
+     */
+    private async evictLocked(connection: PoolClient, condition: string, parameters: any[], alsoIds: number[] = []): Promise<number[]> {
         const s = this.host.schema;
-        await connections.withTransaction(async connection => {
-            const { rows } = await connection.query(
-                `WITH evicted AS (` +
-                `   UPDATE ${s}.feed_log_instance SET state = 'evicted'` +
-                `   WHERE ${condition} AND state <> 'evicted'` +
-                `   RETURNING instance_id, specification),` +
-                ` released AS (` +
-                `   UPDATE ${s}.feed_log_shape sh SET instances = sh.instances - e.n` +
-                `   FROM (SELECT md5(specification) AS text_md5, count(*)::integer AS n FROM evicted GROUP BY 1) e` +
-                `   WHERE sh.text_md5 = e.text_md5)` +
-                ` SELECT instance_id FROM evicted`,
-                parameters);
-            const ids = [...new Set<number>([...rows.map(r => r.instance_id as number), ...alsoIds])];
+        const also = `$${parameters.length + 1}::integer[]`;
+        const { rows: locked } = await connection.query(
+            `SELECT instance_id, state, md5(specification) AS text_md5 FROM ${s}.feed_log_instance` +
+            ` WHERE ((${condition}) AND state <> 'evicted') OR instance_id = ANY(${also})` +
+            ` ORDER BY instance_id FOR UPDATE`,
+            [...parameters, alsoIds]);
+        const live = locked.filter(r => r.state !== "evicted");
+        if (live.length > 0) {
+            await connection.query(
+                `UPDATE ${s}.feed_log_instance SET state = 'evicted' WHERE instance_id = ANY($1::integer[])`,
+                [live.map(r => r.instance_id)]);
+            const released = new Map<string, number>();
+            for (const r of live) {
+                released.set(r.text_md5, (released.get(r.text_md5) ?? 0) + 1);
+            }
+            const md5s = [...released.keys()].sort();
+            await connection.query(
+                `SELECT 1 FROM ${s}.feed_log_shape WHERE text_md5 = ANY($1::text[]) ORDER BY text_md5 FOR UPDATE`,
+                [md5s]);
+            await connection.query(
+                `UPDATE ${s}.feed_log_shape sh SET instances = sh.instances - x.n` +
+                ` FROM unnest($1::text[], $2::integer[]) AS x (text_md5, n)` +
+                ` WHERE sh.text_md5 = x.text_md5`,
+                [md5s, md5s.map(m => released.get(m)!)]);
+        }
+        const ids = locked.map(r => r.instance_id as number);
+        if (ids.length > 0) {
             await connection.query(`DELETE FROM ${s}.feed_log_reservation WHERE instance_id = ANY($1::integer[])`, [ids]);
             await connection.query(`DELETE FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])`, [ids]);
-        });
+        }
+        return live.map(r => r.instance_id as number);
     }
 
     // ---- Write path ----
@@ -817,9 +876,8 @@ export class PostgresFeedLog implements FeedLogController {
      * Append the tuples that newly saved facts complete, and remove those they
      * exclude, in every log of every process. Called after the save commits,
      * on the save's connection: every statement runs on it, so a logged save
-     * checks out no connection beyond the save's own. Reserve, insert and
-     * resolve remain three transactions, one after another, as #158 orders
-     * them.
+     * checks out no connection beyond the save's own. A removal and an
+     * append are one transaction each.
      *
      * A failure here does not fail the save, whose facts are already
      * committed. It evicts the logs it could not keep, so that none is served
@@ -969,18 +1027,13 @@ export class PostgresFeedLog implements FeedLogController {
                 t = performance.now();
                 await this.remove(removes, held);
                 w.removeMs += performance.now() - t;
-                w.removeStatements += 3;
+                w.removeStatements += 4;
             }
             if (adds.size > 0) {
-                const batches = [...adds.entries()].map(([instanceId, tuples]) => ({
+                await this.append([...adds.entries()].map(([instanceId, tuples]) => ({
                     instanceId,
                     tuples: [...tuples.values()]
-                }));
-                // One retry with fresh reservations; a writer whose
-                // reservation was fenced or aborted inserted nothing.
-                if (!await this.append(batches, held) && !await this.append(batches, held)) {
-                    throw new Error("The feed log could not append a save's tuples.");
-                }
+                })), held);
             }
             return null;
         }
@@ -1026,184 +1079,163 @@ export class PostgresFeedLog implements FeedLogController {
     }
 
     /**
-     * Mark tuples removed. A tuple not yet inserted gets a tombstone row with
-     * no position, so that its insert lands on the unique key and does nothing.
+     * Mark tuples removed. A tuple not yet appended gets a tombstone row with
+     * no position, which the append that meets it later positions and leaves
+     * removed. The instance rows are locked first, in `instance_id` order, as
+     * every writer of a log locks them; the removal then waits for an append
+     * or an eviction of the same instance rather than racing it on a tuple.
      */
     private async remove(removes: Map<number, Map<string, LogTuple>>, connections: Connections): Promise<void> {
         const s = this.host.schema;
-        const rows = [...removes.entries()]
-            .flatMap(([instanceId, tuples]) => [...tuples.values()].map(t => ({
-                instance_id: instanceId,
+        const ids = [...removes.keys()].sort((a, b) => a - b);
+        let removed = 0;
+        await connections.withTransaction(async connection => {
+            const { rows: locked } = await connection.query(
+                `SELECT instance_id, generation FROM ${s}.feed_log_instance` +
+                ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
+                ` ORDER BY instance_id FOR UPDATE`,
+                [ids]);
+            const rows = locked.flatMap(row => [...removes.get(row.instance_id)!.values()].map(t => ({
+                instance_id: row.instance_id,
+                generation: row.generation,
                 hashes: t.hashes,
                 fact_bookmark: t.factBookmark
             })));
-        // The statement inserts in `(instance_id, hashes)` order, as every
-        // insert into this table does, so two writers taking overlapping
-        // unique keys take them in the same order and cannot deadlock.
-        await connections.withTransaction(async connection => {
+            if (rows.length === 0) {
+                return;
+            }
             await connection.query(
                 `INSERT INTO ${s}.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark, removed)` +
-                ` SELECT x.instance_id, i.generation, NULL, x.hashes, x.fact_bookmark, true` +
-                ` FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, hashes text[], fact_bookmark integer[])` +
-                ` JOIN ${s}.feed_log_instance i ON i.instance_id = x.instance_id AND i.state <> 'evicted'` +
-                ` ORDER BY x.instance_id, x.hashes` +
+                ` SELECT instance_id, generation, NULL, hashes, fact_bookmark, true` +
+                ` FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, generation integer, hashes text[], fact_bookmark integer[])` +
+                ` ORDER BY instance_id, hashes` +
                 ` ON CONFLICT (instance_id, hashes) DO UPDATE SET removed = true`,
                 [JSON.stringify(rows)]);
+            removed = rows.length;
         });
-        this.counters.removedTuples += rows.length;
+        this.counters.removedTuples += removed;
     }
 
     /**
-     * Reserve, insert and resolve (#158 §5.1 to §5.4), for several instances
-     * at once. Returns false when any reservation could not commit, in which
-     * case its positions became a resolved gap and its tuples are not in the
-     * log; the caller retries or evicts.
+     * Append tuples to several instances' logs, in one transaction, on the
+     * connection given (jinaga-spec's `FeedLog.lean`):
      *
-     * Each step locks the instance rows it touches in `instance_id` order, so
-     * two writers touching overlapping instances cannot deadlock. The insert
-     * holds no instance lock at all.
+     *     lock the instance rows, in instance_id order, FOR UPDATE   -- to COMMIT
+     *     for each locked instance i:
+     *       fresh := its tuples with no positioned row in i's log, each once
+     *       insert fresh[k] at W_i + 1 + k; a tombstone takes the position
+     *       W_i := W_i + |fresh|
+     *     COMMIT                                                      -- or ROLLBACK
+     *
+     * Every positioned row of an instance is written while its row lock is
+     * held, and the lock is held until the rows and `W` commit together, so
+     * `fresh` is exact, positions stay `1 … W` with no gap, and a reader
+     * that sees `W` sees every row at or below it. A failure rolls back
+     * everything, `W` included: nothing is stranded and no position is
+     * skipped. The caller evicts what it could not keep.
+     *
+     * The lock is taken in a statement of its own. A READ COMMITTED
+     * statement that waits for a row lock re-reads that row, but nothing
+     * else, once it is granted; the insert's snapshot is taken after the
+     * lock, so it sees the rows and the watermark of every append that held
+     * the lock before.
+     *
+     * The switch from #158's three transactions: the merged append is safe
+     * on an instance only when nothing is reserved above its watermark, that
+     * is, when `next_position = W + 1`. A crash between the old insert and
+     * resolve leaves committed rows above `W`, and appending at `W + 1`
+     * would put two rows at one position, of which a page can return one and
+     * move past the other. An instance the lock finds in that state is
+     * evicted in this transaction instead of appended to: a demand-driven
+     * log is rebuilt in a new generation, and a reader holding an old
+     * bookmark starts it over. `ux_feed_log_tuple_position`, unique on
+     * `(instance_id, position)`, makes any other route to a duplicate
+     * position an error, and so an eviction, rather than a skipped tuple.
      */
-    private async append(batches: AppendBatch[], connections: Connections = this.host.connectionFactory): Promise<boolean> {
+    private async append(batches: AppendBatch[], connections: Connections): Promise<void> {
         const s = this.host.schema;
         const nonEmpty = batches
             .filter(b => b.tuples.length > 0)
             .sort((a, b) => a.instanceId - b.instanceId);
         if (nonEmpty.length === 0) {
-            return true;
+            return;
         }
-        const ids = nonEmpty.map(b => b.instanceId);
         const w = this.write;
         w.appends++;
-
-        // Reserve: a short lock on each instance row, to move N and record the range.
-        let t = performance.now();
-        const reservations = await connections.withTransaction(async connection => {
-            const { rows: locked } = await connection.query(
-                `SELECT instance_id, generation, next_position FROM ${s}.feed_log_instance` +
-                ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
-                ` ORDER BY instance_id FOR UPDATE`,
-                [ids]);
-            const reserved: { instanceId: number; generation: number; first: number; last: number; tuples: LogTuple[] }[] = [];
-            for (const row of locked) {
-                const batch = nonEmpty.find(b => b.instanceId === row.instance_id)!;
-                const book = ReservationBook.load(Number(row.next_position), 0, []);
-                const range = book.reserve(batch.tuples.length);
-                reserved.push({ instanceId: row.instance_id, generation: row.generation, ...range, tuples: batch.tuples });
-                await connection.query(
-                    `UPDATE ${s}.feed_log_instance SET next_position = $2 WHERE instance_id = $1`,
-                    [row.instance_id, book.nextPosition]);
-            }
-            if (reserved.length > 0) {
-                await connection.query(
-                    `INSERT INTO ${s}.feed_log_reservation (instance_id, generation, first_position, last_position, status)` +
-                    ` SELECT instance_id, generation, first_position, last_position, 'pending'` +
-                    ` FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, generation integer, first_position bigint, last_position bigint)`,
-                    [JSON.stringify(reserved.map(r => ({
-                        instance_id: r.instanceId,
-                        generation: r.generation,
-                        first_position: r.first,
-                        last_position: r.last
-                    })))]);
-            }
-            w.reserveStatements += 3 + locked.length + (reserved.length > 0 ? 1 : 0);
-            return reserved;
-        });
-        w.reserveMs += performance.now() - t;
-        if (reservations.length === 0) {
-            // Every instance was evicted meanwhile; nothing to keep.
-            return true;
-        }
-
-        // Insert: outside any instance lock. The reservation row is the
-        // fence. Its update to `committed` is the committed outcome, recorded
-        // in the same transaction as the tuples; a reservation already
-        // resolved has no row to update, and its tuples are not written.
-        let committed = 0;
-        t = performance.now();
+        const t = performance.now();
         try {
-            committed = await connections.withTransaction(async connection => {
-                const keys = reservations.map(r => ({ instance_id: r.instanceId, generation: r.generation, first_position: r.first }));
-                const { rows: owned } = await connection.query(
-                    `UPDATE ${s}.feed_log_reservation r SET status = 'committed'` +
-                    ` FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, generation integer, first_position bigint)` +
-                    ` WHERE r.instance_id = x.instance_id AND r.generation = x.generation` +
-                    ` AND r.first_position = x.first_position AND r.status = 'pending'` +
-                    ` RETURNING r.instance_id, r.first_position`,
-                    [JSON.stringify(keys)]);
-                const ownedKeys = new Set(owned.map(o => `${o.instance_id}:${o.first_position}`));
-                const rows = reservations
-                    .filter(r => ownedKeys.has(`${r.instanceId}:${r.first}`))
-                    .flatMap(r => r.tuples.map((t, i) => ({
-                        instance_id: r.instanceId,
-                        generation: r.generation,
-                        position: r.first + i,
-                        hashes: t.hashes,
-                        fact_bookmark: t.factBookmark
-                    })));
-                if (rows.length > 0) {
-                    await connection.query(
-                        `INSERT INTO ${s}.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark)` +
-                        ` SELECT instance_id, generation, position, hashes, fact_bookmark` +
-                        ` FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, generation integer, position bigint, hashes text[], fact_bookmark integer[])` +
-                        ` ORDER BY instance_id, hashes` +
-                        ` ON CONFLICT (instance_id, hashes) DO NOTHING`,
-                        [JSON.stringify(rows)]);
+            const appended = await connections.withTransaction(async connection => {
+                const { rows: locked } = await this.statement(connection,
+                    `SELECT instance_id, next_position, watermark FROM ${s}.feed_log_instance` +
+                    ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
+                    ` ORDER BY instance_id FOR UPDATE`,
+                    [nonEmpty.map(b => b.instanceId)]);
+                w.appendStatements += 3;
+                const legacy = locked
+                    .filter(r => Number(r.next_position) !== Number(r.watermark) + 1)
+                    .map(r => r.instance_id as number);
+                if (legacy.length > 0) {
+                    await this.evictLocked(connection, "false", [], legacy);
+                    w.legacyEvictions += legacy.length;
                 }
-                w.insertStatements += 3 + (rows.length > 0 ? 1 : 0);
-                return owned.length;
+                const ready = new Set(locked
+                    .map(r => r.instance_id as number)
+                    .filter(id => !legacy.includes(id)));
+                const rows = nonEmpty
+                    .filter(b => ready.has(b.instanceId))
+                    .flatMap(b => b.tuples.map((tuple, ordinal) => ({
+                        instance_id: b.instanceId,
+                        ordinal,
+                        hashes: tuple.hashes,
+                        fact_bookmark: tuple.factBookmark
+                    })));
+                if (rows.length === 0) {
+                    return 0;
+                }
+                // Fresh tuples take the next positions in the order given
+                // (fact-id order for a backfill). A tombstone of a tuple
+                // removed before its append is the only row the insert can
+                // meet; it takes the position and stays removed.
+                const { rows: counts } = await this.statement(connection,
+                    `WITH x AS (` +
+                    `   SELECT DISTINCT ON (instance_id, hashes) instance_id, ordinal, hashes, fact_bookmark` +
+                    `   FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, ordinal integer, hashes text[], fact_bookmark integer[])` +
+                    `   ORDER BY instance_id, hashes, ordinal),` +
+                    ` fresh AS (` +
+                    `   SELECT x.instance_id, i.generation, x.hashes, x.fact_bookmark,` +
+                    `     i.watermark + row_number() OVER (PARTITION BY x.instance_id ORDER BY x.ordinal) AS position` +
+                    `   FROM x JOIN ${s}.feed_log_instance i ON i.instance_id = x.instance_id` +
+                    `   WHERE NOT EXISTS (SELECT 1 FROM ${s}.feed_log_tuple t` +
+                    `     WHERE t.instance_id = x.instance_id AND t.hashes = x.hashes AND t.position IS NOT NULL)),` +
+                    ` inserted AS (` +
+                    `   INSERT INTO ${s}.feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark)` +
+                    `   SELECT instance_id, generation, position, hashes, fact_bookmark FROM fresh` +
+                    `   ORDER BY instance_id, hashes` +
+                    `   ON CONFLICT (instance_id, hashes) DO UPDATE SET position = EXCLUDED.position` +
+                    `   WHERE t.position IS NULL` +
+                    `   RETURNING t.instance_id),` +
+                    ` counted AS (SELECT instance_id, count(*) AS n FROM inserted GROUP BY instance_id),` +
+                    ` moved AS (` +
+                    `   UPDATE ${s}.feed_log_instance i SET watermark = i.watermark + c.n, next_position = i.watermark + c.n + 1` +
+                    `   FROM counted c WHERE i.instance_id = c.instance_id` +
+                    `   RETURNING i.instance_id)` +
+                    ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted`,
+                    [JSON.stringify(rows)]);
+                w.appendStatements++;
+                const fresh = Number(counts[0].fresh);
+                if (Number(counts[0].inserted) !== fresh) {
+                    // Only a positioned row could have refused a fresh
+                    // tuple, and the lock rules that out. Roll back rather
+                    // than leave a hole below the watermark.
+                    throw new Error(`The feed log inserted ${counts[0].inserted} of ${fresh} fresh tuples.`);
+                }
+                return fresh;
             });
-            this.counters.appendedTuples += reservations
-                .reduce((n, r) => n + r.tuples.length, 0);
+            this.counters.appendedTuples += appended;
         }
         finally {
-            w.insertMs += performance.now() - t;
-            // Resolve: complete what committed, abort what did not. Both delete
-            // the reservation and advance the watermark as far as the
-            // remaining reservations allow.
-            t = performance.now();
-            await this.resolve(reservations, connections);
-            w.resolveMs += performance.now() - t;
+            w.appendMs += performance.now() - t;
         }
-        return committed === reservations.length;
-    }
-
-    private async resolve(reservations: { instanceId: number; generation: number; first: number; last: number }[], connections: Connections): Promise<void> {
-        const s = this.host.schema;
-        const ids = [...new Set(reservations.map(r => r.instanceId))].sort((a, b) => a - b);
-        await connections.withTransaction(async connection => {
-            const { rows: locked } = await connection.query(
-                `SELECT instance_id, generation, next_position, watermark FROM ${s}.feed_log_instance` +
-                ` WHERE instance_id = ANY($1::integer[]) ORDER BY instance_id FOR UPDATE`,
-                [ids]);
-            await connection.query(
-                `DELETE FROM ${s}.feed_log_reservation r` +
-                ` USING jsonb_to_recordset($1::jsonb) AS x(instance_id integer, generation integer, first_position bigint)` +
-                ` WHERE r.instance_id = x.instance_id AND r.generation = x.generation AND r.first_position = x.first_position`,
-                [JSON.stringify(reservations.map(r => ({
-                    instance_id: r.instanceId,
-                    generation: r.generation,
-                    first_position: r.first
-                })))]);
-            const { rows: remaining } = await connection.query(
-                `SELECT instance_id, generation, first_position, last_position, status FROM ${s}.feed_log_reservation` +
-                ` WHERE instance_id = ANY($1::integer[])`,
-                [ids]);
-            this.write.resolveStatements += 5;
-            for (const row of locked) {
-                const pending = remaining
-                    .filter(r => r.instance_id === row.instance_id && r.generation === row.generation)
-                    .map(r => ({ first: Number(r.first_position), last: Number(r.last_position), status: r.status as ReservationStatus }));
-                const watermark = ReservationBook
-                    .load(Number(row.next_position), Number(row.watermark), pending)
-                    .resolve([]);
-                if (watermark !== Number(row.watermark)) {
-                    this.write.resolveStatements++;
-                    await connection.query(
-                        `UPDATE ${s}.feed_log_instance SET watermark = $2 WHERE instance_id = $1`,
-                        [row.instance_id, watermark]);
-                }
-            }
-        });
     }
 
     // ---- Shapes and instances ----
@@ -1352,8 +1384,8 @@ export function analyzeShape(feed: Specification, text: string): LogShape {
  * Every tuple past `b` is either logged at or after `firstPast`, or not yet
  * logged, and so bound for a position above the watermark. Taking the last
  * position at or before `b` instead would be wrong: concurrent writers append
- * in the order they reserve, which need not be fact-id order, so a tuple past
- * `b` can sit below one that is not.
+ * in the order they take the instance's lock, which need not be fact-id
+ * order, so a tuple past `b` can sit below one that is not.
  */
 export function resumePosition(watermark: number, firstPast: number | null): number {
     return firstPast === null
