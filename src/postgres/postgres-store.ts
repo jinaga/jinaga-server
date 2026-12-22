@@ -1264,11 +1264,14 @@ async function loadRoles(roles: { role: string; successor_type_id: number; }[], 
 }
 
 async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, connection: PoolClient, schema: string) {
-    if (facts.length > 0) {
-        const factReferences: FactReference[] = facts.flatMap(fact => [
-            ...predecessorsOf(fact),
-            fact
-        ]);
+    return await lookUpFactIds(facts.flatMap(fact => [
+        ...predecessorsOf(fact),
+        fact
+    ]), factTypes, connection, schema);
+}
+
+async function lookUpFactIds(factReferences: FactReference[], factTypes: FactTypeMap, connection: PoolClient, schema: string) {
+    if (factReferences.length > 0) {
         const factValues = factReferences.map((f, i) =>
             `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
         const factParameters = factReferences.flatMap((f) =>
@@ -1334,6 +1337,23 @@ async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: Fact
         return emptyFactMap();
     }
 
+    // `existingFacts` was read before the save lock. A predecessor outside
+    // the batch that it did not find may have been committed by another save
+    // since, and the insert resolves such a reference only by the id given
+    // here. Look the unresolved ones up again, now that this save holds the
+    // lock; there are none unless a predecessor was missing or raced.
+    const batch = new Set<string>(facts.map(factKey));
+    const unresolved = facts
+        .flatMap(predecessorsOf)
+        .filter(reference => !batch.has(factKey(reference)) &&
+            !hasFact(existingFacts, reference.hash, ensureGetFactTypeId(factTypes, reference.type)))
+        .filter((reference, index, all) => all.findIndex(factReferenceEquals(reference)) === index);
+    if (unresolved.length > 0) {
+        const found = await lookUpFactIds(unresolved, factTypes, connection, schema);
+        found.forEach((typeMap, hash) => typeMap.forEach((factId, factTypeId) =>
+            addFact(existingFacts, hash, factTypeId, factId)));
+    }
+
     const { sql, parameters } = sqlInsertFacts(facts, roles, factTypes, existingFacts, schema);
 
     const { rows }: FactResult = await connection.query(sql, parameters);
@@ -1380,8 +1400,10 @@ export function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: F
  * Inserts a batch of facts with their edges and ancestors in one statement.
  *
  * A predecessor or ancestor outside the batch is already in the database, and
- * `findExistingFacts` has already found its `fact_id` through the
- * `(hash, fact_type_id)` index. That id is sent as a parameter, and only a
+ * `findExistingFacts` has found its `fact_id` through the
+ * `(hash, fact_type_id)` index, before the save lock, or
+ * `insertFactsEdgesAndAncestors` has found it after the lock when that check
+ * missed it. That id is sent as a parameter, and only a
  * reference to a fact of this batch is resolved by hash, against
  * `inserted_fact`. The statement therefore never reads `fact` itself.
  *

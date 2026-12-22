@@ -63,8 +63,14 @@ interface Statement {
     parameters: any[];
 }
 
-function recordingPool(existing: { fact: FactRecord, factId: number }[], inserted: FactRecord[]) {
+type Existing = { fact: FactRecord, factId: number }[];
+
+// `existing` answers the existence check the save makes before its lock.
+// `committedSince` adds the facts another save commits while this one waits
+// for the lock, which every later lookup sees.
+function recordingPool(existing: Existing, inserted: FactRecord[], committedSince: Existing = []) {
     const statements: Statement[] = [];
+    let factLookups = 0;
     let nextFactId = 80001;
     const client = {
         async query(sql: string, parameters: any[] = []) {
@@ -81,8 +87,13 @@ function recordingPool(existing: { fact: FactRecord, factId: number }[], inserte
                 return { rows };
             }
             if (/^SELECT fact_id, fact\.fact_type_id, fact\.hash FROM public\.fact JOIN \(VALUES/.test(sql)) {
+                const visible = factLookups++ === 0 ? existing : [...existing, ...committedSince];
+                const asked = new Set<string>();
+                for (let i = 0; i < parameters.length; i += 2) {
+                    asked.add(`${parameters[i + 1]}:${parameters[i]}`);
+                }
                 return {
-                    rows: existing.map(e => ({ fact_id: e.factId, fact_type_id: factTypeIds.get(e.fact.type), hash: e.fact.hash }))
+                    rows: visible.filter(e => asked.has(`${factTypeIds.get(e.fact.type)}:${e.fact.hash}`)).map(e => ({ fact_id: e.factId, fact_type_id: factTypeIds.get(e.fact.type), hash: e.fact.hash }))
                 };
             }
             if (/^WITH new_fact AS/.test(sql)) {
@@ -151,5 +162,36 @@ describe("PostgresStore.save resolves predecessors before it inserts", () => {
         expect(insert.parameters.filter(p => p === userFactId)).toHaveLength(2);
         expect(insert.parameters).not.toContain(postFactId);
         expect(factTableMentions(insert.sql)).toEqual(["public.fact"]);
+    });
+
+    it("finds a predecessor that another save committed while this one waited for the lock", async () => {
+        // The existence check runs before the lock and does not see the post.
+        // Before the ids were passed in, the insert matched predecessors in
+        // `fact` itself, after the lock, and found it; it must still.
+        const { pool, statements } = recordingPool(
+            [{ fact: user, factId: userFactId }],
+            [comment],
+            [{ fact: post, factId: postFactId }]);
+        const store = new PostgresStore(pool, "public");
+
+        await store.save([{ fact: comment, signatures: [] }]);
+
+        const statementsAfterLock = statements.slice(statements.findIndex(s => /pg_advisory_xact_lock/.test(s.sql)));
+        expect(statementsAfterLock.some(s => /^SELECT fact_id, fact\.fact_type_id, fact\.hash FROM public\.fact/.test(s.sql))).toBe(true);
+        const insert = insertStatement(statements);
+        expect(insert.parameters.filter(p => p === postFactId)).toHaveLength(2);
+        expect(insert.parameters.filter(p => p === userFactId)).toHaveLength(2);
+    });
+
+    it("looks nothing up again when every predecessor was found before the lock", async () => {
+        const { pool, statements } = recordingPool(
+            [{ fact: post, factId: postFactId }, { fact: user, factId: userFactId }],
+            [comment]);
+        const store = new PostgresStore(pool, "public");
+
+        await store.save([{ fact: comment, signatures: [] }]);
+
+        const lookups = statements.filter(s => /^SELECT fact_id, fact\.fact_type_id, fact\.hash FROM public\.fact/.test(s.sql));
+        expect(lookups).toHaveLength(1);
     });
 });
