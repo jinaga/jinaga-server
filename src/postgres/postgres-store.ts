@@ -341,8 +341,8 @@ export class PostgresStore implements Storage {
                 connectionFactory: this.connectionFactory,
                 schema,
                 feedStatements: this.feedStatements,
-                loadFactTypesFromFeed: feed => this.loadFactTypesFromFeed(feed),
-                loadRolesFromFeed: (feed, factTypes) => this.loadRolesFromFeed(feed, factTypes),
+                loadFactTypesFromFeed: (feed, connection) => this.loadFactTypesFromFeed(feed, connection),
+                loadRolesFromFeed: (feed, factTypes, connection) => this.loadRolesFromFeed(feed, factTypes, connection),
                 idOrderValidated: () => this.idOrderValidated()
             }, feedLog)
             : null;
@@ -389,11 +389,11 @@ export class PostgresStore implements Storage {
             if (facts.some(f => !f.hash || !f.type)) {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
-            const { newEnvelopes, factTypes, roles } : {
+            const { newEnvelopes, recover } = await this.connectionFactory.withTransactionThen(async (connection): Promise<{
                 newEnvelopes: FactEnvelope[];
                 factTypes: FactTypeMap;
                 roles: RoleMap;
-            } = await this.connectionFactory.withTransaction(async (connection) => {
+            }> => {
                 const factTypes = await storeFactTypes(facts, this.factTypeMap, connection, this.schema);
                 const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
                 const newFacts = sortByPredecessor(
@@ -448,14 +448,23 @@ export class PostgresStore implements Storage {
                     factTypes,
                     roles
                 };
+            }, async (connection, committed) => {
+                this.factTypeMap = mergeFactTypes(this.factTypeMap, committed.factTypes);
+                this.roleMap = mergeRoleMaps(this.roleMap, committed.roles);
+                if (this.feedLog && committed.newEnvelopes.length > 0) {
+                    // After the commit, so that the logs append only
+                    // committed tuples; on the save's own connection, so that
+                    // a logged save checks out one connection, not one per
+                    // statement; and before returning, so that the observers
+                    // the caller notifies next read logs that already hold
+                    // them. What could not be evicted on this connection is
+                    // evicted on another once this one is released.
+                    return { ...committed, recover: await this.feedLog.afterSave(committed.newEnvelopes.map(envelope => envelope.fact), connection) };
+                }
+                return { ...committed, recover: null };
             });
-            this.factTypeMap = mergeFactTypes(this.factTypeMap, factTypes);
-            this.roleMap = mergeRoleMaps(this.roleMap, roles);
-            if (this.feedLog && newEnvelopes.length > 0) {
-                // After the commit, so that the logs append only committed
-                // tuples, and before returning, so that the observers the
-                // caller notifies next read logs that already hold them.
-                await this.feedLog.afterSave(newEnvelopes.map(envelope => envelope.fact));
+            if (recover) {
+                await recover();
             }
             return newEnvelopes;
         }
@@ -814,14 +823,21 @@ export class PostgresStore implements Storage {
             : Number(highWaterMark);
     }
 
-    async loadFactTypesFromFeed(feed: Specification): Promise<FactTypeMap> {
+    /**
+     * The ids of the feed's fact types, loading those not yet cached. With a
+     * connection, on that one: the feed log's write path holds the save's
+     * connection and must not wait for a second.
+     */
+    async loadFactTypesFromFeed(feed: Specification, connection?: PoolClient): Promise<FactTypeMap> {
         const factTypes = this.factTypeMap;
         const unknownFactTypes = getAllFactTypes(feed)
             .filter(factType => !factTypes.has(factType));
         if (unknownFactTypes.length > 0) {
-            const loadedFactTypes = await this.connectionFactory.with(async (connection) => {
-                return await loadFactTypes(unknownFactTypes, connection, this.schema);
-            });
+            const loadedFactTypes = connection
+                ? await loadFactTypes(unknownFactTypes, connection, this.schema)
+                : await this.connectionFactory.with(async (connection) => {
+                    return await loadFactTypes(unknownFactTypes, connection, this.schema);
+                });
             const merged = mergeFactTypes(this.factTypeMap, loadedFactTypes);
             this.factTypeMap = merged;
             return merged;
@@ -864,7 +880,7 @@ export class PostgresStore implements Storage {
         return roleMap;
     }
 
-    async loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap): Promise<RoleMap> {
+    async loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap, connection?: PoolClient): Promise<RoleMap> {
         const roleMap = this.roleMap;
         const unknownRoles = getAllRoles(feed)
             .map(r => ({
@@ -873,9 +889,11 @@ export class PostgresStore implements Storage {
             }))
             .filter(r => r.successor_type_id && !hasRole(roleMap, r.successor_type_id, r.role));
         if (unknownRoles.length > 0) {
-            const loadedRoles = await this.connectionFactory.with(async (connection) => {
-                return await loadRoles(unknownRoles, roleMap, connection, this.schema);
-            });
+            const loadedRoles = connection
+                ? await loadRoles(unknownRoles, roleMap, connection, this.schema)
+                : await this.connectionFactory.with(async (connection) => {
+                    return await loadRoles(unknownRoles, roleMap, connection, this.schema);
+                });
             const merged = mergeRoleMaps(this.roleMap, loadedRoles);
             this.roleMap = merged;
             return merged;

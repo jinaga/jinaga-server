@@ -436,6 +436,71 @@ describe("feed log", () => {
         expect(afterSite.lookupStatements - after.lookupStatements).toBe(0);
         expect(afterSite.lookupRows - after.lookupRows).toBe(0);
     });
+
+    it("appends a save committed by another process to this process's log", async () => {
+        // Two stores on two pools: two processes sharing the database, each
+        // with its own demand, routing and caches.
+        const otherPool = new Pool({ connectionString, max: 5 });
+        // The same feed under its own label names, so a shape no other test
+        // has logged: the other process has never seen it logged when it
+        // first saves.
+        const feed = buildFeeds(parse(`(s: ${siteType}) {
+            p: ${postType} [
+                p->site: ${siteType} = s
+                !E { del: ${deletedType} [ del->post: ${postType} = p ] }
+            ]
+            t: ${titleType} [ t->post: ${postType} = p ]
+        } => { p = p t = t }`)).find(f =>
+            f.matches.some(match => match.conditions.some(c => c.type === "existential")));
+        try {
+            const other = new PostgresStore(otherPool, "public", "named", thresholds);
+            const { site, start } = await newSite(logStore);
+            // The other process saves before the log exists, and again after.
+            const early = new Post(site, "early");
+            await other.save([...envelopes(early), ...envelopes(new Title(early, "early"))]);
+            expect(await logStore.feedLogController.force(feed, start, "log")).toBe(true);
+
+            const added = new Post(site, "added-elsewhere");
+            await other.save([...envelopes(added), ...envelopes(new Title(added, "added-elsewhere"))]);
+            await other.save(envelopes(new PostDeleted(early)));
+
+            const page = await drain(logStore, feed, start, "");
+            expect(page.bookmark).toMatch(/^L1:/);
+            expect(sorted(page.delivered)).toEqual(sorted(await fullRead(fallbackStore, feed, start)));
+            expect(page.delivered.size).toBe(1);
+            expect([...page.delivered][0].startsWith(dehydrateReference(added).hash)).toBe(true);
+        }
+        finally {
+            await otherPool.end();
+        }
+    });
+
+    it("checks out one pooled connection for a save that lands in a log", async () => {
+        const countingPool = new Pool({ connectionString, max: 5 });
+        const connect = countingPool.connect.bind(countingPool);
+        let checkouts = 0;
+        countingPool.connect = (...args) => { checkouts++; return connect(...args); };
+        try {
+            const store = new PostgresStore(countingPool, "public", "named", thresholds);
+            const { site, start } = await newSite(store);
+            expect(await store.feedLogController.force(excludingFeed, start, "log")).toBe(true);
+            const before = store.feedLogController.stats();
+
+            checkouts = 0;
+            const post = new Post(site, "one connection");
+            await store.save([...envelopes(post), ...envelopes(new Title(post, "one connection"))]);
+            expect(checkouts).toBe(1);
+            expect(store.feedLogController.stats().appendedTuples - before.appendedTuples).toBe(1);
+
+            checkouts = 0;
+            await store.save(envelopes(new PostDeleted(post)));
+            expect(checkouts).toBe(1);
+            expect(store.feedLogController.stats().removedTuples - before.removedTuples).toBe(1);
+        }
+        finally {
+            await countingPool.end();
+        }
+    });
 });
 
 function describe_(feed) {

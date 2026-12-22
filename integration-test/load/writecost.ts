@@ -52,6 +52,8 @@ type FactType = "title" | "post" | "comment" | "deletion";
 /** Statement categories, first match wins. Anything else is the save's own work. */
 const CATEGORIES: [string, RegExp][] = [
     ["txctl", /^(BEGIN|COMMIT|ROLLBACK)$/i],
+    // Since the shape set moved into the database: one read per save.
+    ["shapes", /FROM public\.feed_log_shape/],
     // Before the write-path fixes the lookup selected by fact type; since, by instance key.
     ["lookup", /FROM public\.feed_log_instance WHERE (state <> \S+ AND fact_types|instance_key = ANY)/],
     ["factid", /AS v \(name, hash\)/],
@@ -278,6 +280,8 @@ async function main() {
                 row.as_lookup_keys_per_save = b.lookupKeys === undefined ? "" : per(d("lookupKeys"));
                 row.as_acquisitions_per_save = b.acquisitions === undefined ? "" : per(d("acquisitions"));
                 row.as_pool_wait_ms_per_save = b.poolWaitMs === undefined ? "" : per(d("poolWaitMs"));
+                row.as_shapes_ms_per_save = b.shapesMs === undefined ? "" : per(d("shapesMs"));
+                row.as_shapes_stmts_per_save = b.shapesStatements === undefined ? "" : per(d("shapesStatements"));
                 row.as_appends_per_save = per(d("appends"));
                 row.appended_per_save = per(w1.appendedTuples - w0.appendedTuples);
                 row.removed_per_save = per(w1.removedTuples - w0.removedTuples);

@@ -16,8 +16,9 @@ write), with the feed log off (`fallback`) and on (`log`, `log-forced`).
 | `run-matrix.sh` | The full matrix; appends to `results/*.csv`. |
 | `writecost.ts` / `run-writecost.sh` | Write-cost microbenchmark: no readers; logs k instances of chosen shapes, then W writers save one fact type at a time; one row per (W, type) in `results/writecost.csv` with Postgres CPU per save, latency, `pg_stat_statements` by statement category (exec and plan; it turns on `track_planning` for the load database), and the log's `stats().write` breakdown of `afterSave`. |
 | `analyze-writecost.py` | Summarises `writecost.csv`: overhead per shape, type and k against the disabled log, cost versus k, additivity, and the per-shape and per-instance thresholds (`results/writecost-summary.json`). |
+| `check-logs.ts` | After a run, compares every `ready` log in the database with the feed query (a fresh store adopts each log, pages it, and pages the fallback); prints mismatches and appends a summary to `<out>/check-logs.csv`. Used after the two-process runs. |
 | `analyze.py` | Summarises `results/` into markdown tables and `results/summary.json`, including the break-even read count per logged feed instance. |
-| `RESULTS.md` | The measurements of December 2026 and what they show. Runs after the write-path fixes are in `results/after-fixes-1-2/`; `results/before-fixes-pool-probe/` holds matrix runs of the code before them (commit 2874141) with the pool counters. |
+| `RESULTS.md` | The measurements of December 2026 and what they show. Runs after the write-path fixes are in `results/after-fixes-1-2/`; `results/before-fixes-pool-probe/` holds matrix runs of the code before them (commit 2874141) with the pool counters. The shared shape set and one connection per save: `results/shared-shapes/`, with the code before it (826d44f) rerun in the same session in `results/shared-shapes-baseline/`. |
 
 The data directory is not under the scratchpad because `/tmp/claude-0` is
 periodically reset to mode 700, which makes the postgres user lose its data
@@ -65,6 +66,12 @@ in matrix mode go to random posts.
   clients. Site instances are those nearest `--sweep-size` (100) posts;
   post instances those with the most comments. Writes are spread over instances
   in proportion to their rate (`--sweep-writes uniform` to change).
+
+Two harness processes can share the database: give both the same `--seed`
+(same instances and readers) and different `--write-seed` (writes draw from
+their own generator, so the two write distinct facts), and halve `-R`, `-W`
+and `--pool`. Postgres CPU is the whole cluster's, so divide one process's
+`pg_cpu_s` by the two processes' reads.
 
 Mechanisms: `fallback` (no log), `log` (log enabled, default mode `auto`: a
 log once an instance's reads within the window reach `initReads`),

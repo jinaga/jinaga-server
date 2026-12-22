@@ -1,0 +1,6 @@
+label,ready,checked,not_served,tuples,mismatched,missing,extra
+2p-sym-R100-rep1,44,44,0,16173,0,0,0
+2p-sym-R500-rep1,100,100,0,19494,0,0,0
+2p-sym-R100-rep2,44,44,0,16269,0,0,0
+2p-sym-R500-rep2,100,100,0,19345,0,0,0
+2p-asym-ss,44,44,0,14539,0,0,0

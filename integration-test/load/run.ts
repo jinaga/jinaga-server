@@ -54,6 +54,10 @@ const O = {
     logWindowMs: opt(["--log-window-ms"], ""),
     logEvictReads: opt(["--log-evict-reads"], ""),
     seed: num(["--seed"], 7),
+    // Writes draw from their own generator when given, so two harness
+    // processes can read the same instances (same --seed) and write distinct
+    // facts. Unset, writes share the readers' generator, as before.
+    writeSeed: opt(["--write-seed"], ""),
     out: opt(["--out"], `${__dirname}/results`),
     label: opt(["--label"], ""),
 };
@@ -80,6 +84,7 @@ interface ReaderClient { bookmarks: string[]; feed: number; busy: boolean; }
 interface WorldPost { hash: string; site: number; live: boolean; lastTitle: string | null; }
 
 const rng = new Rng(O.seed);
+const wrng = O.writeSeed === "" ? rng : new Rng(Number(O.writeSeed));
 let measuring = false;
 let stopped = false;
 const metrics = {
@@ -220,21 +225,21 @@ function writeTitle(p: number) {
     return title;
 }
 function writeComment(p: number) {
-    const author = { type: T.user, hash: manifest.users[rng.int(manifest.users.length)] };
+    const author = { type: T.user, hash: manifest.users[wrng.int(manifest.users.length)] };
     return mk.comment({ type: T.post, hash: world[p].hash }, author, `comment w${writeCounter}`, freshDate());
 }
 function writeDelete(site: number) {
     const live = liveBySite[site];
     if (live.length === 0) return writePost(site);
-    const p = live.splice(rng.int(live.length), 1)[0];
+    const p = live.splice(wrng.int(live.length), 1)[0];
     world[p].live = false;
     return mk.postDeleted({ type: T.post, hash: world[p].hash });
 }
 
 function writeFor(inst: Instance | null) {
-    const r = rng.next();
+    const r = wrng.next();
     if (inst === null) {                     // background noise anywhere
-        const p = rng.int(world.length);
+        const p = wrng.int(world.length);
         return r < 0.5 ? writeComment(p) : r < 0.8 ? writeTitle(p) : writePost(world[p].site);
     }
     if (inst.post !== undefined) {
@@ -244,7 +249,7 @@ function writeFor(inst: Instance | null) {
     if (r < 0.6) return writePost(site);
     if (r < 0.85) return writeDelete(site);
     const live = liveBySite[site];
-    return live.length ? writeTitle(live[rng.int(live.length)]) : writePost(site);
+    return live.length ? writeTitle(live[wrng.int(live.length)]) : writePost(site);
 }
 
 async function writerLoop(pickTarget: () => Instance | null) {
@@ -458,7 +463,7 @@ async function main() {
                 }
             })());
         }
-        pickTarget = () => rng.next() < O.writeNoise ? null : assignment[rng.int(assignment.length)];
+        pickTarget = () => wrng.next() < O.writeNoise ? null : assignment[wrng.int(assignment.length)];
     }
     else {
         // Open-loop Poisson arrivals at each instance's target rate.

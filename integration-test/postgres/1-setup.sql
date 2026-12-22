@@ -311,6 +311,26 @@ IF (SELECT to_regclass('public.feed_log_instance') IS NULL) THEN
 
 END IF;
 
+IF (SELECT to_regclass('public.feed_log_shape') IS NULL) THEN
+
+    -- The shapes with a feed log initializing or ready, in any process, with
+    -- the number of such instances. A save reads it to decide which inverses
+    -- to run; step 1 of an initialization counts its instance in the same
+    -- transaction that inserts the instance row, and an eviction uncounts it
+    -- in the transaction that marks the row evicted.
+    CREATE TABLE public.feed_log_shape (
+        text_md5 text PRIMARY KEY,
+        specification text NOT NULL,
+        fact_types text[] NOT NULL,
+        instances integer NOT NULL,
+        CONSTRAINT ck_feed_log_shape_instances
+            CHECK (instances >= 0)
+    );
+
+    ALTER TABLE public.feed_log_shape OWNER TO postgres;
+
+END IF;
+
 IF (SELECT to_regclass('public.feed_log_reservation') IS NULL) THEN
 
     CREATE TABLE public.feed_log_reservation (

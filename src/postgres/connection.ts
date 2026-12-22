@@ -27,6 +27,35 @@ export class ConnectionFactory {
         });
     }
 
+    /**
+     * Run a transaction, then, once it has committed, run `then` on the same
+     * connection before releasing it, so that the work after the commit
+     * checks out no second connection. A transient error retries the
+     * transaction until it commits; `then` runs once per commit, and an error
+     * it throws is the caller's.
+     */
+    async withTransactionThen<T, U>(
+        callback: (connection: PoolClient) => Promise<T>,
+        then: (connection: PoolClient, result: T) => Promise<U>
+    ): Promise<U> {
+        let committed: { result: T } | null = null;
+        return this.with(async connection => {
+            if (committed === null) {
+                try {
+                    await connection.query('BEGIN');
+                    const result = await callback(connection);
+                    await connection.query('COMMIT');
+                    committed = { result };
+                }
+                catch (e) {
+                    await connection.query('ROLLBACK');
+                    throw e;
+                }
+            }
+            return await then(connection, committed.result);
+        });
+    }
+
     async with<T>(callback: (connection: PoolClient) => Promise<T>) : Promise<T> {
         let attempt = 0;
         const maxAttempts = 4;
