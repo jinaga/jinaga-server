@@ -1116,6 +1116,159 @@ describe("feed log for workers polling a queue", () => {
         }
     });
 
+    // A TCP proxy to the database that can black-hole the connection that
+    // sent LISTEN: no byte passes in either direction and neither end sees it
+    // close, as when a NAT or a load balancer drops an idle connection.
+    async function blackHoleProxy() {
+        const net = require('net');
+        const target = new URL(connectionString);
+        const connections = new Set();
+        const server = net.createServer(client => {
+            const upstream = net.connect(Number(target.port || 5432), target.hostname);
+            const connection = { client, upstream, listens: false, frozen: false };
+            connections.add(connection);
+            client.on("data", d => {
+                if (d.includes("LISTEN ")) connection.listens = true;
+                if (!connection.frozen) upstream.write(d);
+            });
+            upstream.on("data", d => { if (!connection.frozen) client.write(d); });
+            const close = () => { client.destroy(); upstream.destroy(); connections.delete(connection); };
+            client.on("error", close); upstream.on("error", close);
+            client.on("close", close); upstream.on("close", close);
+        });
+        await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+        const proxied = new URL(connectionString);
+        proxied.hostname = "127.0.0.1";
+        proxied.port = String(server.address().port);
+        return {
+            connectionString: proxied.toString(),
+            killListeners() {
+                const listeners = [...connections].filter(c => c.listens);
+                listeners.forEach(c => { c.client.destroy(); c.upstream.destroy(); });
+                return listeners.length;
+            },
+            freezeListeners() {
+                const listeners = [...connections].filter(c => c.listens);
+                listeners.forEach(c => c.frozen = true);
+                return listeners.length;
+            },
+            async close() {
+                for (const c of connections) { c.client.destroy(); c.upstream.destroy(); }
+                await new Promise(resolve => server.close(resolve));
+            }
+        };
+    }
+
+    it("stops answering from the watermark cache when its listener goes silent without closing", async () => {
+        const proxy = await blackHoleProxy();
+        const readerPool = new Pool({ connectionString: proxy.connectionString, max: 5 });
+        const writerPool = new Pool({ connectionString, max: 5 });
+        const reader = new PostgresStore(readerPool, "public", "named", thresholds);
+        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
+        try {
+            reader.feedLogController.setWatermarkCache(true, { heartbeatMs: 50, maxSilenceMs: 200 });
+            const { site, start } = await completedQueue(writer, 5);
+            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
+            await listening(reader.feedLogController);
+            const { bookmark } = await drain(reader, openFeed, start, "");
+            await reader.feed(openFeed, start, bookmark);
+            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+
+            // The listener's connection stays open but carries nothing more:
+            // the writer's notification never arrives.
+            expect(proxy.freezeListeners()).toBe(1);
+            const item = new Post(site, "unheard");
+            await writer.save(envelopes(item));
+            const hash = dehydrateReference(item).hash;
+            await readUntil(reader, openFeed, start, bookmark, t => t.facts[0].hash === hash);
+        }
+        finally {
+            await reader.close();
+            await writer.close();
+            await readerPool.end();
+            await writerPool.end();
+            await proxy.close();
+        }
+    });
+
+    it("reads from the database while its listener is down, and caches again once it listens", async () => {
+        const proxy = await blackHoleProxy();
+        const readerPool = new Pool({ connectionString: proxy.connectionString, max: 5 });
+        const writerPool = new Pool({ connectionString, max: 5 });
+        const reader = new PostgresStore(readerPool, "public", "named", thresholds);
+        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
+        const isLive = () => reader.feedLogController.stats().watermarkCache.live;
+        try {
+            const { site, start } = await completedQueue(writer, 5);
+            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
+            await listening(reader.feedLogController);
+            let { bookmark } = await drain(reader, openFeed, start, "");
+            await reader.feed(openFeed, start, bookmark);
+            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+
+            expect(proxy.killListeners()).toBe(1);
+            // The client reports the closed socket in its own time; no event
+            // of the store's announces it.
+            for (let i = 0; i < 200 && isLive(); i++) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            expect(isLive()).toBe(false);
+            // Notifications sent now reach nobody, so the cache must not
+            // answer: the first read after the save finds the item.
+            const unheard = new Post(site, "while-down");
+            await writer.save(envelopes(unheard));
+            const page = await reader.feed(openFeed, start, bookmark);
+            expect(page.tuples.map(t => t.facts[0].hash)).toEqual([dehydrateReference(unheard).hash]);
+            bookmark = page.bookmark;
+
+            // It reconnects, listens, and serves from the cache again, and a
+            // later save still reaches the reader.
+            await listening(reader.feedLogController);
+            expect(isLive()).toBe(true);
+            await reader.feed(openFeed, start, bookmark);
+            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+            const heard = new Post(site, "after-reconnect");
+            await writer.save(envelopes(heard));
+            const hash = dehydrateReference(heard).hash;
+            await readUntil(reader, openFeed, start, bookmark, t => t.facts[0].hash === hash);
+        }
+        finally {
+            await reader.close();
+            await writer.close();
+            await readerPool.end();
+            await writerPool.end();
+            await proxy.close();
+        }
+    });
+
+    it("never skips a tuple after another process evicts a log behind a cached watermark", async () => {
+        const writerPool = new Pool({ connectionString, max: 5 });
+        const reader = new PostgresStore(pool, "public", "named", thresholds);
+        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
+        try {
+            const { site, start } = await completedQueue(writer, 5);
+            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
+            await listening(reader.feedLogController);
+            const { bookmark } = await drain(reader, openFeed, start, "");
+            await reader.feed(openFeed, start, bookmark);
+            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+
+            // The writer's process evicts this one instance. No append will
+            // notify for it again, so only the eviction's notification can
+            // release the reader's entry.
+            await writer.feedLogController.force(openFeed, start, "fallback");
+            const item = new Post(site, "after-evict");
+            await writer.save(envelopes(item));
+            const hash = dehydrateReference(item).hash;
+            await readUntil(reader, openFeed, start, bookmark, t => t.facts[0].hash === hash);
+        }
+        finally {
+            await reader.close();
+            await writer.close();
+            await writerPool.end();
+        }
+    });
+
     function fallbackStoreFor(p) {
         return new PostgresStore(p, "public", "named");
     }

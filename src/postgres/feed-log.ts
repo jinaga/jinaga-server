@@ -17,7 +17,7 @@ import { performance } from "perf_hooks";
 import { DemandTracker, FeedLogMode, FeedLogTrigger } from "../feeds/feed-log/demand";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../feeds/feed-log/log-bookmark";
 import { pageOf } from "../feeds/feed-log/log-page";
-import { WatermarkCache, WatermarkToken } from "../feeds/feed-log/watermark-cache";
+import { validateWatermarkCacheTiming, WatermarkCache, WatermarkCacheTiming, WatermarkToken } from "../feeds/feed-log/watermark-cache";
 import { instanceKeyer, shapeKey } from "../feeds/feed-identity";
 import { parseBookmarkPositions } from "../util/bookmark";
 import { ConnectionFactory } from "./connection";
@@ -193,8 +193,12 @@ export interface FeedLogController {
     sweep(): Promise<void>;
     /** Resolves when every initialization and eviction started so far has finished. */
     idle(): Promise<void>;
-    /** Turn the watermark cache on or off in this process (on by default). */
-    setWatermarkCache(enabled: boolean): void;
+    /**
+     * Turn the watermark cache on or off in this process (on by default), and
+     * optionally change how often its listener proves it is connected and
+     * how long the cache answers after the last proof.
+     */
+    setWatermarkCache(enabled: boolean, timing?: Partial<WatermarkCacheTiming>): void;
     stats(): FeedLogStats;
 }
 
@@ -400,8 +404,9 @@ export class PostgresFeedLog implements FeedLogController {
         initMsMax: 0
     };
     private write = emptyWriteStats();
-    private readonly watermarks = new WatermarkCache();
+    private readonly watermarks: WatermarkCache;
     private listener: Client | null = null;
+    private heartbeat: NodeJS.Timeout | null = null;
     private closed = false;
 
     constructor(
@@ -410,6 +415,7 @@ export class PostgresFeedLog implements FeedLogController {
         private readonly now: () => number = Date.now
     ) {
         this.demand = new DemandTracker(trigger, now);
+        this.watermarks = new WatermarkCache(now);
     }
 
     // ---- Controller ----
@@ -450,7 +456,12 @@ export class PostgresFeedLog implements FeedLogController {
         await this.evictWhere("true", [], this.host.connectionFactory);
     }
 
-    setWatermarkCache(enabled: boolean): void {
+    setWatermarkCache(enabled: boolean, timing?: Partial<WatermarkCacheTiming>): void {
+        if (timing) {
+            const next = { ...this.watermarks.timing, ...timing };
+            validateWatermarkCacheTiming(next);
+            this.watermarks.timing = next;
+        }
         this.watermarks.setEnabled(enabled);
     }
 
@@ -459,6 +470,7 @@ export class PostgresFeedLog implements FeedLogController {
         this.closed = true;
         const listener = this.listener;
         this.listener = null;
+        this.stopHeartbeat();
         this.watermarks.deaf();
         if (listener) {
             await listener.end().catch(() => undefined);
@@ -1503,6 +1515,7 @@ export class PostgresFeedLog implements FeedLogController {
                 return;
             }
             this.listener = null;
+            this.stopHeartbeat();
             this.watermarks.deaf();
             if (error) {
                 Trace.warn(`The feed log's listener failed: ${error}`);
@@ -1531,8 +1544,48 @@ export class PostgresFeedLog implements FeedLogController {
                     // A listening socket does not keep the process alive.
                     (client as any).connection?.stream?.unref?.();
                     this.watermarks.listening();
+                    this.startHeartbeat(client, fail);
                 }
             }, fail);
+    }
+
+    /**
+     * Prove, every `heartbeatMs`, that the listening connection still
+     * delivers: an answered query confirms every notification committed
+     * before it was sent. One unanswered for `maxSilenceMs` drops the
+     * connection, which may be open at both ends and yet carry nothing.
+     */
+    private startHeartbeat(client: Client, fail: (error?: unknown) => void): void {
+        let pending: number | null = null;
+        const beat = () => {
+            if (this.listener !== client) {
+                return;
+            }
+            const at = this.now();
+            if (pending !== null) {
+                if (at - pending > this.watermarks.timing.maxSilenceMs) {
+                    fail(new Error(`no answer to a heartbeat in ${at - pending} ms`));
+                }
+                return;
+            }
+            pending = at;
+            client.query('SELECT 1').then(() => {
+                if (this.listener === client) {
+                    this.watermarks.confirm(at);
+                }
+                pending = null;
+            }, fail);
+        };
+        this.stopHeartbeat();
+        this.heartbeat = setInterval(beat, this.watermarks.timing.heartbeatMs);
+        this.heartbeat.unref();
+    }
+
+    private stopHeartbeat(): void {
+        if (this.heartbeat) {
+            clearInterval(this.heartbeat);
+            this.heartbeat = null;
+        }
     }
 
     private considerSweep(): void {

@@ -33,11 +33,20 @@
  * listening session every notification committed after its LISTEN, so while
  * it is up none is missed.
  *
+ * A connection can also die without closing: a NAT or load balancer that
+ * drops an idle connection leaves both ends open, and nothing more arrives.
+ * So the listener sends a heartbeat query every `heartbeatMs`, and an
+ * answer confirms that every notification committed before it was sent has
+ * been delivered, since Postgres sends a pending notification before the
+ * result of a later query on the same connection. The cache answers only
+ * while its last confirmation was sent at most `maxSilenceMs` ago; a
+ * heartbeat unanswered for that long drops the connection, which makes the
+ * cache deaf until it listens again.
+ *
  * A tuple committed at time t past a reader's position is therefore served
  * by the reader's first read after t (this process's write) or after t + δ,
- * δ the notification's delivery delay (another process's write). Without
- * the cache, the bound is t either way. The cache never delays a reader
- * beyond its next read after δ.
+ * δ the notification's delivery delay (another process's write), and δ is
+ * at most about `maxSilenceMs`. Without the cache, the bound is t either way.
  */
 export interface WatermarkToken {
     seq: number;
@@ -50,8 +59,25 @@ interface Entry {
     watermark: number;
 }
 
+export interface WatermarkCacheTiming {
+    /** How often the listener proves it is still connected. Default 1000. */
+    heartbeatMs: number;
+    /** How long the cache answers after the last proof. Default 5000. */
+    maxSilenceMs: number;
+}
+
+export const defaultWatermarkCacheTiming: WatermarkCacheTiming = { heartbeatMs: 1000, maxSilenceMs: 5000 };
+
+export function validateWatermarkCacheTiming(timing: WatermarkCacheTiming): void {
+    if (!(timing.heartbeatMs > 0) || !(timing.maxSilenceMs > timing.heartbeatMs)) {
+        throw new RangeError(`The watermark cache needs heartbeatMs > 0 and maxSilenceMs > heartbeatMs, not ${JSON.stringify(timing)}.`);
+    }
+}
+
 export class WatermarkCache {
     private seq = 0;
+    private confirmedAt = -Infinity;
+    timing: WatermarkCacheTiming = { ...defaultWatermarkCacheTiming };
     private floor = 0;
     private epoch = 0;
     private live = false;
@@ -59,6 +85,8 @@ export class WatermarkCache {
     private readonly entries = new Map<string, Entry>();
     private readonly keysById = new Map<number, string>();
     private readonly invalidated = new Map<number, number>();
+
+    constructor(private readonly now: () => number = Date.now) { }
 
     /** Taken before a read's statement; passed back with what it read. */
     begin(): WatermarkToken {
@@ -87,7 +115,7 @@ export class WatermarkCache {
 
     /** Whether a read of the instance from this log position is known to be empty. */
     answersEmpty(key: string, generation: number, position: number): boolean {
-        if (!this.enabled || !this.live) {
+        if (!this.enabled || !this.live || this.now() - this.confirmedAt > this.timing.maxSilenceMs) {
             return false;
         }
         const entry = this.entries.get(key);
@@ -119,12 +147,22 @@ export class WatermarkCache {
     listening(): void {
         this.clear();
         this.live = true;
+        this.confirmedAt = this.now();
+    }
+
+    /**
+     * A heartbeat sent at `sentAt` was answered: every notification
+     * committed before then has been delivered.
+     */
+    confirm(sentAt: number): void {
+        this.confirmedAt = Math.max(this.confirmedAt, sentAt);
     }
 
     /** The listening connection is down: no entry can be trusted. */
     deaf(): void {
         this.clear();
         this.live = false;
+        this.confirmedAt = -Infinity;
     }
 
     setEnabled(enabled: boolean): void {
