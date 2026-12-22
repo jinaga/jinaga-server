@@ -1,0 +1,451 @@
+== matrix 17:33:11
+17:34:04 head-fallback_m2_R10_W1_rep1: "reads_per_s":835.4,"writes_per_s":16.7,"write_p50_ms":8.364,"loadgen_cpu_pct":38.5,"reads_per_s":942.5,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":37.5,
+17:34:57 head-log+cache_m2_R10_W1_rep1: "reads_per_s":6152.5,"writes_per_s":50.85,"write_p50_ms":18.74,"loadgen_cpu_pct":95.7,"reads_per_s":7118.6,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":93.7,
+17:35:51 head-log-nocache_m2_R10_W1_rep1: "reads_per_s":2561.6,"writes_per_s":45.47,"write_p50_ms":20.994,"loadgen_cpu_pct":67.9,"reads_per_s":2967.1,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":65.5,
+17:36:44 pre385-fallback_m2_R10_W1_rep1: "reads_per_s":793,"writes_per_s":15.83,"write_p50_ms":10.324,"loadgen_cpu_pct":37.8,"reads_per_s":912.7,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":36.9,
+17:37:37 pre385-log+cache_m2_R10_W1_rep1: "reads_per_s":6224.9,"writes_per_s":31.45,"write_p50_ms":23.432,"loadgen_cpu_pct":88.8,"reads_per_s":7498.4,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":91.3,
+17:38:30 head-fallback_m2_R10_W16_rep1: "reads_per_s":842.5,"writes_per_s":8.43,"write_p50_ms":8.975,"loadgen_cpu_pct":39.8,"reads_per_s":853.5,"writes_per_s":8.52,"write_p50_ms":8.484,"loadgen_cpu_pct":39.4,
+17:39:23 head-log+cache_m2_R10_W16_rep1: "reads_per_s":5450.6,"writes_per_s":54.52,"write_p50_ms":23.066,"loadgen_cpu_pct":93.9,"reads_per_s":5397.9,"writes_per_s":53.98,"write_p50_ms":21.927,"loadgen_cpu_pct":93,
+17:40:17 head-log-nocache_m2_R10_W16_rep1: "reads_per_s":2760.5,"writes_per_s":27.6,"write_p50_ms":21.533,"loadgen_cpu_pct":68.4,"reads_per_s":2783,"writes_per_s":27.82,"write_p50_ms":20.007,"loadgen_cpu_pct":69.2,
+17:41:10 pre385-fallback_m2_R10_W16_rep1: "reads_per_s":853.4,"writes_per_s":8.52,"write_p50_ms":10.662,"loadgen_cpu_pct":39.3,"reads_per_s":850.1,"writes_per_s":8.5,"write_p50_ms":10.717,"loadgen_cpu_pct":39,
+17:42:03 pre385-log+cache_m2_R10_W16_rep1: "reads_per_s":6229.9,"writes_per_s":30.07,"write_p50_ms":258.751,"loadgen_cpu_pct":87.1,"reads_per_s":6216.2,"writes_per_s":30.3,"write_p50_ms":262.124,"loadgen_cpu_pct":87,
+17:42:56 head-fallback_m2_R100_W1_rep1: "reads_per_s":1235.1,"writes_per_s":24.7,"write_p50_ms":28.995,"loadgen_cpu_pct":39.7,"reads_per_s":1307.8,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":36.9,
+17:43:50 head-log+cache_m2_R100_W1_rep1: "reads_per_s":7477.4,"writes_per_s":18.15,"write_p50_ms":53.139,"loadgen_cpu_pct":90.3,"reads_per_s":7739.4,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":86.6,
+17:44:43 head-log-nocache_m2_R100_W1_rep1: "reads_per_s":4006.2,"writes_per_s":17.87,"write_p50_ms":54.878,"loadgen_cpu_pct":71.8,"reads_per_s":4082.9,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":68.4,
+17:45:36 pre385-fallback_m2_R100_W1_rep1: "reads_per_s":1085.6,"writes_per_s":18.07,"write_p50_ms":34.94,"loadgen_cpu_pct":37.8,"reads_per_s":1208,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":37.5,
+17:46:30 pre385-log+cache_m2_R100_W1_rep1: "reads_per_s":6317.9,"writes_per_s":12.72,"write_p50_ms":75.841,"loadgen_cpu_pct":88.4,"reads_per_s":6704.6,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":85,
+17:47:24 head-fallback_m2_R100_W16_rep1: "reads_per_s":1259.4,"writes_per_s":12.58,"write_p50_ms":29.497,"loadgen_cpu_pct":39.3,"reads_per_s":1262.7,"writes_per_s":12.6,"write_p50_ms":27.953,"loadgen_cpu_pct":39.4,
+17:48:17 head-log+cache_m2_R100_W16_rep1: "reads_per_s":8883,"writes_per_s":48,"write_p50_ms":166.898,"loadgen_cpu_pct":93.2,"reads_per_s":9177.6,"writes_per_s":49.95,"write_p50_ms":164.939,"loadgen_cpu_pct":94.8,
+17:49:10 head-log-nocache_m2_R100_W16_rep1: "reads_per_s":3932,"writes_per_s":39.3,"write_p50_ms":58.145,"loadgen_cpu_pct":71.1,"reads_per_s":3811.7,"writes_per_s":38.15,"write_p50_ms":60.318,"loadgen_cpu_pct":70.9,
+17:50:03 pre385-fallback_m2_R100_W16_rep1: "reads_per_s":1111.4,"writes_per_s":11.15,"write_p50_ms":90.187,"loadgen_cpu_pct":37.7,"reads_per_s":1137.5,"writes_per_s":11.37,"write_p50_ms":80.029,"loadgen_cpu_pct":38.3,
+17:50:57 pre385-log+cache_m2_R100_W16_rep1: "reads_per_s":10347,"writes_per_s":19.32,"write_p50_ms":410.188,"loadgen_cpu_pct":89.3,"reads_per_s":10481.1,"writes_per_s":18.6,"write_p50_ms":417.07,"loadgen_cpu_pct":90.1,
+17:51:50 head-fallback_m2_R500_W1_rep1: "reads_per_s":2202.3,"writes_per_s":15.05,"write_p50_ms":65.567,"loadgen_cpu_pct":42.2,"reads_per_s":2433.2,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":40.6,
+17:52:43 head-log+cache_m2_R500_W1_rep1: "reads_per_s":14784.2,"writes_per_s":7.62,"write_p50_ms":132.955,"loadgen_cpu_pct":104.2,"reads_per_s":11292.4,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":83.2,
+17:53:37 head-log-nocache_m2_R500_W1_rep1: "reads_per_s":7314.1,"writes_per_s":12.77,"write_p50_ms":77.879,"loadgen_cpu_pct":85.6,"reads_per_s":5649.3,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":63.8,
+17:54:30 pre385-fallback_m2_R500_W1_rep1: "reads_per_s":2371,"writes_per_s":10.83,"write_p50_ms":73.455,"loadgen_cpu_pct":42.6,"reads_per_s":2353.5,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":40.2,
+17:55:23 pre385-log+cache_m2_R500_W1_rep1: "reads_per_s":14465.6,"writes_per_s":6.45,"write_p50_ms":149.233,"loadgen_cpu_pct":98.4,"reads_per_s":11542.6,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":82,
+17:56:16 head-fallback_m2_R500_W16_rep1: "reads_per_s":2707.3,"writes_per_s":27.07,"write_p50_ms":55.22,"loadgen_cpu_pct":45.6,"reads_per_s":2690.9,"writes_per_s":26.92,"write_p50_ms":55.567,"loadgen_cpu_pct":45.4,
+17:57:10 head-log+cache_m2_R500_W16_rep1: "reads_per_s":20757.9,"writes_per_s":34.27,"write_p50_ms":233.08,"loadgen_cpu_pct":97.7,"reads_per_s":20781.6,"writes_per_s":34.35,"write_p50_ms":234.126,"loadgen_cpu_pct":97.7,
+17:58:03 head-log-nocache_m2_R500_W16_rep1: "reads_per_s":6453,"writes_per_s":62.76,"write_p50_ms":127.521,"loadgen_cpu_pct":72.8,"reads_per_s":6393.7,"writes_per_s":62.55,"write_p50_ms":127.269,"loadgen_cpu_pct":73.5,
+17:58:56 pre385-fallback_m2_R500_W16_rep1: "reads_per_s":1874.1,"writes_per_s":17.12,"write_p50_ms":465.75,"loadgen_cpu_pct":40.8,"reads_per_s":1829,"writes_per_s":16.62,"write_p50_ms":479.552,"loadgen_cpu_pct":40.2,
+17:59:50 pre385-log+cache_m2_R500_W16_rep1: "reads_per_s":22022.5,"writes_per_s":14.02,"write_p50_ms":567.742,"loadgen_cpu_pct":93.6,"reads_per_s":21838.4,"writes_per_s":14.15,"write_p50_ms":568.547,"loadgen_cpu_pct":93.4,
+18:00:44 head-fallback_m2_R10_W1_rep2: "reads_per_s":847.3,"writes_per_s":16.92,"write_p50_ms":8.408,"loadgen_cpu_pct":38.5,"reads_per_s":955.1,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":37.7,
+18:01:37 head-log+cache_m2_R10_W1_rep2: "reads_per_s":6670.3,"writes_per_s":56.17,"write_p50_ms":16.865,"loadgen_cpu_pct":93.7,"reads_per_s":7881.1,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":92.9,
+18:02:30 head-log-nocache_m2_R10_W1_rep2: "reads_per_s":2723,"writes_per_s":46.25,"write_p50_ms":20.502,"loadgen_cpu_pct":69.1,"reads_per_s":3116.7,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":67,
+18:03:23 pre385-fallback_m2_R10_W1_rep2: "reads_per_s":808,"writes_per_s":16.18,"write_p50_ms":10.314,"loadgen_cpu_pct":38.3,"reads_per_s":883.2,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":36.6,
+18:04:17 pre385-log+cache_m2_R10_W1_rep2: "reads_per_s":6186.8,"writes_per_s":31.25,"write_p50_ms":23.558,"loadgen_cpu_pct":88.8,"reads_per_s":7303.7,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":90.6,
+18:05:10 head-fallback_m2_R10_W16_rep2: "reads_per_s":832.3,"writes_per_s":8.32,"write_p50_ms":9.138,"loadgen_cpu_pct":39.3,"reads_per_s":831.9,"writes_per_s":8.3,"write_p50_ms":8.553,"loadgen_cpu_pct":39.4,
+18:06:03 head-log+cache_m2_R10_W16_rep2: "reads_per_s":5424.1,"writes_per_s":54.25,"write_p50_ms":22.1,"loadgen_cpu_pct":92.2,"reads_per_s":5385.6,"writes_per_s":53.85,"write_p50_ms":21.157,"loadgen_cpu_pct":92.2,
+18:06:57 head-log-nocache_m2_R10_W16_rep2: "reads_per_s":3004.2,"writes_per_s":30.02,"write_p50_ms":19.659,"loadgen_cpu_pct":68.9,"reads_per_s":3003.4,"writes_per_s":30.03,"write_p50_ms":18.92,"loadgen_cpu_pct":68.6,
+18:07:50 pre385-fallback_m2_R10_W16_rep2: "reads_per_s":857.3,"writes_per_s":8.58,"write_p50_ms":11.229,"loadgen_cpu_pct":37.9,"reads_per_s":888.6,"writes_per_s":8.87,"write_p50_ms":9.376,"loadgen_cpu_pct":38.9,
+18:08:43 pre385-log+cache_m2_R10_W16_rep2: "reads_per_s":6371.4,"writes_per_s":30.02,"write_p50_ms":264.118,"loadgen_cpu_pct":85.3,"reads_per_s":6557,"writes_per_s":31.22,"write_p50_ms":256.276,"loadgen_cpu_pct":87.5,
+18:09:36 head-fallback_m2_R100_W1_rep2: "reads_per_s":1327,"writes_per_s":26.55,"write_p50_ms":27.314,"loadgen_cpu_pct":39.7,"reads_per_s":1462.5,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":38.9,
+18:10:29 head-log+cache_m2_R100_W1_rep2: "reads_per_s":7189.4,"writes_per_s":17.72,"write_p50_ms":54.821,"loadgen_cpu_pct":89.4,"reads_per_s":7929.4,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":88.4,
+18:11:23 head-log-nocache_m2_R100_W1_rep2: "reads_per_s":4431.7,"writes_per_s":20.1,"write_p50_ms":48.312,"loadgen_cpu_pct":76.9,"reads_per_s":3922.7,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":65.2,
+18:12:16 pre385-fallback_m2_R100_W1_rep2: "reads_per_s":1252.3,"writes_per_s":19.8,"write_p50_ms":31.786,"loadgen_cpu_pct":38.6,"reads_per_s":1281.8,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":36,
+18:13:10 pre385-log+cache_m2_R100_W1_rep2: "reads_per_s":7163.1,"writes_per_s":14.25,"write_p50_ms":68.192,"loadgen_cpu_pct":86.1,"reads_per_s":7560.8,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":83.8,
+18:14:03 head-fallback_m2_R100_W16_rep2: "reads_per_s":1321.1,"writes_per_s":13.22,"write_p50_ms":27.591,"loadgen_cpu_pct":39.7,"reads_per_s":1289.1,"writes_per_s":12.9,"write_p50_ms":27.917,"loadgen_cpu_pct":38.7,
+18:14:56 head-log+cache_m2_R100_W16_rep2: "reads_per_s":8408,"writes_per_s":46.93,"write_p50_ms":174.798,"loadgen_cpu_pct":93.2,"reads_per_s":8653.8,"writes_per_s":45.5,"write_p50_ms":176.017,"loadgen_cpu_pct":92.9,
+18:15:50 head-log-nocache_m2_R100_W16_rep2: "reads_per_s":4000.9,"writes_per_s":40.02,"write_p50_ms":58.506,"loadgen_cpu_pct":71.1,"reads_per_s":4069.9,"writes_per_s":40.7,"write_p50_ms":57.294,"loadgen_cpu_pct":72.2,
+18:16:43 pre385-fallback_m2_R100_W16_rep2: "reads_per_s":1267.5,"writes_per_s":12.67,"write_p50_ms":82.432,"loadgen_cpu_pct":38.7,"reads_per_s":1318.8,"writes_per_s":13.22,"write_p50_ms":81.039,"loadgen_cpu_pct":38.9,
+18:17:36 pre385-log+cache_m2_R100_W16_rep2: "reads_per_s":10461,"writes_per_s":19.4,"write_p50_ms":421.796,"loadgen_cpu_pct":90.4,"reads_per_s":10958.2,"writes_per_s":18.75,"write_p50_ms":427.423,"loadgen_cpu_pct":91.7,
+18:18:30 head-fallback_m2_R500_W1_rep2: "reads_per_s":2494.8,"writes_per_s":16.9,"write_p50_ms":57.954,"loadgen_cpu_pct":43.2,"reads_per_s":2662.5,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":41.1,
+18:19:23 head-log+cache_m2_R500_W1_rep2: "reads_per_s":15443.6,"writes_per_s":7.97,"write_p50_ms":127.251,"loadgen_cpu_pct":104.8,"reads_per_s":11909.9,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":84.6,
+18:20:16 head-log-nocache_m2_R500_W1_rep2: "reads_per_s":8439.1,"writes_per_s":14.57,"write_p50_ms":69.128,"loadgen_cpu_pct":82.1,"reads_per_s":7067.1,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":66.7,
+18:21:09 pre385-fallback_m2_R500_W1_rep2: "reads_per_s":2421,"writes_per_s":11.35,"write_p50_ms":69.633,"loadgen_cpu_pct":41,"reads_per_s":2478.4,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":38.2,
+18:22:02 pre385-log+cache_m2_R500_W1_rep2: "reads_per_s":16054.1,"writes_per_s":7.12,"write_p50_ms":134.475,"loadgen_cpu_pct":102.6,"reads_per_s":12580.2,"writes_per_s":0,"write_p50_ms":"","loadgen_cpu_pct":83.5,
+18:22:55 head-fallback_m2_R500_W16_rep2: "reads_per_s":2658.9,"writes_per_s":26.57,"write_p50_ms":56.507,"loadgen_cpu_pct":44.9,"reads_per_s":2623.1,"writes_per_s":26.22,"write_p50_ms":57.505,"loadgen_cpu_pct":45.3,
+18:23:49 head-log+cache_m2_R500_W16_rep2: "reads_per_s":20700.9,"writes_per_s":34.67,"write_p50_ms":235.859,"loadgen_cpu_pct":98.2,"reads_per_s":21031.7,"writes_per_s":33.95,"write_p50_ms":237.003,"loadgen_cpu_pct":99.2,
+18:24:42 head-log-nocache_m2_R500_W16_rep2: "reads_per_s":6378.5,"writes_per_s":61.98,"write_p50_ms":128.539,"loadgen_cpu_pct":72.6,"reads_per_s":6305.3,"writes_per_s":62.4,"write_p50_ms":129.483,"loadgen_cpu_pct":72.5,
+18:25:35 pre385-fallback_m2_R500_W16_rep2: "reads_per_s":2127.7,"writes_per_s":19.82,"write_p50_ms":407.35,"loadgen_cpu_pct":39.5,"reads_per_s":2099.6,"writes_per_s":20.33,"write_p50_ms":407.098,"loadgen_cpu_pct":39.1,
+18:26:28 pre385-log+cache_m2_R500_W16_rep2: "reads_per_s":22147.3,"writes_per_s":14.77,"write_p50_ms":544.686,"loadgen_cpu_pct":93.7,"reads_per_s":23135.4,"writes_per_s":14.52,"write_p50_ms":543.859,"loadgen_cpu_pct":94.5,
+== matrix1 18:26:28
+18:27:21 head-fallback_m1_R10_W1_rep1: "reads_per_s":2020.1,"writes_per_s":20.2,"write_p50_ms":8.096,"loadgen_cpu_pct":68.7,
+18:28:13 head-log+cache_m1_R10_W1_rep1: "reads_per_s":9524.6,"writes_per_s":73,"write_p50_ms":13.157,"loadgen_cpu_pct":119.5,
+18:29:06 head-log-nocache_m1_R10_W1_rep1: "reads_per_s":6317.7,"writes_per_s":61.55,"write_p50_ms":15.666,"loadgen_cpu_pct":108.9,
+18:29:59 head-fallback_m1_R10_W16_rep1: "reads_per_s":2105.1,"writes_per_s":21.05,"write_p50_ms":7.282,"loadgen_cpu_pct":69.3,
+18:30:51 head-log+cache_m1_R10_W16_rep1: "reads_per_s":8864,"writes_per_s":88.68,"write_p50_ms":13.791,"loadgen_cpu_pct":119.2,
+18:31:44 head-log-nocache_m1_R10_W16_rep1: "reads_per_s":6139.1,"writes_per_s":61.4,"write_p50_ms":17.341,"loadgen_cpu_pct":107.9,
+18:32:37 head-fallback_m1_R100_W1_rep1: "reads_per_s":3322.6,"writes_per_s":33.23,"write_p50_ms":24.613,"loadgen_cpu_pct":69.1,
+18:33:30 head-log+cache_m1_R100_W1_rep1: "reads_per_s":11981.7,"writes_per_s":15.68,"write_p50_ms":62.925,"loadgen_cpu_pct":107.5,
+18:34:23 head-log-nocache_m1_R100_W1_rep1: "reads_per_s":7335.2,"writes_per_s":13.02,"write_p50_ms":78.328,"loadgen_cpu_pct":95.7,
+18:35:16 head-fallback_m1_R100_W16_rep1: "reads_per_s":3214,"writes_per_s":32.12,"write_p50_ms":25.307,"loadgen_cpu_pct":69.5,
+18:36:09 head-log+cache_m1_R100_W16_rep1: "reads_per_s":13595.8,"writes_per_s":68.1,"write_p50_ms":234.388,"loadgen_cpu_pct":120,
+18:37:02 head-log-nocache_m1_R100_W16_rep1: "reads_per_s":8191.2,"writes_per_s":81.93,"write_p50_ms":97.744,"loadgen_cpu_pct":110.3,
+18:37:54 head-fallback_m1_R500_W1_rep1: "reads_per_s":5855.5,"writes_per_s":18.5,"write_p50_ms":53.271,"loadgen_cpu_pct":69,
+18:38:48 head-log+cache_m1_R500_W1_rep1: "reads_per_s":18540.2,"writes_per_s":4.9,"write_p50_ms":213.02,"loadgen_cpu_pct":118.9,
+18:39:41 head-log-nocache_m1_R500_W1_rep1: "reads_per_s":11195.5,"writes_per_s":7.32,"write_p50_ms":140.277,"loadgen_cpu_pct":105.4,
+18:40:34 head-fallback_m1_R500_W16_rep1: "reads_per_s":6130,"writes_per_s":61.33,"write_p50_ms":52.438,"loadgen_cpu_pct":72,
+18:41:27 head-log+cache_m1_R500_W16_rep1: "reads_per_s":29713.8,"writes_per_s":52.7,"write_p50_ms":303.987,"loadgen_cpu_pct":122.4,
+18:42:20 head-log-nocache_m1_R500_W16_rep1: "reads_per_s":14696.1,"writes_per_s":106.45,"write_p50_ms":147.587,"loadgen_cpu_pct":119,
+18:43:13 head-fallback_m1_R10_W1_rep2: "reads_per_s":1941.7,"writes_per_s":19.4,"write_p50_ms":7.975,"loadgen_cpu_pct":68.7,
+18:44:06 head-log+cache_m1_R10_W1_rep2: "reads_per_s":9311.9,"writes_per_s":72.37,"write_p50_ms":13.257,"loadgen_cpu_pct":118.3,
+18:44:59 head-log-nocache_m1_R10_W1_rep2: "reads_per_s":5818.8,"writes_per_s":56.48,"write_p50_ms":16.817,"loadgen_cpu_pct":108.3,
+18:45:52 head-fallback_m1_R10_W16_rep2: "reads_per_s":1961,"writes_per_s":19.62,"write_p50_ms":8.297,"loadgen_cpu_pct":69.2,
+18:46:44 head-log+cache_m1_R10_W16_rep2: "reads_per_s":8695.7,"writes_per_s":86.95,"write_p50_ms":14.221,"loadgen_cpu_pct":119.8,
+18:47:37 head-log-nocache_m1_R10_W16_rep2: "reads_per_s":5548.2,"writes_per_s":55.47,"write_p50_ms":18.84,"loadgen_cpu_pct":107.6,
+18:48:30 head-fallback_m1_R100_W1_rep2: "reads_per_s":3302.9,"writes_per_s":33.02,"write_p50_ms":24.359,"loadgen_cpu_pct":69.1,
+18:49:23 head-log+cache_m1_R100_W1_rep2: "reads_per_s":12811.4,"writes_per_s":16.63,"write_p50_ms":58.585,"loadgen_cpu_pct":108.9,
+18:50:16 head-log-nocache_m1_R100_W1_rep2: "reads_per_s":7741,"writes_per_s":13.5,"write_p50_ms":71.13,"loadgen_cpu_pct":99.1,
+18:51:09 head-fallback_m1_R100_W16_rep2: "reads_per_s":3478.9,"writes_per_s":34.8,"write_p50_ms":23.173,"loadgen_cpu_pct":71,
+18:52:02 head-log+cache_m1_R100_W16_rep2: "reads_per_s":13737,"writes_per_s":70.1,"write_p50_ms":226.608,"loadgen_cpu_pct":121.1,
+18:52:54 head-log-nocache_m1_R100_W16_rep2: "reads_per_s":8373.5,"writes_per_s":83.78,"write_p50_ms":96.244,"loadgen_cpu_pct":110.9,
+18:53:47 head-fallback_m1_R500_W1_rep2: "reads_per_s":6147.1,"writes_per_s":19.35,"write_p50_ms":51.331,"loadgen_cpu_pct":68.2,
+18:54:40 head-log+cache_m1_R500_W1_rep2: "reads_per_s":19211.2,"writes_per_s":5,"write_p50_ms":208.274,"loadgen_cpu_pct":118.5,
+18:55:33 head-log-nocache_m1_R500_W1_rep2: "reads_per_s":12672,"writes_per_s":8.25,"write_p50_ms":123.876,"loadgen_cpu_pct":105.7,
+18:56:26 head-fallback_m1_R500_W16_rep2: "reads_per_s":6012.3,"writes_per_s":60.1,"write_p50_ms":52.744,"loadgen_cpu_pct":72,
+18:57:19 head-log+cache_m1_R500_W16_rep2: "reads_per_s":29840.3,"writes_per_s":52.09,"write_p50_ms":304.732,"loadgen_cpu_pct":121.3,
+18:58:12 head-log-nocache_m1_R500_W16_rep2: "reads_per_s":13995.5,"writes_per_s":99.65,"write_p50_ms":158.738,"loadgen_cpu_pct":119.4,
+== split 18:58:12
+18:58:55 fallback_alone_rep1: "reads_per_s":420.5,"writes_per_s":320.39,"write_p50_ms":47.696,"loadgen_cpu_pct":51.2,"eventloop_p99_ms":12.17,
+18:59:38 fallback_apart_rep1: "reads_per_s":343.7,"writes_per_s":168,"write_p50_ms":93.796,"loadgen_cpu_pct":29.6,"eventloop_p99_ms":16.88,
+19:00:21 fallback_beside_rep1: "reads_per_s":7196.8,"writes_per_s":179.63,"write_p50_ms":87.643,"loadgen_cpu_pct":78.1,"eventloop_p99_ms":14.32,
+19:01:03 log+cache_alone_rep1: "reads_per_s":505.7,"writes_per_s":462.61,"write_p50_ms":33.272,"loadgen_cpu_pct":69.8,"eventloop_p99_ms":11.67,
+19:01:47 log+cache_apart_rep1: "reads_per_s":444.3,"writes_per_s":222.77,"write_p50_ms":69.899,"loadgen_cpu_pct":48.9,"eventloop_p99_ms":13.36,
+19:02:30 log+cache_beside_rep1: "reads_per_s":30394.8,"writes_per_s":53.1,"write_p50_ms":300.406,"loadgen_cpu_pct":122,"eventloop_p99_ms":19.38,
+19:03:13 log-nocache_alone_rep1: "reads_per_s":507.2,"writes_per_s":500,"write_p50_ms":30.853,"loadgen_cpu_pct":69.3,"eventloop_p99_ms":11.56,
+19:03:56 log-nocache_apart_rep1: "reads_per_s":440.1,"writes_per_s":223.1,"write_p50_ms":70.46,"loadgen_cpu_pct":44.9,"eventloop_p99_ms":13.61,
+19:04:39 log-nocache_beside_rep1: "reads_per_s":16073.3,"writes_per_s":116.09,"write_p50_ms":135.82,"loadgen_cpu_pct":119.9,"eventloop_p99_ms":14.91,
+19:05:21 fallback_alone_rep2: "reads_per_s":429.6,"writes_per_s":321.6,"write_p50_ms":47.587,"loadgen_cpu_pct":50.6,"eventloop_p99_ms":12.4,
+19:06:04 fallback_apart_rep2: "reads_per_s":325.6,"writes_per_s":153,"write_p50_ms":102.893,"loadgen_cpu_pct":30.5,"eventloop_p99_ms":16.74,
+19:06:47 fallback_beside_rep2: "reads_per_s":6575.5,"writes_per_s":164.73,"write_p50_ms":96.286,"loadgen_cpu_pct":78.9,"eventloop_p99_ms":14.49,
+19:07:30 log+cache_alone_rep2: "reads_per_s":500.3,"writes_per_s":410.37,"write_p50_ms":37.518,"loadgen_cpu_pct":72,"eventloop_p99_ms":11.58,
+19:08:13 log+cache_apart_rep2: "reads_per_s":443.9,"writes_per_s":229.94,"write_p50_ms":67.776,"loadgen_cpu_pct":47.8,"eventloop_p99_ms":13.35,
+19:08:56 log+cache_beside_rep2: "reads_per_s":31187,"writes_per_s":54.46,"write_p50_ms":292.756,"loadgen_cpu_pct":123.6,"eventloop_p99_ms":19.19,
+19:09:39 log-nocache_alone_rep2: "reads_per_s":498.1,"writes_per_s":416.67,"write_p50_ms":37.362,"loadgen_cpu_pct":72.1,"eventloop_p99_ms":11.62,
+19:10:23 log-nocache_apart_rep2: "reads_per_s":435.9,"writes_per_s":195.77,"write_p50_ms":79.818,"loadgen_cpu_pct":46.6,"eventloop_p99_ms":14.4,
+19:11:06 log-nocache_beside_rep2: "reads_per_s":15198.2,"writes_per_s":108.67,"write_p50_ms":145.799,"loadgen_cpu_pct":119.4,"eventloop_p99_ms":15.3,
+== heartbeat 19:11:06
+{"at":"2026-12-22T19:11:57.352Z","rep":1,"mechanism":"fallback","cache":"","heartbeat_ms":"","pinned":0,"phase":"idle","window_s":45,"writes":0,"writes_per_s":0,"client_backends":1,"listeners":0,"pg_cpu_ms_per_s":0.222,"pg_cpu_ms_per_write":"","listener_cpu_ms_per_s":0,"listener_cpu_ms_per_write":"","heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:12:43.405Z","rep":1,"mechanism":"fallback","cache":"","heartbeat_ms":"","pinned":0,"phase":"load","window_s":45,"writes":901,"writes_per_s":20.02,"client_backends":1,"listeners":0,"pg_cpu_ms_per_s":55.776,"pg_cpu_ms_per_write":2.786,"listener_cpu_ms_per_s":0,"listener_cpu_ms_per_write":0,"heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:13:34.903Z","rep":1,"mechanism":"log","cache":1,"heartbeat_ms":1000,"pinned":10,"phase":"idle","window_s":45,"writes":0,"writes_per_s":0,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":0.667,"pg_cpu_ms_per_write":"","listener_cpu_ms_per_s":0.222,"listener_cpu_ms_per_write":"","heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:14:20.956Z","rep":1,"mechanism":"log","cache":1,"heartbeat_ms":1000,"pinned":10,"phase":"load","window_s":45,"writes":900,"writes_per_s":20,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":85.331,"pg_cpu_ms_per_write":4.267,"listener_cpu_ms_per_s":2.222,"listener_cpu_ms_per_write":0.1111,"heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:15:12.546Z","rep":1,"mechanism":"log","cache":0,"heartbeat_ms":1000,"pinned":10,"phase":"idle","window_s":45,"writes":0,"writes_per_s":0,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":1.333,"pg_cpu_ms_per_write":"","listener_cpu_ms_per_s":0.222,"listener_cpu_ms_per_write":"","heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:15:58.598Z","rep":1,"mechanism":"log","cache":0,"heartbeat_ms":1000,"pinned":10,"phase":"load","window_s":45,"writes":900,"writes_per_s":20,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":83.331,"pg_cpu_ms_per_write":4.167,"listener_cpu_ms_per_s":2,"listener_cpu_ms_per_write":0.1,"heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:16:49.958Z","rep":2,"mechanism":"fallback","cache":"","heartbeat_ms":"","pinned":0,"phase":"idle","window_s":45,"writes":0,"writes_per_s":0,"client_backends":1,"listeners":0,"pg_cpu_ms_per_s":0.222,"pg_cpu_ms_per_write":"","listener_cpu_ms_per_s":0,"listener_cpu_ms_per_write":"","heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:17:36.009Z","rep":2,"mechanism":"fallback","cache":"","heartbeat_ms":"","pinned":0,"phase":"load","window_s":45,"writes":901,"writes_per_s":20.02,"client_backends":1,"listeners":0,"pg_cpu_ms_per_s":57.553,"pg_cpu_ms_per_write":2.875,"listener_cpu_ms_per_s":0,"listener_cpu_ms_per_write":0,"heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:18:27.567Z","rep":2,"mechanism":"log","cache":1,"heartbeat_ms":1000,"pinned":10,"phase":"idle","window_s":45,"writes":0,"writes_per_s":0,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":0.444,"pg_cpu_ms_per_write":"","listener_cpu_ms_per_s":0.222,"listener_cpu_ms_per_write":"","heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:19:13.619Z","rep":2,"mechanism":"log","cache":1,"heartbeat_ms":1000,"pinned":10,"phase":"load","window_s":45,"writes":900,"writes_per_s":20,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":89.329,"pg_cpu_ms_per_write":4.467,"listener_cpu_ms_per_s":2,"listener_cpu_ms_per_write":0.1,"heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:20:05.346Z","rep":2,"mechanism":"log","cache":0,"heartbeat_ms":1000,"pinned":10,"phase":"idle","window_s":45,"writes":0,"writes_per_s":0,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":1.111,"pg_cpu_ms_per_write":"","listener_cpu_ms_per_s":0.222,"listener_cpu_ms_per_write":"","heartbeat_calls":0,"heartbeat_exec_ms":0}
+{"at":"2026-12-22T19:20:51.397Z","rep":2,"mechanism":"log","cache":0,"heartbeat_ms":1000,"pinned":10,"phase":"load","window_s":45,"writes":900,"writes_per_s":20,"client_backends":2,"listeners":1,"pg_cpu_ms_per_s":79.999,"pg_cpu_ms_per_write":4,"listener_cpu_ms_per_s":2,"listener_cpu_ms_per_write":0.1,"heartbeat_calls":0,"heartbeat_exec_ms":0}
+== writecost 19:20:51
+=== 19:20:52 rep 1 writecost-head: fallback - k=0
+W=1 title: 3144 saves, p50 2.959 ms, pg 1.8925 ms/save
+W=1 post: 3908 saves, p50 2.363 ms, pg 1.4893 ms/save
+W=1 comment: 2877 saves, p50 3.305 ms, pg 2.0125 ms/save
+W=1 deletion: 3305 saves, p50 2.769 ms, pg 1.6853 ms/save
+W=16 title: 3472 saves, p50 45.567 ms, pg 2.5346 ms/save
+W=16 post: 3964 saves, p50 39.619 ms, pg 2.1645 ms/save
+W=16 comment: 3520 saves, p50 44.976 ms, pg 2.5114 ms/save
+W=16 deletion: 3847 saves, p50 41.316 ms, pg 2.2485 ms/save
+=== 19:22:34 rep 1 writecost-head: log - k=0
+W=1 title: 2709 saves, p50 3.464 ms, pg 2.0543 ms/save, afterSave 0.2168 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3118 saves, p50 2.968 ms, pg 1.7175 ms/save, afterSave 0.1981 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 2900 saves, p50 3.186 ms, pg 1.9121 ms/save, afterSave 0.1881 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3216 saves, p50 2.879 ms, pg 1.7087 ms/save, afterSave 0.189 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3595 saves, p50 44.346 ms, pg 2.669 ms/save, afterSave 0.2585 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4047 saves, p50 39.266 ms, pg 2.2301 ms/save, afterSave 0.2471 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 3491 saves, p50 45.68 ms, pg 2.6654 ms/save, afterSave 0.2675 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4079 saves, p50 39.43 ms, pg 2.2346 ms/save, afterSave 0.2437 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:24:17 rep 1 writecost-head: log sitePosts k=1
+W=1 title: 2721 saves, p50 3.447 ms, pg 2.0654 ms/save, afterSave 0.2229 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2649 saves, p50 3.538 ms, pg 1.9517 ms/save, afterSave 0.744 ms (lookup 0.152, inverse 0.25, reserve/insert/resolve //, append 0.0059)
+W=1 comment: 2990 saves, p50 3.135 ms, pg 1.9465 ms/save, afterSave 0.1887 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3161 saves, p50 2.92 ms, pg 1.7558 ms/save, afterSave 0.2025 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3608 saves, p50 44.035 ms, pg 2.5776 ms/save, afterSave 0.2636 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4344 saves, p50 36.615 ms, pg 2.3366 ms/save, afterSave 0.797 ms (lookup 0.1722, inverse 0.2871, reserve/insert/resolve //, append 0.0089)
+W=16 comment: 3578 saves, p50 44.032 ms, pg 2.6803 ms/save, afterSave 0.2601 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 3907 saves, p50 40.687 ms, pg 2.3112 ms/save, afterSave 0.2464 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:25:59 rep 1 writecost-head: log sitePosts k=all
+W=1 title: 2902 saves, p50 3.187 ms, pg 1.9538 ms/save, afterSave 0.2056 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 1818 saves, p50 5.146 ms, pg 2.8108 ms/save, afterSave 2.3505 ms (lookup 0.2593, inverse 0.2543, reserve/insert/resolve //, append 1.2658)
+W=1 comment: 2947 saves, p50 3.134 ms, pg 1.9206 ms/save, afterSave 0.1965 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3247 saves, p50 2.865 ms, pg 1.6846 ms/save, afterSave 0.1942 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3742 saves, p50 42.365 ms, pg 2.4853 ms/save, afterSave 0.2518 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4620 saves, p50 34.05 ms, pg 3.0996 ms/save, afterSave 2.4348 ms (lookup 0.2667, inverse 0.3028, reserve/insert/resolve //, append 1.3036)
+W=16 comment: 3715 saves, p50 42.608 ms, pg 2.4899 ms/save, afterSave 0.2524 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4294 saves, p50 37.003 ms, pg 2.1355 ms/save, afterSave 0.2375 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:27:43 rep 1 writecost-head: log siteLivePosts k=1
+W=1 title: 3116 saves, p50 2.983 ms, pg 1.8485 ms/save, afterSave 0.1897 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2875 saves, p50 3.164 ms, pg 1.8122 ms/save, afterSave 0.6689 ms (lookup 0.1331, inverse 0.2251, reserve/insert/resolve //, append 0.0037)
+W=1 comment: 3492 saves, p50 2.697 ms, pg 1.701 ms/save, afterSave 0.1545 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3604 saves, p50 2.567 ms, pg 1.5816 ms/save, afterSave 0.6479 ms (lookup 0.0821, inverse 0.3029, reserve/insert/resolve //, append 0.0004)
+W=16 title: 4462 saves, p50 35.271 ms, pg 2.1134 ms/save, afterSave 0.2046 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5325 saves, p50 28.857 ms, pg 1.8779 ms/save, afterSave 0.5768 ms (lookup 0.1046, inverse 0.1978, reserve/insert/resolve //, append 0.0139)
+W=16 comment: 4683 saves, p50 33.472 ms, pg 2.1055 ms/save, afterSave 0.2027 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 5398 saves, p50 29.079 ms, pg 2.0174 ms/save, afterSave 0.7658 ms (lookup 0.0979, inverse 0.3719, reserve/insert/resolve //, append 0.0035)
+=== 19:29:25 rep 1 writecost-head: log siteLivePosts k=all
+W=1 title: 3674 saves, p50 2.524 ms, pg 1.6467 ms/save, afterSave 0.142 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2502 saves, p50 3.66 ms, pg 2.1703 ms/save, afterSave 1.6545 ms (lookup 0.1718, inverse 0.1784, reserve/insert/resolve //, append 0.8994)
+W=1 comment: 4206 saves, p50 2.249 ms, pg 1.5145 ms/save, afterSave 0.1164 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 2195 saves, p50 4.167 ms, pg 2.5467 ms/save, afterSave 2.4171 ms (lookup 0.1569, inverse 0.3045, reserve/insert/resolve //, append 0.7797)
+W=16 title: 4704 saves, p50 33.618 ms, pg 2.0281 ms/save, afterSave 0.1944 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5618 saves, p50 28.03 ms, pg 2.5952 ms/save, afterSave 1.8726 ms (lookup 0.1911, inverse 0.2296, reserve/insert/resolve //, append 1.0311)
+W=16 comment: 5096 saves, p50 31.168 ms, pg 1.9054 ms/save, afterSave 0.1794 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 5568 saves, p50 28.101 ms, pg 3.0927 ms/save, afterSave 3.4953 ms (lookup 0.2178, inverse 0.5098, reserve/insert/resolve //, append 1.1745)
+=== 19:31:09 rep 1 writecost-head: log postComments k=1
+W=1 title: 2853 saves, p50 3.289 ms, pg 1.9874 ms/save, afterSave 0.2098 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3634 saves, p50 2.511 ms, pg 1.5272 ms/save, afterSave 0.168 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 2672 saves, p50 3.42 ms, pg 2.0322 ms/save, afterSave 0.6569 ms (lookup 0.1293, inverse 0.2287, reserve/insert/resolve //, append 0)
+W=1 deletion: 3447 saves, p50 2.681 ms, pg 1.6304 ms/save, afterSave 0.1765 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3742 saves, p50 42.563 ms, pg 2.5628 ms/save, afterSave 0.2595 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4628 saves, p50 34.081 ms, pg 1.9749 ms/save, afterSave 0.2138 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 3761 saves, p50 42.138 ms, pg 2.6695 ms/save, afterSave 0.8229 ms (lookup 0.1801, inverse 0.3015, reserve/insert/resolve //, append 0)
+W=16 deletion: 4496 saves, p50 34.614 ms, pg 2.0552 ms/save, afterSave 0.2154 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:32:51 rep 1 writecost-head: log postComments k=all
+W=1 title: 3339 saves, p50 2.78 ms, pg 1.749 ms/save, afterSave 0.1654 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3333 saves, p50 2.785 ms, pg 1.6742 ms/save, afterSave 0.1988 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 1865 saves, p50 5.123 ms, pg 3.0027 ms/save, afterSave 2.2138 ms (lookup 0.2483, inverse 0.2268, reserve/insert/resolve //, append 1.2496)
+W=1 deletion: 3521 saves, p50 2.603 ms, pg 1.5933 ms/save, afterSave 0.182 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 4006 saves, p50 39.53 ms, pg 2.4314 ms/save, afterSave 0.2504 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4284 saves, p50 37.538 ms, pg 2.1452 ms/save, afterSave 0.2481 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 4361 saves, p50 36.425 ms, pg 3.0819 ms/save, afterSave 1.9232 ms (lookup 0.2513, inverse 0.2677, reserve/insert/resolve //, append 0.9397)
+W=16 deletion: 4176 saves, p50 38.189 ms, pg 2.1959 ms/save, afterSave 0.2426 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:34:53 rep 1 writecost-head: log sitePosts,postComments,siteLivePosts k=1
+W=1 title: 2396 saves, p50 4.099 ms, pg 2.3164 ms/save, afterSave 0.2682 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2312 saves, p50 4.117 ms, pg 2.154 ms/save, afterSave 1.129 ms (lookup 0.1709, inverse 0.5132, reserve/insert/resolve //, append 0.0058)
+W=1 comment: 2348 saves, p50 4.051 ms, pg 2.3211 ms/save, afterSave 0.7427 ms (lookup 0.1607, inverse 0.2615, reserve/insert/resolve //, append 0)
+W=1 deletion: 2142 saves, p50 4.472 ms, pg 2.3109 ms/save, afterSave 1.2843 ms (lookup 0.1918, inverse 0.5945, reserve/insert/resolve //, append 0.0283)
+W=16 title: 3460 saves, p50 46.003 ms, pg 2.6965 ms/save, afterSave 0.2782 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4240 saves, p50 37.684 ms, pg 2.5731 ms/save, afterSave 1.1394 ms (lookup 0.1683, inverse 0.5409, reserve/insert/resolve //, append 0.0239)
+W=16 comment: 3479 saves, p50 45.774 ms, pg 2.9146 ms/save, afterSave 0.8726 ms (lookup 0.2039, inverse 0.3199, reserve/insert/resolve //, append 0)
+W=16 deletion: 3876 saves, p50 40.199 ms, pg 2.727 ms/save, afterSave 1.3471 ms (lookup 0.2022, inverse 0.6674, reserve/insert/resolve //, append 0.026)
+=== 19:36:35 rep 1 writecost-head: log sitePosts,postComments,siteLivePosts k=all
+W=1 title: 2535 saves, p50 3.703 ms, pg 2.2012 ms/save, afterSave 0.2614 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 1613 saves, p50 5.947 ms, pg 3.2672 ms/save, afterSave 3.0884 ms (lookup 0.2757, inverse 0.4656, reserve/insert/resolve //, append 1.6878)
+W=1 comment: 1647 saves, p50 5.852 ms, pg 3.5944 ms/save, afterSave 2.5769 ms (lookup 0.2683, inverse 0.2474, reserve/insert/resolve //, append 1.5188)
+W=1 deletion: 1239 saves, p50 7.826 ms, pg 4.0839 ms/save, afterSave 4.7019 ms (lookup 0.3047, inverse 0.5721, reserve/insert/resolve //, append 1.7718)
+W=16 title: 3439 saves, p50 46.393 ms, pg 2.7508 ms/save, afterSave 0.2868 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4597 saves, p50 34.504 ms, pg 3.4414 ms/save, afterSave 3.166 ms (lookup 0.2923, inverse 0.5482, reserve/insert/resolve //, append 1.6605)
+W=16 comment: 3912 saves, p50 40.82 ms, pg 3.502 ms/save, afterSave 2.3132 ms (lookup 0.2986, inverse 0.3197, reserve/insert/resolve //, append 1.153)
+W=16 deletion: 4406 saves, p50 35.213 ms, pg 4.049 ms/save, afterSave 5.1151 ms (lookup 0.3229, inverse 0.7384, reserve/insert/resolve //, append 1.8117)
+=== 19:38:42 rep 1 writecost-pre385: fallback - k=0
+W=1 title: 212 saves, p50 45.278 ms, pg 43.8208 ms/save
+W=1 post: 3573 saves, p50 2.638 ms, pg 1.5505 ms/save
+W=1 comment: 206 saves, p50 47.42 ms, pg 45.7282 ms/save
+W=1 deletion: 3215 saves, p50 2.91 ms, pg 1.7356 ms/save
+W=16 title: 231 saves, p50 706.747 ms, pg 42.5108 ms/save
+W=16 post: 4080 saves, p50 39.109 ms, pg 2.1373 ms/save
+W=16 comment: 177 saves, p50 898.101 ms, pg 56.7232 ms/save
+W=16 deletion: 3781 saves, p50 42.086 ms, pg 2.3248 ms/save
+=== 19:40:26 rep 1 writecost-pre385: log - k=0
+W=1 title: 207 saves, p50 47.38 ms, pg 44.4928 ms/save, afterSave 0.4982 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3100 saves, p50 2.96 ms, pg 1.6935 ms/save, afterSave 0.2077 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 210 saves, p50 46.934 ms, pg 44.7143 ms/save, afterSave 0.3435 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3468 saves, p50 2.696 ms, pg 1.5802 ms/save, afterSave 0.1729 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 225 saves, p50 715.956 ms, pg 43.5556 ms/save, afterSave 0.4244 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4302 saves, p50 37.163 ms, pg 2.1734 ms/save, afterSave 0.2379 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 181 saves, p50 885.393 ms, pg 54.4751 ms/save, afterSave 0.3593 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4484 saves, p50 35.254 ms, pg 2.0339 ms/save, afterSave 0.2257 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:42:10 rep 1 writecost-pre385: log sitePosts,postComments,siteLivePosts k=1
+W=1 title: 212 saves, p50 46.349 ms, pg 43.5849 ms/save, afterSave 0.4557 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2461 saves, p50 3.823 ms, pg 1.9992 ms/save, afterSave 1.0647 ms (lookup 0.1571, inverse 0.483, reserve/insert/resolve //, append 0.0089)
+W=1 comment: 209 saves, p50 47.276 ms, pg 44.5455 ms/save, afterSave 1.2288 ms (lookup 0.2817, inverse 0.4052, reserve/insert/resolve //, append 0)
+W=1 deletion: 2651 saves, p50 3.454 ms, pg 1.92 ms/save, afterSave 0.9859 ms (lookup 0.1362, inverse 0.4522, reserve/insert/resolve //, append 0.0181)
+W=16 title: 219 saves, p50 739.668 ms, pg 44.8402 ms/save, afterSave 0.4148 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4697 saves, p50 33.827 ms, pg 2.2972 ms/save, afterSave 1.0285 ms (lookup 0.1494, inverse 0.4877, reserve/insert/resolve //, append 0.0135)
+W=16 comment: 189 saves, p50 840.261 ms, pg 53.8095 ms/save, afterSave 1.2513 ms (lookup 0.2865, inverse 0.4468, reserve/insert/resolve //, append 0)
+W=16 deletion: 4320 saves, p50 36.539 ms, pg 2.4815 ms/save, afterSave 1.2188 ms (lookup 0.1832, inverse 0.6102, reserve/insert/resolve //, append 0.0178)
+=== 19:43:54 rep 1 writecost-pre385: log sitePosts,postComments,siteLivePosts k=all
+W=1 title: 231 saves, p50 42.759 ms, pg 41.2121 ms/save, afterSave 0.2946 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2280 saves, p50 4.091 ms, pg 2.5 ms/save, afterSave 2.1487 ms (lookup 0.1723, inverse 0.2908, reserve/insert/resolve //, append 1.2544)
+W=1 comment: 201 saves, p50 49.374 ms, pg 46.4179 ms/save, afterSave 2.9125 ms (lookup 0.3413, inverse 0.3185, reserve/insert/resolve //, append 1.5463)
+W=1 deletion: 1643 saves, p50 5.655 ms, pg 3.3414 ms/save, afterSave 3.4709 ms (lookup 0.2083, inverse 0.3879, reserve/insert/resolve //, append 1.3772)
+W=16 title: 213 saves, p50 772.147 ms, pg 46.2441 ms/save, afterSave 0.3966 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5801 saves, p50 26.976 ms, pg 2.7754 ms/save, afterSave 2.4813 ms (lookup 0.2232, inverse 0.4242, reserve/insert/resolve //, append 1.3293)
+W=16 comment: 172 saves, p50 919.015 ms, pg 58.6047 ms/save, afterSave 3.0308 ms (lookup 0.4038, inverse 0.4294, reserve/insert/resolve //, append 1.4059)
+W=16 deletion: 4624 saves, p50 33.65 ms, pg 3.7413 ms/save, afterSave 4.9383 ms (lookup 0.3141, inverse 0.6803, reserve/insert/resolve //, append 1.7762)
+=== 19:46:00 rep 2 writecost-head: fallback - k=0
+W=1 title: 2900 saves, p50 3.25 ms, pg 1.9517 ms/save
+W=1 post: 3423 saves, p50 2.721 ms, pg 1.6185 ms/save
+W=1 comment: 3068 saves, p50 3.075 ms, pg 1.9068 ms/save
+W=1 deletion: 3472 saves, p50 2.668 ms, pg 1.6187 ms/save
+W=16 title: 3388 saves, p50 46.141 ms, pg 2.5679 ms/save
+W=16 post: 4073 saves, p50 39.123 ms, pg 2.217 ms/save
+W=16 comment: 3630 saves, p50 44.014 ms, pg 2.449 ms/save
+W=16 deletion: 4137 saves, p50 38.596 ms, pg 2.1151 ms/save
+=== 19:47:43 rep 2 writecost-head: log - k=0
+W=1 title: 3143 saves, p50 2.885 ms, pg 1.8072 ms/save, afterSave 0.1732 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3635 saves, p50 2.533 ms, pg 1.5103 ms/save, afterSave 0.1623 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 2732 saves, p50 3.399 ms, pg 2.0132 ms/save, afterSave 0.2066 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3242 saves, p50 2.854 ms, pg 1.7057 ms/save, afterSave 0.1907 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3662 saves, p50 43.449 ms, pg 2.5478 ms/save, afterSave 0.2549 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4277 saves, p50 37.218 ms, pg 2.1417 ms/save, afterSave 0.2364 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 3987 saves, p50 39.156 ms, pg 2.3802 ms/save, afterSave 0.2313 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4855 saves, p50 32.466 ms, pg 1.9073 ms/save, afterSave 0.2032 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:49:25 rep 2 writecost-head: log sitePosts k=1
+W=1 title: 2645 saves, p50 3.551 ms, pg 2.1021 ms/save, afterSave 0.2345 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2686 saves, p50 3.446 ms, pg 1.9248 ms/save, afterSave 0.7446 ms (lookup 0.1573, inverse 0.2479, reserve/insert/resolve //, append 0.0092)
+W=1 comment: 2722 saves, p50 3.459 ms, pg 2.083 ms/save, afterSave 0.215 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3292 saves, p50 2.804 ms, pg 1.6829 ms/save, afterSave 0.1899 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3567 saves, p50 44.833 ms, pg 2.6269 ms/save, afterSave 0.2678 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4294 saves, p50 37.212 ms, pg 2.436 ms/save, afterSave 0.8043 ms (lookup 0.1686, inverse 0.2892, reserve/insert/resolve //, append 0.0078)
+W=16 comment: 3706 saves, p50 42.875 ms, pg 2.5202 ms/save, afterSave 0.2503 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4430 saves, p50 36.033 ms, pg 2.0813 ms/save, afterSave 0.2209 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:51:08 rep 2 writecost-head: log sitePosts k=all
+W=1 title: 2854 saves, p50 3.253 ms, pg 1.9446 ms/save, afterSave 0.2091 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2034 saves, p50 4.635 ms, pg 2.5565 ms/save, afterSave 2.0738 ms (lookup 0.224, inverse 0.2292, reserve/insert/resolve //, append 1.1099)
+W=1 comment: 2912 saves, p50 3.211 ms, pg 1.899 ms/save, afterSave 0.2034 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3811 saves, p50 2.411 ms, pg 1.514 ms/save, afterSave 0.1579 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3541 saves, p50 44.818 ms, pg 2.7478 ms/save, afterSave 0.2685 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4820 saves, p50 32.636 ms, pg 2.9087 ms/save, afterSave 2.2739 ms (lookup 0.2538, inverse 0.2809, reserve/insert/resolve //, append 1.2019)
+W=16 comment: 3770 saves, p50 42.211 ms, pg 2.5093 ms/save, afterSave 0.2497 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4382 saves, p50 36.302 ms, pg 2.1018 ms/save, afterSave 0.2262 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:52:51 rep 2 writecost-head: log siteLivePosts k=1
+W=1 title: 2735 saves, p50 3.44 ms, pg 2.0293 ms/save, afterSave 0.2238 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3108 saves, p50 3.005 ms, pg 1.7278 ms/save, afterSave 0.6161 ms (lookup 0.12, inverse 0.207, reserve/insert/resolve //, append 0.0048)
+W=1 comment: 2833 saves, p50 3.234 ms, pg 1.9555 ms/save, afterSave 0.2045 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 2331 saves, p50 3.893 ms, pg 2.1236 ms/save, afterSave 1.0671 ms (lookup 0.1534, inverse 0.5166, reserve/insert/resolve //, append 0.0023)
+W=16 title: 3483 saves, p50 45.632 ms, pg 2.6529 ms/save, afterSave 0.2709 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4630 saves, p50 34.359 ms, pg 2.2009 ms/save, afterSave 0.7303 ms (lookup 0.1526, inverse 0.2595, reserve/insert/resolve //, append 0.0069)
+W=16 comment: 3909 saves, p50 39.966 ms, pg 2.3638 ms/save, afterSave 0.2346 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 4416 saves, p50 35.942 ms, pg 2.4615 ms/save, afterSave 1.1607 ms (lookup 0.1719, inverse 0.5816, reserve/insert/resolve //, append 0.0058)
+=== 19:54:33 rep 2 writecost-head: log siteLivePosts k=all
+W=1 title: 2759 saves, p50 3.4 ms, pg 1.9899 ms/save, afterSave 0.221 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2100 saves, p50 4.382 ms, pg 2.4333 ms/save, afterSave 2.0144 ms (lookup 0.2178, inverse 0.2263, reserve/insert/resolve //, append 1.0704)
+W=1 comment: 2920 saves, p50 3.129 ms, pg 1.911 ms/save, afterSave 0.1967 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 1638 saves, p50 5.793 ms, pg 3.1441 ms/save, afterSave 3.3481 ms (lookup 0.2288, inverse 0.4506, reserve/insert/resolve //, append 1.0645)
+W=16 title: 3817 saves, p50 41.554 ms, pg 2.5256 ms/save, afterSave 0.2508 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5036 saves, p50 31.076 ms, pg 2.8038 ms/save, afterSave 2.165 ms (lookup 0.2335, inverse 0.2625, reserve/insert/resolve //, append 1.1701)
+W=16 comment: 3889 saves, p50 41.002 ms, pg 2.4222 ms/save, afterSave 0.2399 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 5045 saves, p50 31.052 ms, pg 3.3836 ms/save, afterSave 4.0239 ms (lookup 0.2549, inverse 0.5911, reserve/insert/resolve //, append 1.3379)
+=== 19:56:17 rep 2 writecost-head: log postComments k=1
+W=1 title: 3194 saves, p50 2.902 ms, pg 1.841 ms/save, afterSave 0.1774 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3752 saves, p50 2.437 ms, pg 1.5139 ms/save, afterSave 0.1586 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 3258 saves, p50 2.849 ms, pg 1.7864 ms/save, afterSave 0.5211 ms (lookup 0.0981, inverse 0.1797, reserve/insert/resolve //, append 0)
+W=1 deletion: 3961 saves, p50 2.362 ms, pg 1.4996 ms/save, afterSave 0.1458 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 4027 saves, p50 39.097 ms, pg 2.3293 ms/save, afterSave 0.2337 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4503 saves, p50 34.914 ms, pg 2.0298 ms/save, afterSave 0.2237 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 4485 saves, p50 34.807 ms, pg 2.3924 ms/save, afterSave 0.6611 ms (lookup 0.1254, inverse 0.2447, reserve/insert/resolve //, append 0)
+W=16 deletion: 4542 saves, p50 34.758 ms, pg 2.0189 ms/save, afterSave 0.2189 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 19:58:00 rep 2 writecost-head: log postComments k=all
+W=1 title: 2918 saves, p50 3.167 ms, pg 1.9397 ms/save, afterSave 0.1995 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3266 saves, p50 2.847 ms, pg 1.6779 ms/save, afterSave 0.1988 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 2008 saves, p50 4.778 ms, pg 2.8635 ms/save, afterSave 2.0393 ms (lookup 0.2227, inverse 0.202, reserve/insert/resolve //, append 1.1682)
+W=1 deletion: 3565 saves, p50 2.591 ms, pg 1.6858 ms/save, afterSave 0.1835 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 3678 saves, p50 43.583 ms, pg 2.5204 ms/save, afterSave 0.2683 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5098 saves, p50 31.125 ms, pg 1.8439 ms/save, afterSave 0.2074 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 4639 saves, p50 34.018 ms, pg 2.8929 ms/save, afterSave 1.7391 ms (lookup 0.222, inverse 0.251, reserve/insert/resolve //, append 0.8426)
+W=16 deletion: 4823 saves, p50 32.905 ms, pg 1.9303 ms/save, afterSave 0.204 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 20:00:02 rep 2 writecost-head: log sitePosts,postComments,siteLivePosts k=1
+W=1 title: 3432 saves, p50 2.73 ms, pg 1.7249 ms/save, afterSave 0.1607 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3235 saves, p50 2.759 ms, pg 1.6507 ms/save, afterSave 0.7383 ms (lookup 0.1014, inverse 0.3198, reserve/insert/resolve //, append 0.0066)
+W=1 comment: 2908 saves, p50 3.165 ms, pg 1.936 ms/save, afterSave 0.564 ms (lookup 0.1114, inverse 0.1948, reserve/insert/resolve //, append 0.0005)
+W=1 deletion: 2462 saves, p50 3.804 ms, pg 2.0309 ms/save, afterSave 1.0705 ms (lookup 0.1573, inverse 0.5098, reserve/insert/resolve //, append 0.0033)
+W=16 title: 3487 saves, p50 44.295 ms, pg 2.5868 ms/save, afterSave 0.2792 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 4814 saves, p50 33.22 ms, pg 2.2642 ms/save, afterSave 0.916 ms (lookup 0.1319, inverse 0.4304, reserve/insert/resolve //, append 0.0107)
+W=16 comment: 4274 saves, p50 36.974 ms, pg 2.3935 ms/save, afterSave 0.6617 ms (lookup 0.1345, inverse 0.2409, reserve/insert/resolve //, append 0)
+W=16 deletion: 4764 saves, p50 32.911 ms, pg 2.2439 ms/save, afterSave 0.9593 ms (lookup 0.1355, inverse 0.4801, reserve/insert/resolve //, append 0.0047)
+=== 20:01:45 rep 2 writecost-head: log sitePosts,postComments,siteLivePosts k=all
+W=1 title: 3630 saves, p50 2.589 ms, pg 1.6556 ms/save, afterSave 0.1493 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2323 saves, p50 4.038 ms, pg 2.3418 ms/save, afterSave 1.9095 ms (lookup 0.1765, inverse 0.2903, reserve/insert/resolve //, append 0.997)
+W=1 comment: 2583 saves, p50 3.569 ms, pg 2.2648 ms/save, afterSave 1.4024 ms (lookup 0.1602, inverse 0.1589, reserve/insert/resolve //, append 0.7315)
+W=1 deletion: 2292 saves, p50 4.153 ms, pg 2.5698 ms/save, afterSave 2.3004 ms (lookup 0.1522, inverse 0.2773, reserve/insert/resolve //, append 0.7606)
+W=16 title: 4698 saves, p50 33.864 ms, pg 2.0519 ms/save, afterSave 0.202 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5800 saves, p50 27.128 ms, pg 2.6086 ms/save, afterSave 2.0509 ms (lookup 0.1902, inverse 0.3427, reserve/insert/resolve //, append 1.0743)
+W=16 comment: 5145 saves, p50 30.66 ms, pg 2.5326 ms/save, afterSave 1.3474 ms (lookup 0.1734, inverse 0.1993, reserve/insert/resolve //, append 0.6301)
+W=16 deletion: 5640 saves, p50 27.167 ms, pg 3.0727 ms/save, afterSave 3.4684 ms (lookup 0.2215, inverse 0.4893, reserve/insert/resolve //, append 1.1761)
+=== 20:03:46 rep 2 writecost-pre385: fallback - k=0
+W=1 title: 245 saves, p50 41.539 ms, pg 38.6122 ms/save
+W=1 post: 4494 saves, p50 2.033 ms, pg 1.2862 ms/save
+W=1 comment: 228 saves, p50 44.013 ms, pg 41.6667 ms/save
+W=1 deletion: 4991 saves, p50 1.83 ms, pg 1.2302 ms/save
+W=16 title: 276 saves, p50 581.582 ms, pg 35.2536 ms/save
+W=16 post: 4557 saves, p50 34.93 ms, pg 1.9201 ms/save
+W=16 comment: 184 saves, p50 864.493 ms, pg 55.4891 ms/save
+W=16 deletion: 4669 saves, p50 33.771 ms, pg 1.8955 ms/save
+=== 20:05:29 rep 2 writecost-pre385: log - k=0
+W=1 title: 240 saves, p50 42.248 ms, pg 38.9793 ms/save, afterSave 0.3313 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 4775 saves, p50 1.921 ms, pg 1.2534 ms/save, afterSave 0.1151 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 comment: 224 saves, p50 44.642 ms, pg 42.1207 ms/save, afterSave 0.2888 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 deletion: 3818 saves, p50 2.445 ms, pg 1.4471 ms/save, afterSave 0.1548 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 title: 287 saves, p50 556.642 ms, pg 34.1639 ms/save, afterSave 0.3346 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5137 saves, p50 30.679 ms, pg 1.8464 ms/save, afterSave 0.1918 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 comment: 218 saves, p50 733.667 ms, pg 45.0231 ms/save, afterSave 0.3142 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 deletion: 5622 saves, p50 27.912 ms, pg 1.6907 ms/save, afterSave 0.1684 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+=== 20:07:13 rep 2 writecost-pre385: log sitePosts,postComments,siteLivePosts k=1
+W=1 title: 237 saves, p50 43.013 ms, pg 39.3249 ms/save, afterSave 0.3775 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 3776 saves, p50 2.507 ms, pg 1.4778 ms/save, afterSave 0.6008 ms (lookup 0.0788, inverse 0.2583, reserve/insert/resolve //, append 0.0074)
+W=1 comment: 230 saves, p50 44.528 ms, pg 41.2174 ms/save, afterSave 0.8704 ms (lookup 0.164, inverse 0.2862, reserve/insert/resolve //, append 0)
+W=1 deletion: 3634 saves, p50 2.527 ms, pg 1.5382 ms/save, afterSave 0.6539 ms (lookup 0.0875, inverse 0.3063, reserve/insert/resolve //, append 0.0022)
+W=16 title: 263 saves, p50 611.333 ms, pg 37.4525 ms/save, afterSave 0.3885 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5311 saves, p50 29.465 ms, pg 2.0222 ms/save, afterSave 0.8157 ms (lookup 0.1135, inverse 0.3768, reserve/insert/resolve //, append 0.0124)
+W=16 comment: 212 saves, p50 753.327 ms, pg 48.0189 ms/save, afterSave 1.0918 ms (lookup 0.2452, inverse 0.3904, reserve/insert/resolve //, append 0)
+W=16 deletion: 5053 saves, p50 31.237 ms, pg 2.1552 ms/save, afterSave 0.9603 ms (lookup 0.1333, inverse 0.4785, reserve/insert/resolve //, append 0.0062)
+=== 20:08:57 rep 2 writecost-pre385: log sitePosts,postComments,siteLivePosts k=all
+W=1 title: 217 saves, p50 46.707 ms, pg 43.8249 ms/save, afterSave 0.308 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2128 saves, p50 4.401 ms, pg 2.6316 ms/save, afterSave 2.2827 ms (lookup 0.1778, inverse 0.2994, reserve/insert/resolve //, append 1.3491)
+W=1 comment: 181 saves, p50 54.577 ms, pg 50.884 ms/save, afterSave 3.7342 ms (lookup 0.4286, inverse 0.3929, reserve/insert/resolve //, append 2.0191)
+W=1 deletion: 1607 saves, p50 5.775 ms, pg 3.5781 ms/save, afterSave 3.5218 ms (lookup 0.2145, inverse 0.4011, reserve/insert/resolve //, append 1.3924)
+W=16 title: 223 saves, p50 728.12 ms, pg 44.1256 ms/save, afterSave 0.3881 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5845 saves, p50 26.742 ms, pg 2.7716 ms/save, afterSave 2.4125 ms (lookup 0.2168, inverse 0.4078, reserve/insert/resolve //, append 1.2998)
+W=16 comment: 194 saves, p50 821.071 ms, pg 52.0619 ms/save, afterSave 2.5375 ms (lookup 0.3398, inverse 0.3739, reserve/insert/resolve //, append 1.1368)
+W=16 deletion: 5383 saves, p50 28.91 ms, pg 3.3476 ms/save, afterSave 4.0958 ms (lookup 0.2501, inverse 0.5488, reserve/insert/resolve //, append 1.5054)
+== queue 20:11:02
+fallback h=100 rate/h=0: 0 req,  co/req,  ms hold/req, occ 0 (max 0), pg  ms/req, ready  cached 
+fallback h=100 rate/h=1: 323 req, 2.006 co/req, 2.774 ms hold/req, occ 0.032 (max 2), pg 1.486 ms/req, ready  cached 
+log-forced h=100 rate/h=1: 323 req, 1 co/req, 0.921 ms hold/req, occ 0.014 (max 2), pg 0.681 ms/req, ready 4 cached 0
+log-forced+cache h=100 rate/h=1: 323 req, 0.115 co/req, 0.119 ms hold/req, occ 0.006 (max 2), pg 0.248 ms/req, ready 4 cached 366
+log+cache h=100 rate/h=1: 327 req, 0.138 co/req, 0.135 ms hold/req, occ 0.004 (max 1), pg 0.306 ms/req, ready 4 cached 531
+fallback h=1000 rate/h=1: 323 req, 2 co/req, 4.472 ms hold/req, occ 0.05 (max 2), pg 3.282 ms/req, ready  cached 
+log-forced h=1000 rate/h=1: 323 req, 1 co/req, 0.978 ms hold/req, occ 0.016 (max 2), pg 0.898 ms/req, ready 4 cached 0
+log-forced+cache h=1000 rate/h=1: 323 req, 0.115 co/req, 0.121 ms hold/req, occ 0.006 (max 1), pg 0.341 ms/req, ready 4 cached 366
+log+cache h=1000 rate/h=1: 325 req, 0.138 co/req, 0.162 ms hold/req, occ 0.005 (max 1), pg 0.277 ms/req, ready 4 cached 527
+fallback h=10000 rate/h=1: 313 req, 2 co/req, 18.862 ms hold/req, occ 0.199 (max 3), pg 17.125 ms/req, ready  cached 
+log-forced h=10000 rate/h=1: 323 req, 1 co/req, 0.965 ms hold/req, occ 0.016 (max 2), pg 0.929 ms/req, ready 4 cached 0
+log-forced+cache h=10000 rate/h=1: 323 req, 0.115 co/req, 0.129 ms hold/req, occ 0.007 (max 1), pg 0.372 ms/req, ready 4 cached 366
+log+cache h=10000 rate/h=1: 327 req, 0.138 co/req, 0.173 ms hold/req, occ 0.005 (max 1), pg 0.275 ms/req, ready 4 cached 549
+fallback h=50000 rate/h=1: 303 req, 1.347 co/req, 39.277 ms hold/req, occ 0.399 (max 3), pg 38.152 ms/req, ready  cached 
+log-forced h=50000 rate/h=1: 323 req, 1 co/req, 1.012 ms hold/req, occ 0.016 (max 2), pg 1.393 ms/req, ready 4 cached 0
+log-forced+cache h=50000 rate/h=1: 323 req, 0.115 co/req, 0.136 ms hold/req, occ 0.007 (max 1), pg 0.464 ms/req, ready 4 cached 371
+log+cache h=50000 rate/h=1: 330 req, 0.118 co/req, 0.138 ms hold/req, occ 0.004 (max 1), pg 0.394 ms/req, ready 4 cached 509
+fallback h=10000 rate/h=0.0417: 290 req, 1.993 co/req, 18.742 ms hold/req, occ 0.181 (max 2), pg 16.828 ms/req, ready  cached 
+log-forced h=10000 rate/h=0.0417: 300 req, 1 co/req, 1.091 ms hold/req, occ 0.011 (max 2), pg 0.8 ms/req, ready 4 cached 0
+log-forced+cache h=10000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.1 ms/req, ready 4 cached 380
+log+cache h=10000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.1 ms/req, ready 4 cached 590
+fallback h=10000 rate/h=60.0001: 525 req, 1.966 co/req, 17.214 ms hold/req, occ 0.354 (max 4), pg 17.219 ms/req, ready  cached 
+log-forced h=10000 rate/h=60.0001: 552 req, 0.995 co/req, 0.887 ms hold/req, occ 0.116 (max 4), pg 3.207 ms/req, ready 4 cached 0
+log-forced+cache h=10000 rate/h=60.0001: 547 req, 0.532 co/req, 0.524 ms hold/req, occ 0.106 (max 3), pg 2.706 ms/req, ready 4 cached 315
+log+cache h=10000 rate/h=60.0001: 579 req, 0.503 co/req, 0.483 ms hold/req, occ 0.102 (max 4), pg 2.504 ms/req, ready 4 cached 542
+fallback h=50000 rate/h=0.0417: 288 req, 1.667 co/req, 41.422 ms hold/req, occ 0.398 (max 2), pg 40.139 ms/req, ready  cached 
+log-forced h=50000 rate/h=0.0417: 300 req, 1 co/req, 1.005 ms hold/req, occ 0.01 (max 2), pg 1.167 ms/req, ready 4 cached 0
+log-forced+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.2 ms/req, ready 4 cached 385
+log+cache h=50000 rate/h=0.0417: 298 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.268 ms/req, ready 4 cached 561
+fallback h=50000 rate/h=60.0001: 519 req, 1.73 co/req, 44.748 ms hold/req, occ 0.824 (max 4), pg 44.952 ms/req, ready  cached 
+log-forced h=50000 rate/h=60.0001: 563 req, 0.966 co/req, 0.724 ms hold/req, occ 0.105 (max 3), pg 2.877 ms/req, ready 4 cached 0
+log-forced+cache h=50000 rate/h=60.0001: 557 req, 0.528 co/req, 0.447 ms hold/req, occ 0.088 (max 3), pg 2.334 ms/req, ready 4 cached 328
+log+cache h=50000 rate/h=60.0001: 580 req, 0.443 co/req, 0.436 ms hold/req, occ 0.09 (max 4), pg 2.224 ms/req, ready 4 cached 540
+fallback h=100 rate/h=0: 0 req,  co/req,  ms hold/req, occ 0 (max 0), pg  ms/req, ready  cached 
+fallback h=100 rate/h=1: 325 req, 2 co/req, 2.696 ms hold/req, occ 0.031 (max 2), pg 1.415 ms/req, ready  cached 
+log-forced h=100 rate/h=1: 323 req, 1 co/req, 0.946 ms hold/req, occ 0.015 (max 2), pg 0.743 ms/req, ready 4 cached 0
+log-forced+cache h=100 rate/h=1: 323 req, 0.115 co/req, 0.111 ms hold/req, occ 0.006 (max 1), pg 0.341 ms/req, ready 4 cached 366
+log+cache h=100 rate/h=1: 327 req, 0.138 co/req, 0.136 ms hold/req, occ 0.004 (max 1), pg 0.183 ms/req, ready 4 cached 534
+fallback h=1000 rate/h=1: 323 req, 2 co/req, 4.608 ms hold/req, occ 0.052 (max 2), pg 3.313 ms/req, ready  cached 
+log-forced h=1000 rate/h=1: 323 req, 1 co/req, 0.942 ms hold/req, occ 0.015 (max 2), pg 0.712 ms/req, ready 4 cached 0
+log-forced+cache h=1000 rate/h=1: 323 req, 0.115 co/req, 0.129 ms hold/req, occ 0.006 (max 2), pg 0.279 ms/req, ready 4 cached 366
+log+cache h=1000 rate/h=1: 325 req, 0.138 co/req, 0.163 ms hold/req, occ 0.005 (max 1), pg 0.308 ms/req, ready 4 cached 531
+fallback h=10000 rate/h=1: 313 req, 1.994 co/req, 19.329 ms hold/req, occ 0.204 (max 2), pg 17.444 ms/req, ready  cached 
+log-forced h=10000 rate/h=1: 323 req, 1 co/req, 1.076 ms hold/req, occ 0.018 (max 2), pg 1.022 ms/req, ready 4 cached 0
+log-forced+cache h=10000 rate/h=1: 323 req, 0.115 co/req, 0.126 ms hold/req, occ 0.007 (max 1), pg 0.402 ms/req, ready 4 cached 366
+log+cache h=10000 rate/h=1: 327 req, 0.138 co/req, 0.149 ms hold/req, occ 0.004 (max 1), pg 0.306 ms/req, ready 4 cached 544
+fallback h=50000 rate/h=1: 313 req, 1.623 co/req, 42.598 ms hold/req, occ 0.447 (max 3), pg 41.502 ms/req, ready  cached 
+log-forced h=50000 rate/h=1: 323 req, 1 co/req, 0.895 ms hold/req, occ 0.014 (max 2), pg 1.207 ms/req, ready 4 cached 0
+log-forced+cache h=50000 rate/h=1: 323 req, 0.115 co/req, 0.12 ms hold/req, occ 0.006 (max 2), pg 0.402 ms/req, ready 4 cached 371
+log+cache h=50000 rate/h=1: 329 req, 0.109 co/req, 0.132 ms hold/req, occ 0.005 (max 2), pg 0.334 ms/req, ready 4 cached 482
+fallback h=10000 rate/h=0.0417: 289 req, 2 co/req, 16.953 ms hold/req, occ 0.163 (max 2), pg 15.156 ms/req, ready  cached 
+log-forced h=10000 rate/h=0.0417: 300 req, 1 co/req, 1.059 ms hold/req, occ 0.011 (max 2), pg 0.7 ms/req, ready 4 cached 0
+log-forced+cache h=10000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.133 ms/req, ready 4 cached 380
+log+cache h=10000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.167 ms/req, ready 4 cached 578
+fallback h=10000 rate/h=60.0001: 528 req, 1.864 co/req, 15.658 ms hold/req, occ 0.324 (max 3), pg 15.852 ms/req, ready  cached 
+log-forced h=10000 rate/h=60.0001: 564 req, 0.975 co/req, 0.781 ms hold/req, occ 0.107 (max 5), pg 2.766 ms/req, ready 4 cached 0
+log-forced+cache h=10000 rate/h=60.0001: 551 req, 0.55 co/req, 0.471 ms hold/req, occ 0.087 (max 4), pg 2.432 ms/req, ready 4 cached 313
+log+cache h=10000 rate/h=60.0001: 546 req, 1.141 co/req, 1.036 ms hold/req, occ 0.073 (max 3), pg 2.198 ms/req, ready 2 cached 313
+fallback h=50000 rate/h=0.0417: 280 req, 1.564 co/req, 45.151 ms hold/req, occ 0.421 (max 2), pg 43.929 ms/req, ready  cached 
+log-forced h=50000 rate/h=0.0417: 300 req, 1 co/req, 0.975 ms hold/req, occ 0.01 (max 2), pg 0.5 ms/req, ready 4 cached 0
+log-forced+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.1 ms/req, ready 4 cached 385
+log+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.267 ms/req, ready 4 cached 498
+fallback h=50000 rate/h=60.0001: 518 req, 1.72 co/req, 48.196 ms hold/req, occ 0.887 (max 4), pg 48.224 ms/req, ready  cached 
+log-forced h=50000 rate/h=60.0001: 566 req, 0.951 co/req, 0.881 ms hold/req, occ 0.138 (max 4), pg 3.233 ms/req, ready 4 cached 0
+log-forced+cache h=50000 rate/h=60.0001: 565 req, 0.54 co/req, 0.544 ms hold/req, occ 0.118 (max 3), pg 2.867 ms/req, ready 4 cached 334
+log+cache h=50000 rate/h=60.0001: 579 req, 0.459 co/req, 0.52 ms hold/req, occ 0.128 (max 6), pg 2.642 ms/req, ready 4 cached 527
+== done 21:07:59

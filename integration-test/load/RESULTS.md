@@ -9,6 +9,19 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
 
 ## Conclusions
 
+> **Stale (before #385).** Write latency, write throughput and the read rates of loaded cells in this file were measured with the save statement that scanned `fact` under the save lock; jinaga-server#385 replaced it. Read cost per read (the sweep) and the log's own write overhead still stand. See [After #385](#after-385-2026-12-22).
+
+**After #385, in short.** A comment or title save costs 2 ms of Postgres CPU
+instead of 41–44 and takes 3 ms instead of 45; under 16 writers and 500
+readers the fallback's write p50 fell from 440 to 56 ms and its reads per
+second rose 35%. The log adds what it did before (0.2–0.4 ms per relevant
+save, 0.5–1.0 per hit), so it pays in CPU at about 1.7 reads per landing
+write and in connection time at about 0.5. The write slowdown with the
+watermark cache is the writers' own event loop, saturated by readers the
+cache made free, holding the save lock between round trips; not `NOTIFY`
+and not the heartbeat (0.1 ms of CPU per notification per listening process,
+one connection per process).
+
 **Superseded in part (2026-12-22):** the read-rate window recommended below is
 replaced by a trigger on the observed connection time of each instance's
 reads, and a logged instance answers a caught-up read with no database
@@ -117,6 +130,8 @@ not specific to the log; the log moves the median.
 
 ## Matrix: R closed-loop readers × W writers
 
+> **Stale (before #385).** The fallback's write p50 and writes/s here, and both mechanisms' reads/s where writers queued, are superseded. See [After #385](#after-385-2026-12-22).
+
 100 feed instances cycling the three shapes, readers assigned by Zipf(1.0),
 no think time, 2% churn to new clients that read from an empty bookmark.
 `log` is demand mode with the thresholds above; every instance that had a
@@ -217,6 +232,8 @@ generator up to 1.3.
   [Pool use by a logged save](#pool-use-by-a-logged-save).
 
 ## Write cost per shape
+
+> **Stale (before #385).** Fallback save cost per fact type is superseded (a comment or title save now costs ~2 ms of Postgres CPU, not ~45–60). The log's overheads were remeasured and are unchanged within the spread. See [After #385](#after-385-2026-12-22).
 
 Measured 2026-12-21 with `writecost.ts` (`run-writecost.sh`): no readers,
 W closed-loop writers saving one fact type at a time, 2 s warm-up and 10 s
@@ -406,6 +423,8 @@ instance term ~2 reads per landed write, and the binding threshold is again
 the init's amortization.
 
 ## After write-path fixes 1 and 2
+
+> **Stale (before #385).** Matrix write latencies and the comment figures from the per-statement model are superseded. See [After #385](#after-385-2026-12-22).
 
 Measured 2026-12-21, same container, harness and method as above (write-cost
 grid: 19 configurations × W ∈ {1, 4, 16} × 4 types, 2 reps, restored seed
@@ -606,6 +625,8 @@ comment figures rest on the model (rmse 0.25 ms, larger than c_S's spread);
 s comes from ~50-tuple instances.
 
 ## Shared shape set and one connection per save
+
+> **Stale (before #385).** Matrix write latencies and pool waits are superseded. See [After #385](#after-385-2026-12-22).
 
 Measured 2026-12-21/22, same container, harness and method as above, with the
 code before this change (826d44f) rerun in the same session and interleaved
@@ -822,6 +843,8 @@ runs share one 4-CPU container with Postgres, so a second Node process takes
 CPU from Postgres as well as giving the generator more.
 
 ## Append in one transaction
+
+> **Stale (before #385).** Matrix write latencies and writes/s are superseded; per-hit cost and c_S were remeasured and stand. See [After #385](#after-385-2026-12-22).
 
 Measured 2026-12-22 (fix 3). The code before it, 8fec256, was rerun in this
 session as the baseline for every compared cell. Write-cost grid: fallback,
@@ -1331,6 +1354,8 @@ The rest of that campaign was stopped in favour of the queue measurements.
 
 ### The reduced matrix, against 4a6cda5
 
+> **Stale (before #385).** Remeasured; the write regression below is explained there (the writers' event loop, not NOTIFY). See [After #385](#after-385-2026-12-22).
+
 `results/cost-trigger/matrix.sh` (and `cmp.py`): R closed-loop readers × W
 writers at 100 reads per write, the blog seed, 40 s after 10 s warm-up, pool
 20, 2 reps interleaved. The fallback and the read-rate window (30 / 60 s / 8)
@@ -1423,8 +1448,8 @@ cache's guards are unit-tested in `test/feeds/watermarkCacheSpec.ts`.
 **The write numbers above are stale.** Every write-cost and matrix baseline in
 this file was measured with the save statement that joined references to
 `inserted_fact UNION ALL fact` and so scanned `fact` under the save lock.
-#385 replaced it with an index probe. They have not been remeasured:
-correctness came first.
+#385 replaced it with an index probe. Correctness came first; they are
+remeasured in [After #385](#after-385-2026-12-22).
 
 ### Bugs found and fixed
 
@@ -1540,3 +1565,412 @@ correctness came first.
 - The `REPEATABLE READ` of the conversion (candidate 6), the `LISTEN`
   acknowledgement before `listening()`, and the token taken before the
   read's statement: each guards a race no test drives deterministically.
+
+## After #385 (2026-12-22)
+
+jinaga-server#385 (merged into this branch at 2133418) replaced the save
+statement's join of every predecessor and ancestor reference to
+`inserted_fact UNION ALL fact` with a set-wise join to the batch and an index
+probe of `fact` for the rest. The old join hash-joined the references to the
+whole of `fact` whenever a fact had two or more references, so a save of a
+comment or a title scanned `fact` twice under the save lock. Every write
+number above was measured with it. This section remeasures, at 3b71ad3.
+
+Raw rows and analyzer output: `results/after-385/`. `campaign.sh` there is
+the whole sequence (one run at a time), `ana.py matrix|matrix1|split` prints
+the matrix tables (`ana-*.md`), `analyze-writecost.py
+results/after-385/writecost-head` (and `-pre385`) the write-cost tables,
+`ana-queue.py results/after-385/queue-worker/runs.csv` the queue tables.
+
+**Baseline.** "pre-#385" is this checkout with #385's change to
+`src/postgres/postgres-store.ts` reversed, in a separate worktree that is not
+committed (`pre385.patch`: `git apply` it to 3b71ad3 to rebuild it). It
+isolates #385 from the correctness fixes that came after it,
+and was run interleaved with this checkout, cell by cell, in the same
+session.
+
+**Harness changes** (no change to `src/`). `run.ts` gained `--cache 0|1`
+(the watermark cache, `setWatermarkCache`); counts every pool checkout with
+its hold time, split into a writer's and everything else, and the mean and
+peak connections held; `--sample-waits-ms`, which samples
+`pg_stat_activity` of the load database every 100 ms by statement kind and
+wait event (`--sample-idle-in-txn` adds backends idle in a transaction, i.e.
+waiting for their client); the CPU of the listening backends from `/proc`;
+`pg_stat_statements` sums for the save lock, the save statement, the
+append and `COMMIT`; and `--ungated` (writers back to back, for the split
+below). `heartbeat.ts` is new.
+
+### Two processes, and what saturates
+
+The matrix ran as two harness processes sharing the database (half the
+readers, half the writers and a pool of 10 each; at W = 1 the single writer
+is in process 1, which releases a write per 50 of its own reads), so the
+100:1 ratio is kept overall. It did not take the generator off the critical
+path for the log with the cache, and nothing can in a closed loop: a reader
+whose empty page is answered from the cache costs Postgres nothing, so a
+reader with no think time spins as fast as its event loop allows. Each
+process ran at 85–105% of a core with the cache, 64–86% with the log
+without it, and 37–46% on the fallback. So the generator's CPU is reported
+per cell, and the cause of the write regression is separated by a direct
+experiment (the split, below) rather than by unsaturating the generator.
+The two-process figures coalesce fewer reads (in-flight coalescing is per
+process), so they are compared with each other; the one-process rerun is
+compared with the tables above.
+
+### The reduced matrix (two processes)
+
+R closed-loop readers × W writers, 100 reads per write released, 40 s after
+10 s warm-up, pool 10 per process, 2 reps interleaved. Medians, with the
+range of the reps where it exceeds 2%. `log` is the default cost trigger;
+`+cache` / `−cache` the watermark cache on or off (off, the log still
+NOTIFYs on every append and its listener still heartbeats). "PG CPU per
+read" is the whole cluster's CPU over both processes' reads, writes
+included.
+
+| cell | mechanism | reads/s | read p50 / p99 ms | writes/s | write p50 / p99 ms | reads per write | PG CPU ms / read | logs ready |
+|---|---|---|---|---|---|---|---|---|
+| R=10 W=1 | fallback | 1,790 | 4.20 / 23.8 | 16.8 | 8.4 / 23 | 106 | 1.51 | – |
+| R=10 W=1 | fallback, pre-#385 | 1,698 | 4.41 / 25.7 | 16.0 | 10.3 / 115 | 106 | 1.64 | – |
+| R=10 W=1 | log + cache | 13,912 [13,271–14,552] | 0.069 / 4.7 | 53.5 | 17.8 / 42 | 260 | 0.085 | 8 |
+| R=10 W=1 | log + cache, pre-#385 | 13,607 | 0.065 / 5.1 | 31.4 | 23.5 / 92 | 434 | 0.100 | 8 |
+| R=10 W=1 | log − cache | 5,684 | 1.09 / 6.1 | 45.9 | 20.7 / 49 | 124 | 0.337 | 8 |
+| R=10 W=16 | fallback | 1,680 | 4.53 / 25.3 | 16.8 | 8.8 / 24 | 100 | 1.60 | – |
+| R=10 W=16 | fallback, pre-#385 | 1,725 | 4.40 / 24.3 | 17.2 | 10.5 / 123 | 100 | 1.61 | – |
+| R=10 W=16 | log + cache | 10,829 | 0.093 / 5.8 | 108 | 22.1 / 67 | 100 | 0.121 | 8 |
+| R=10 W=16 | log + cache, pre-#385 | 12,688 | 0.054 / 6.5 | 60.8 | 260 / 491 | 209 | 0.126 | 8 |
+| R=10 W=16 | log − cache | 5,776 | 1.07 / 5.9 | 57.7 | 20.0 / 48 | 100 | 0.331 | 8 |
+| R=100 W=1 | fallback | 2,666 [2,543–2,790] | 36.0 / 71 | 25.6 | 28.2 / 57 | 104 | 1.06 | – |
+| R=100 W=1 | fallback, pre-#385 | 2,414 [2,294–2,534] | 39.7 / 79 | 18.9 | 33.4 / 163 | 127 | 1.22 | – |
+| R=100 W=1 | log + cache | 15,169 | 2.90 / 10.7 | 17.9 | 54.0 / 114 | 846 | 0.073 | 44 |
+| R=100 W=1 | log + cache, pre-#385 | 13,874 [13,024–14,725] | 3.18 / 11.6 | 13.5 | 72.0 / 150 | 1,028 | 0.088 | 44 |
+| R=100 W=1 | log − cache | 8,222 | 10.0 / 23.9 | 19.0 | 51.6 / 99 | 434 | 0.225 | 44 |
+| R=100 W=16 | fallback | 2,566 | 37.3 / 74.5 | 25.6 | 28.2 / 57 | 100 | 1.07 | – |
+| R=100 W=16 | fallback, pre-#385 | 2,418 [2,249–2,586] | 39.8 / 80 | 24.2 | 83.4 / 299 | 100 | 1.20 | – |
+| R=100 W=16 | log + cache | 17,562 [17,063–18,061] | 1.74 / 25.8 | 95.2 | 171 / 237 | 184 | 0.071 | 44 |
+| R=100 W=16 | log + cache, pre-#385 | 21,124 | 1.27 / 26.7 | 38.0 | 419 / 692 | 555 | 0.071 | 44 |
+| R=100 W=16 | log − cache | 7,908 | 10.8 / 24.5 | 79.1 | 58.6 / 113 | 100 | 0.241 | 44 |
+| R=500 W=1 | fallback | 4,897 [4,636–5,158] | 101 / 158 | 16.0 | 61.8 / 102 | 307 | 0.554 | – |
+| R=500 W=1 | fallback, pre-#385 | 4,812 | 103 / 161 | 11.1 | 71.5 / 191 | 434 | 0.592 | – |
+| R=500 W=1 | log + cache | 26,718 | 8.77 / 30.8 | 7.8 | 130 / 202 | 3,425 | 0.040 | 100 |
+| R=500 W=1 | log + cache, pre-#385 | 27,323 | 8.53 / 29.7 | 6.8 | 142 / 232 | 4,026 | 0.042 | 100 |
+| R=500 W=1 | log − cache | 14,235 [12,964–15,506] | 33.4 / 55.6 | 13.7 | 73.5 / 122 | 1,039 | 0.121 | 100 |
+| R=500 W=16 | fallback | 5,340 | 92.9 / 143 | 53.4 | 56.2 / 95 | 100 | 0.501 | – |
+| R=500 W=16 | fallback, pre-#385 | 3,965 [3,703–4,228] | 126 / 181 | 37.0 | 440 / 780 | 108 | 0.655 | – |
+| R=500 W=16 | log + cache | 41,638 | 3.45 / 68.5 | 68.6 | 235 / 319 | 607 | 0.026 | 100 |
+| R=500 W=16 | log + cache, pre-#385 | 44,573 | 2.91 / 88.1 | 28.7 | 556 / 832 | 1,551 | 0.031 | 100 |
+| R=500 W=16 | log − cache | 12,766 | 38.3 / 63.7 | 125 | 128 / 185 | 102 | 0.142 | 100 |
+
+Connections per request (sum of both processes' pools; "read" is every
+checkout not made by a writer's save, so it includes inits):
+
+| cell | mechanism | read checkouts / read | read hold ms / read | write hold ms / save | pool wait ms / save | lock wait ms / save | gen CPU % (p1/p2) |
+|---|---|---|---|---|---|---|---|
+| R=10 W=16 | fallback | 2.00 | 5.72 | 9.5 | 0.01 | 0.15 | 40/39 |
+| R=10 W=16 | log + cache | 0.169 | 0.384 | 23.6 | 0.02 | 3.2 | 94/93 |
+| R=10 W=16 | log − cache | 1.00 | 1.31 | 20.8 | 0.01 | 0.59 | 68/69 |
+| R=100 W=16 | fallback | 1.38 | 7.63 | 15.4 | 13.5 | 0.55 | 39/39 |
+| R=100 W=16 | fallback, pre-#385 | 1.37 | 7.52 | 77.7 | 14.6 | 41.1 | 38/38 |
+| R=100 W=16 | log + cache | 0.097 | 0.298 | 155 | 12.9 | 116 | 93/95 |
+| R=100 W=16 | log − cache | 0.681 | 2.02 | 50.8 | 8.3 | 8.7 | 71/71 |
+| R=500 W=1 | fallback | 0.764 | 4.04 | 15.1 | 47.5 | 0.01 | 42/41 |
+| R=500 W=1 | log + cache | 0.077 | 0.710 | 116 | 11.8 | 0.01 | 104/83 |
+| R=500 W=1 | log − cache | 0.365 | 1.37 | 46.8 | 26.4 | 0.01 | 86/64 |
+| R=500 W=16 | fallback | 0.742 | 3.59 | 15.0 | 41.7 | 1.2 | 46/45 |
+| R=500 W=16 | fallback, pre-#385 | 0.739 | 1.51 | 381 | 54.3 | 352 | 41/40 |
+| R=500 W=16 | log + cache | 0.042 | 0.178 | 183 | 49.7 | 123 | 98/98 |
+| R=500 W=16 | log − cache | 0.350 | 0.658 | 92.6 | 35.3 | 65.4 | 73/73 |
+
+Every cell is in `ana-matrix.md`, with Postgres CPU per second, the save
+statement's own time per save (`pg_stat_statements`), and the wait profile.
+
+**One process**, as in the tables above (`matrix1/`, `ana-matrix1.md`), same
+cells, the fallback and the log with and without the cache; the generator
+ran at 69–72% of a core on the fallback, 96–111% without the cache and
+108–122% with it:
+
+| cell | fallback reads/s, write p50 ms, writes/s | log + cache | log − cache | before #385 (4a6cda5 fallback / 1124cbc cost + cache, the table above) |
+|---|---|---|---|---|
+| R=10 W=1 | 1,981, 8.0, 19.8 | 9,418, 13.2, 72.7 | 6,068, 16.2, 59.0 | 1,833, 10, 18.4 / 8,844, 20, 32.3 |
+| R=10 W=16 | 2,033, 7.8, 20.3 | 8,780, 14.0, 87.8 | 5,844, 18.1, 58.4 | 1,625, 14, 16.2 / 9,222, 311, 51.0 |
+| R=100 W=1 | 3,313, 24.5, 33.1 | 12,396, 60.8, 16.1 | 7,538, 74.7, 13.3 | 2,454, 34, 18.5 / 11,106, 86, 11.4 |
+| R=100 W=16 | 3,346, 24.2, 33.5 | 13,667, 230, 69.1 | 8,282, 97.0, 82.8 | 2,692, 137, 26.9 / 14,340, 526, 30.3 |
+| R=500 W=1 | 6,001, 52.3, 18.9 | 18,877, 211, 4.95 | 11,934, 132, 7.79 | 5,058, 71, 11.8 / 18,318, 225, 4.4 |
+| R=500 W=16 | 6,071, 52.6, 60.7 | 29,780, 304, 52.4 | 14,346, 153, 103 | 4,684, 454, 35.1 / 32,145, 630, 25.0 |
+
+### What #385 changed
+
+- **Writes on the fallback.** The save statement's own time
+  (`pg_stat_statements`, under load) fell from 12–31 ms to 0.40–0.57 ms per
+  save, 25–55×. With 16 writers the save lock queued behind it: lock wait
+  per save 41 → 0.55 ms (R = 100) and 352 → 1.2 ms (R = 500), write p50
+  83 → 28 ms and 440 → 56 ms, writes per second +6% and +44%. With one
+  writer, write p99 fell from 115–191 ms to 23–102 ms. In the one-process
+  cells, fallback write p50 is now 8–53 ms where it was 10–454 ms.
+- **Reads on the fallback.** Reads per second rose at R ≥ 100 (two
+  processes: +6% and +10% at R = 100, +2% and +35% at R = 500; one process,
+  against 4a6cda5 in the table above: +19–35%), and Postgres CPU per
+  read fell 6–24%, because the writes no longer burn a core and no longer
+  hold pooled connections while queued for the lock (writer hold per save
+  78–381 → 15 ms). At R = 10, unchanged within the spread.
+- **Writes with the log.** The log's own write cost did not change (next
+  section), but its writes were queued behind the same slow save: with 16
+  writers, log + cache write p50 260 → 22 ms (R = 10), 419 → 171 ms
+  (R = 100), 556 → 235 ms (R = 500), writes per second 1.8–2.5×.
+- **Reads with the log.** Unchanged in Postgres CPU per read; reads per
+  second within ±15%, lower where the faster writes take more of the
+  generator's loop (−15% at R = 10 W = 16, −17% at R = 100 W = 16; −7% to
+  +9% elsewhere).
+- **NOTIFY is not in the way.** In every cell, the mean number of backends
+  waiting on the database-wide lock a notifying commit takes
+  (`Lock:object`) was at most 0.007 (sampled every 100 ms); `COMMIT` took 0.002–0.004 ms per save
+  in `pg_stat_statements` on the log, against 0.03–0.12 on the fallback
+  (whose readers' transactions also commit).
+
+### The write regression: the writer's event loop
+
+The regression the previous section left open (write p50 up and writes per
+second down at R = 100 W = 16, R = 500 W = 1 and R = 500 W = 16 with the cost
+trigger and the cache, against the window trigger) is still there after
+#385, and it is the cache's, not the log's or `NOTIFY`'s. In the two-process
+matrix, log + cache against log − cache: write p50 171 vs 59 ms (R = 100
+W = 16), 130 vs 74 (R = 500 W = 1), 235 vs 128 (R = 500 W = 16). One
+process: 230 vs 97, 211 vs 132, 304 vs 153. Both NOTIFY on every append and
+heartbeat; only the cache differs.
+
+The split separates the database from the writer's process (`split.sh`,
+`ana-split.md`): 16 writers saving back to back in process 1 (with 16 light
+readers that poll every 100 ms, to pick write targets), and 500
+closed-loop readers either nowhere (*alone*), in a second process (*apart*)
+or in process 1 (*beside*). 30 s after 10 s warm-up, 2 reps.
+
+| setup | mechanism | writes/s | write p50 ms | reads/s | writer process CPU % | lock held by a backend idle in its transaction (share of samples holding it) |
+|---|---|---|---|---|---|---|
+| alone | fallback | 321 | 47.6 | 425 | 51 | 40% |
+| alone | log + cache | 436 [410–463] | 35.4 | 503 | 71 | 31% |
+| alone | log − cache | 458 [417–500] | 34.1 | 503 | 70 | 29% |
+| apart | fallback | 160 [153–168] | 98.3 | 5,902 | 30 (readers' 55) | 49% |
+| apart | log + cache | 226 [223–230] | 68.8 | 18,069 | 49 (readers' 98) | 47% |
+| apart | log − cache | 209 [196–223] | 75.1 | 14,883 | 46 (readers' 85) | 50% |
+| beside | fallback | 172 [165–180] | 92.0 | 6,886 | 78 | 53% |
+| beside | log + cache | **53.8** | **297** | 30,793 | **123** | **98%** |
+| beside | log − cache | 112 [109–116] | 141 | 15,637 | 120 | 66% |
+
+- **Apart, the cache costs writes nothing**: 226 writes/s at p50 69 ms with
+  it, 209 at 75 ms without; the readers' process is at 98% of a core with
+  the cache, so the database sees the cache's full effect, NOTIFY and
+  heartbeat included. Writes fall from alone to apart on every mechanism
+  because the container's 4 vCPU are shared by Postgres and both processes.
+- **Beside, the writes collapse with the cache** to a quarter of apart, and
+  the save lock is held 97–99% of the time by a backend *idle in its
+  transaction*: it has run the lock or the insert and waits for the writer's
+  next statement, which waits for the event loop the spinning readers hold.
+  On average 8.8 of the other writers wait on the lock (`Lock:advisory`). A save
+  holds the lock across two client round trips (lock → insert → `COMMIT`),
+  so every turn of a saturated loop is spent with the lock held.
+- So the cause is **the writers' own event loop**, saturated by readers
+  that the cache made free in Postgres: neither `NOTIFY` (no `Lock:object`
+  waits; apart unchanged) nor the heartbeat (below). Nor is it #385's: it
+  was observed before #385 (1124cbc, the table above) and persists after
+  it; #385 only shortened the save the lock protects. In a server the same happens
+  when one process both answers cached reads at a high rate and saves:
+  closed-loop readers with no think time are the extreme case; real
+  readers that poll or wait on a stream are not. Sending the lock, the
+  insert and `COMMIT` in one round trip would keep the lock inside
+  Postgres whatever the loop does (not done here; measurement only).
+
+### Write cost per shape after #385 (no readers)
+
+`writecost.ts`, W ∈ {1, 16}, 10 s per fact type, 2 reps; this checkout:
+fallback, log with no instance, each shape alone and all three at k ∈ {1,
+all}; pre-#385: fallback, no instance, all three at k ∈ {1, all}.
+Postgres CPU per save from `/proc`, means ± half range:
+
+| fact type | W | fallback saves/s, pre-#385 → after | Postgres CPU ms / save | save p50 ms |
+|---|---|---|---|---|
+| post | 1 | 403 → 367 | 1.42 → 1.55 | 2.3 → 2.5 |
+| deletion | 1 | 410 → 339 | 1.48 → 1.65 | 2.4 → 2.7 |
+| comment | 1 | **22 → 297** | **43.7 → 1.96** | **45.7 → 3.2** |
+| title | 1 | **23 → 302** | **41.2 → 1.92** | **43.4 → 3.1** |
+| post | 16 | 432 → 402 | 2.03 → 2.19 | 37.0 → 39.4 |
+| comment | 16 | **18 → 358** | **56.1 → 2.48** | **881 → 44.5** |
+| title | 16 | **25 → 343** | **38.9 → 2.55** | **644 → 45.9** |
+
+Facts with one predecessor (a post, a deletion) never took the scan and are
+unchanged within the spread (the 8–17% differences are the order of the two
+runs' noise; post saves/s varied ±46 between reps before). A comment or a
+title, two references, is 20× cheaper in CPU and 13× faster.
+
+The log's overhead, Δ Postgres CPU per relevant save against the fallback
+(W = 1):
+
+| shape | relevant save | c_S (k = 1) | per hit (k = all − k = 1) | before #385 (fix 3, above): c_S / per hit |
+|---|---|---|---|---|
+| posts of a site | post | 0.38 ±0.01 | 0.75 | 0.17 / 0.65 |
+| live posts | post | 0.22 ±0.04 | 0.53 | 0.21 / 0.69 |
+| live posts | deletion | 0.20 ±0.27 | 0.99 | 0.32 / 1.21 |
+| comments of a post | comment | −0.05 ±0.12 (/proc) | 1.02 (/proc) | 0.32 (model) / 0.9–1.1 (model) |
+| all three | post (2 appends) | 0.35 ±0.25 | 0.90 | – / 1.0 (0.50 per append) |
+| all three | deletion | 0.52 ±0.14 | 1.15 | – |
+| all three | comment | 0.17 ±0.19 | 0.80 | – |
+
+At pre-#385, in this session: all three at k = 1 / k = all, post 0.32 /
+1.15, deletion 0.25 / 1.98; comment unreadable (±1.7 ms against a 44 ms
+save). So **#385 did not change what the log adds to a save**: c_S
+0.2–0.4 ms and 0.5–1.0 ms per hit, as before within the spread. What changed
+is what it is added to: for a comment, the log's 1 ms per hit was 2% of the
+save and is now half of it. Comments are now measured from `/proc` directly
+instead of the per-statement model. With 16 writers, the save lock is still
+the queue: 402 posts/s on the fallback, `ana-writecost-head.md` has the
+rest.
+
+### Queue workers
+
+`run-queue.sh` at this checkout (`queue-worker/`, `ana-queue.md`), same
+protocol as [Workers polling queues](#workers-polling-queues-queue-workerts):
+two queues, 5 workers each polling both feeds every 5 minutes (compressed
+150×), 30 s measured, 2 reps; "cost trigger" is the default trigger with
+the cache after a 30 s settle. Per request (one feed page), means with the
+reps' range:
+
+| writes / queue | history | mechanism | checkouts / req | hold ms / req | occupancy mean / peak | Postgres CPU ms / req | logs ready |
+|---|---|---|---|---|---|---|---|
+| 1/h | 100 | fallback | 2.00 | 2.74 | 0.032 / 2 | 1.45 | – |
+| 1/h | 100 | log | 1.00 | 0.93 | 0.014 / 2 | 0.71 | 4 |
+| 1/h | 100 | cost trigger | 0.138 | 0.14 | 0.004 / 1 | 0.24 | 4 |
+| 1/h | 1,000 | fallback | 2.00 | 4.54 | 0.051 / 2 | 3.30 | – |
+| 1/h | 1,000 | cost trigger | 0.138 | 0.16 | 0.005 / 1 | 0.29 | 4 |
+| 1/h | 10,000 | fallback | 2.00 | 19.1 | 0.202 / 2–3 | 17.3 | – |
+| 1/h | 10,000 | log | 1.00 | 1.02 | 0.017 / 2 | 0.98 | 4 |
+| 1/h | 10,000 | cost trigger | 0.138 | 0.16 | 0.005 / 1 | 0.29 | 4 |
+| 1/h | 50,000 | fallback | 1.49 (1.35–1.62) | 40.9 | 0.423 / 3 | 39.8 | – |
+| 1/h | 50,000 | log | 1.00 | 0.95 | 0.015 / 2 | 1.30 | 4 |
+| 1/h | 50,000 | cost trigger | 0.113 | 0.14 | 0.005 / 1–2 | 0.36 | 4 |
+| 1/day | 10,000 | fallback | 2.00 | 17.8 | 0.172 / 2 | 16.0 | – |
+| 1/day | 10,000 | log + cache | **0** | **0** | **0 / 0** | 0.12 | 4 |
+| 1/day | 10,000 | cost trigger | **0** | **0** | **0 / 0** | 0.13 | 4 |
+| 1/day | 50,000 | fallback | 1.62 | 43.3 | 0.409 / 2 | 42.0 | – |
+| 1/day | 50,000 | log + cache | **0** | **0** | **0 / 0** | 0.15 | 4 |
+| 1/day | 50,000 | cost trigger | **0** | **0** | **0 / 0** | 0.27 | 4 |
+| 1/min | 10,000 | fallback | 1.92 | 16.4 | 0.339 / 3–4 | 16.5 | – |
+| 1/min | 10,000 | log | 0.99 | 0.83 | 0.112 / 4–5 | 2.99 | 4 |
+| 1/min | 10,000 | log + cache | 0.54 | 0.50 | 0.097 / 3–4 | 2.57 | 4 |
+| 1/min | 10,000 | cost trigger | 0.82 (0.50–1.14) | 0.76 | 0.087 / 3–4 | 2.35 | 4, 2 |
+| 1/min | 50,000 | fallback | 1.73 | 46.5 | 0.855 / 4 | 46.6 | – |
+| 1/min | 50,000 | log | 0.96 | 0.80 | 0.121 / 3–4 | 3.05 | 4 |
+| 1/min | 50,000 | log + cache | 0.53 | 0.50 | 0.103 / 3 | 2.60 | 4 |
+| 1/min | 50,000 | cost trigger | 0.45 | 0.48 | 0.109 / 4–6 | 2.43 | 4 |
+
+- **Unchanged by #385**, as expected: a queue's facts have one predecessor
+  each (an item its queue, a completion its item), so their saves never took
+  the scan. Every figure is within about 20% of the table above (the
+  fallback's hold at 50,000 items is 14–19% lower); at 1/min,
+  where writes dominate Postgres CPU, it is 10–30% lower on every mechanism
+  with a log (2.4–3.1 against 3.1–3.7 ms per request).
+- **Per worker-hour** at the real period (24 requests), writes 1/day: the
+  fallback holds connections 24 × 43 = 1.0 s at 50,000 items (0.43 s at
+  10,000, 0.11 s at 1,000, 0.07 s at 100) and costs about as much Postgres
+  CPU, in 39–48 checkouts; a log 23 ms in 24 checkouts; the cache none.
+- **The trigger's verdicts stand, with one borderline cell.** The cost
+  trigger logged all four instances in 15 of 16 runs: every history from 100
+  to 50,000 items, writes 1/day, 1/h and 1/min. In one rep at 10,000 items
+  and 1/min it logged both completions feeds (fallback read 41–51 ms) and
+  neither open-items feed, whose caught-up fallback read costs 1.7–1.9 ms;
+  their net savings (105–111 ms) exceeded their init estimates (34–39 ms),
+  so what refused them is the shape term: the first log of the open feed's
+  shape must also repay 0.3 ms per save of an item or a completion, about
+  290 such saves in that window. That is the rule working as written on a
+  marginal instance (inferred from the trigger's state; the other rep
+  logged them with a surplus 3× larger). Its connections show it: 0.82
+  checkouts per request against 0.45–0.54 where both feeds were logged.
+- The trigger's rows with one worker per queue (every 5 minutes, logged;
+  once an hour, left alone) were not rerun; nothing in them depends on the
+  save path.
+
+### Listener and heartbeat
+
+`heartbeat.ts` (`heartbeat.csv`), one process: 10 logged instances (or the
+fallback), 45 s idle, then 45 s with one writer saving 20 posts/s into the
+logged sites, 2 reps. The listening backend's CPU is read from `/proc`
+(10 ms ticks).
+
+| mechanism | client backends | idle: Postgres CPU ms/s (cluster) | idle: listener ms/s | 20 writes/s: Postgres CPU ms / write | listener ms / write |
+|---|---|---|---|---|---|
+| fallback | 1 | 0.22 | – | 2.79–2.88 | – |
+| log + cache | 2 | 0.44–0.67 | 0.22 | 4.27–4.47 | 0.10–0.11 |
+| log − cache | 2 | 1.11–1.33 | 0.22 | 4.00–4.17 | 0.10 |
+
+- **Connections**: one per process, outside the pool, from the first ready
+  log, whether or not the cache is on.
+- **Idle**: the heartbeat's `SELECT 1` once a second costs the listening
+  backend ≤ 0.2 ms of CPU per second (one 10 ms tick in 45 s), about 0.02%
+  of a core; the cluster's idle CPU is within about 1 ms/s of the
+  fallback's (0.44–1.33 against 0.22 ms/s: /proc's resolution over 45 s,
+  and background work such as the trigger's sweep).
+- **Under load**: each listening backend spends about 0.1 ms of CPU per
+  notification it delivers, i.e. per append in *any* process, on top of the
+  writer's own cost; N processes add 0.1·N ms per landing write. In the
+  matrix the two listeners took 2–14 ms/s together (0.1–0.15 ms per
+  write per listener). The extra ~1.3 ms per write of the log rows over the
+  fallback here is the append itself (every save lands; per hit above).
+
+### Revised decision rule
+
+Let r be an instance's reads per second, w its landing writes per second, h
+its history, and s, a, c_S the read saving, the per-hit cost and the shape
+cost. After #385 the log's write costs are unchanged in absolute terms, the
+fallback's reads are unchanged, and the fallback's writes are cheaper, so
+the rule changes only where the writes were the cost.
+
+- **CPU.** s ≈ 0.48 [0.42, 0.56] ms per read on ~50-tuple instances (the
+  rate sweep; the read path did not change, and matrix read statement time
+  per read on the fallback, 1.15–1.48 ms at R ≤ 100, agrees with the tables
+  above); larger histories save more, linearly in the tuples a fallback
+  read walks (0.99 ms at ~360 tuples; 17–49 ms for the queue's completions
+  feed at 10,000–50,000 items). a ≈ 0.5–1.0 ms per landing write, c_S ≈
+  0.2–0.4 ms per relevant save. An instance pays in CPU when
+  r · s > w · a + init/horizon: at ~50 tuples, **r ≥ 1.7 [1.1, 2.4] w**
+  (was 1.4 [0.8, 2.2]: a is the same within the spread, now measured from
+  /proc for comments too), plus the init's ~13 reads. A shape pays when its logged instances serve at least
+  ρ_S ≈ 0.5–0.8 reads per relevant save (upper bounds 1.6).
+- **Connections.** Per read, the fallback checks out 1.4–2 connections
+  (0.74 where 500 readers coalesce) and holds them 3.6–7.6 ms; the log
+  without the cache 0.35–1.0 and 0.7–2.3 ms; with the cache 0.04–0.17 and
+  0.18–0.73 ms. A landing write adds its append to the save's own
+  connection (`afterSave`, W = 1: no new
+  checkout; 1.3–2.0 ms more than at k = 1 in the write-cost runs). In connection time an instance pays when r · (f − l) >
+  w · 2 ms, f and l its fallback and log hold per read: about **r ≥ 0.5 w**
+  for the blog shapes, and for any instance whose fallback read walks a
+  long history (a queue's completions feed: f = 17–49 ms) at r ≥ 0.04–0.12 w.
+  Plus one connection per process for the listener.
+- **Demand.** The trigger's verdicts (6 h horizon, init repaid by observed
+  saving) are unchanged: it logs every queue feed polled by five-minute
+  workers from 100 items up, at writes from 1/day to 1/min, and leaves a
+  marginal instance (a 2 ms empty read under 1/min writes) to the shape
+  term. After #385 a landing write costs the fallback ~2 ms of Postgres CPU
+  for every fact type, so the log's ~1 ms per hit is now a visible fraction
+  of a save; the trigger's `hitCostMs` 1 matches the measured 0.5–1.0.
+- **The cache under write load.** The cache answers a caught-up read with
+  no connection, which is the whole of the connection saving for pollers.
+  It makes a process's own readers CPU-bound; where one process both serves
+  closed-loop readers and saves, writes queue on the save lock behind the
+  process's own event loop. Under 4 vCPU this cost up to half the write
+  throughput at 16 writers. It does not change the verdict for pollers
+  (queue workers, streams) and is cured by putting the save lock, insert
+  and commit in one round trip, or by not co-locating saturating readers
+  with writers.
+- **Where the fallback is enough.** An instance read less than about once
+  per init cost's worth of reads in the horizon (an hourly reader at any
+  history measured), or whose writes land at more than r/2: the fallback is
+  cheaper in CPU and, after #385, its writes are as fast as the log's.
+
+### Not measured
+
+- The rate sweep (Postgres CPU per read against read rate, and the init
+  cost) was not rerun; the read path did not change, and the matrix's
+  read-side figures agree with it.
+- The blog-worker campaign on streams (`run-worker.sh`) was not run; the
+  queue workers cover long-polling, and the earlier partial campaign showed
+  equal Postgres CPU per landing write on both mechanisms.
+- Two-process correctness (`check-logs.ts`) was not repeated; the
+  correctness audit covers the merged code.
+- Hot-instance throughput (`--hot`) was not rerun.

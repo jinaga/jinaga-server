@@ -1,0 +1,129 @@
+run 2026-12-22T19-09-42-600Z_matrix_log_R500_W0_log-nocache_apart_rep2: 100 instances, warm-up 10s, measure 30s
+{
+ "run_id": "2026-12-22T19-09-42-600Z_matrix_log_R500_W0_log-nocache_apart_rep2",
+ "timestamp": "2026-12-22T19:10:22.957Z",
+ "mode": "matrix",
+ "mechanism": "log",
+ "readers": 500,
+ "writers": 0,
+ "label": "log-nocache_apart_rep2",
+ "rates": "",
+ "pool": 20,
+ "duration_s": 30,
+ "warmup_s": 10,
+ "ratio": 100,
+ "coalesce": 1,
+ "churn": 0.02,
+ "poll_ms": 0,
+ "instances": 100,
+ "log_init_reads": "",
+ "log_window_ms": "",
+ "log_evict_reads": "",
+ "log_trigger": "{}",
+ "client_reads": 405851,
+ "store_reads": 90551,
+ "reads_per_s": 13525.6,
+ "writes": 0,
+ "writes_per_s": 0,
+ "achieved_ratio": 405851,
+ "read_errors": 0,
+ "write_errors": 0,
+ "tuples_returned": 2800129,
+ "empty_pages": 303923,
+ "read_p50_ms": 32.794,
+ "read_p95_ms": 47.689,
+ "read_p99_ms": 56.397,
+ "read_max_ms": 85.832,
+ "read_mean_ms": 33.504,
+ "write_p50_ms": "",
+ "write_p95_ms": "",
+ "write_p99_ms": "",
+ "write_max_ms": "",
+ "pg_cpu_s": 54.89,
+ "pg_cpu_ms_per_read": 0.1352,
+ "loadgen_cpu_s": 25.06,
+ "loadgen_cpu_pct": 83.5,
+ "eventloop_p99_ms": 22.15,
+ "db_blks_read": 41,
+ "db_blks_hit": 3488288,
+ "db_tup_returned": 2618295,
+ "db_tup_fetched": 2191627,
+ "db_xact_commit": 152012,
+ "pss_calls": 202352,
+ "pss_exec_ms": 392869.7,
+ "pss_plan_ms": 0,
+ "pss_blks_hit": 3356885,
+ "pss_blks_read": 39,
+ "pss_rows": 1980296,
+ "log_inits": 0,
+ "log_inits_total": 114,
+ "log_init_failed": 0,
+ "log_evictions": 0,
+ "log_ready_instances": 114,
+ "log_reads": 90535,
+ "log_fallback_reads": 0,
+ "log_appended": 0,
+ "log_removed": 0,
+ "log_init_ms_total": 23795.6,
+ "log_init_ms_max": 322,
+ "log_init_ms_window": 0,
+ "log_backfilled_total": 6840,
+ "log_pin_pg_cpu_s": "",
+ "log_backfilled_window": 0,
+ "write_conns_per_save": 0,
+ "write_pool_wait_ms_per_save": 0,
+ "aftersave_ms_per_save": 0,
+ "aftersave_conns_per_save": 0,
+ "aftersave_pool_wait_ms_per_save": 0,
+ "log_rel_bytes": 12550144,
+ "log_rels": "feed_log_instance=303104;feed_log_reservation=16384;feed_log_shape=32768;feed_log_tuple=12197888",
+ "db_bytes": 144769551,
+ "cache": 0,
+ "read_checkouts": 90516,
+ "read_hold_ms": 599424.7,
+ "read_pool_wait_ms": 2476216,
+ "write_checkouts": 0,
+ "write_hold_ms": 0,
+ "write_pool_wait_ms": 0,
+ "read_checkouts_per_read": 0.223,
+ "read_hold_ms_per_read": 1.477,
+ "write_hold_ms_per_save": 0,
+ "conns_held_mean": 19.97,
+ "conns_held_max": 20,
+ "listeners": 2,
+ "listener_cpu_ms": 370,
+ "pss_commit_calls": 11127,
+ "pss_commit_ms": 12.9,
+ "pss_save_calls": 5842,
+ "pss_save_ms": 2104,
+ "pss_append_calls": 5285,
+ "pss_append_ms": 962.1,
+ "pss_lock_calls": 5841,
+ "pss_lock_ms": 378637.3,
+ "wait_samples": "",
+ "waits": "",
+ "top_statement": "SELECT pg_advisory_xact_lock($1::integer, hashtext(lower($2::text)))",
+ "error_sample": ""
+}
+[log] instances by status: {"ready":114}; harness feed instances: 133
+[log] sitePosts #0: log
+[log] siteLivePosts #1: log,log
+[log] postComments #2: log
+[log] sitePosts #3: log
+[log] siteLivePosts #4: log,log
+[log] postComments #5: log
+[log] sitePosts #42: fallback
+[log] sitePosts #45: fallback
+[log] postComments #50: fallback
+[log] sitePosts #51: fallback
+[log] postComments #56: fallback
+[log] siteLivePosts #58: fallback,fallback
+[log] postComments #59: fallback
+[log] siteLivePosts #64: fallback,fallback
+[log] siteLivePosts #70: fallback,fallback
+[log] siteLivePosts #76: fallback,fallback
+[log] postComments #77: fallback
+[log] sitePosts #84: fallback
+[log] sitePosts #90: fallback
+[log] sitePosts #96: fallback
+[log] postComments #98: fallback

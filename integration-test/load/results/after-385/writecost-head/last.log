@@ -1,0 +1,9 @@
+pinned 20900 feed instances (sitePosts+postComments+siteLivePosts, k=all) in 18.2 s
+W=1 title: 3630 saves, p50 2.589 ms, pg 1.6556 ms/save, afterSave 0.1493 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=1 post: 2323 saves, p50 4.038 ms, pg 2.3418 ms/save, afterSave 1.9095 ms (lookup 0.1765, inverse 0.2903, reserve/insert/resolve //, append 0.997)
+W=1 comment: 2583 saves, p50 3.569 ms, pg 2.2648 ms/save, afterSave 1.4024 ms (lookup 0.1602, inverse 0.1589, reserve/insert/resolve //, append 0.7315)
+W=1 deletion: 2292 saves, p50 4.153 ms, pg 2.5698 ms/save, afterSave 2.3004 ms (lookup 0.1522, inverse 0.2773, reserve/insert/resolve //, append 0.7606)
+W=16 title: 4698 saves, p50 33.864 ms, pg 2.0519 ms/save, afterSave 0.202 ms (lookup 0, inverse 0, reserve/insert/resolve //, append 0)
+W=16 post: 5800 saves, p50 27.128 ms, pg 2.6086 ms/save, afterSave 2.0509 ms (lookup 0.1902, inverse 0.3427, reserve/insert/resolve //, append 1.0743)
+W=16 comment: 5145 saves, p50 30.66 ms, pg 2.5326 ms/save, afterSave 1.3474 ms (lookup 0.1734, inverse 0.1993, reserve/insert/resolve //, append 0.6301)
+W=16 deletion: 5640 saves, p50 27.167 ms, pg 3.0727 ms/save, afterSave 3.4684 ms (lookup 0.2215, inverse 0.4893, reserve/insert/resolve //, append 1.1761)

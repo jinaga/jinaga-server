@@ -63,6 +63,16 @@ const O = {
     writeSeed: opt(["--write-seed"], ""),
     out: opt(["--out"], `${__dirname}/results`),
     label: opt(["--label"], ""),
+    // The watermark cache (checkouts that have one): 1 on, 0 off. Off, the
+    // log still notifies on append and its listener still heartbeats.
+    cache: opt(["--cache"], "1") !== "0",
+    // Sample pg_stat_activity every this many ms in the measured window (0: off).
+    sampleWaitsMs: num(["--sample-waits-ms"], 0),
+    // Also count backends idle in a transaction (waiting on their client).
+    sampleIdleInTxn: opt(["--sample-idle-in-txn"], "0") === "1",
+    // Writers save back to back instead of one per --ratio reads (a
+    // diagnostic: closed-loop writers beside readers of another process).
+    ungated: opt(["--ungated"], "0") === "1",
 };
 
 // ---------------------------------------------------------------- state
@@ -99,13 +109,45 @@ const metrics = {
 // is wrapped and attributed to the writer through async context.
 const writerContext = new AsyncLocalStorage<boolean>();
 const writePool = { acquisitions: 0, waitMs: 0 };
+// Every checkout, by who asked (a writer's save, or anything else: reads,
+// inits, sweeps), with the time it was held until release, and the most
+// connections held at once.
+const blankUse = () => ({ checkouts: 0, waitMs: 0, holdMs: 0 });
+const poolUse = { write: blankUse(), read: blankUse() };
+let held = 0, heldMax = 0, heldIntegral = 0, heldSince = 0;
+function heldChange(delta: number) {
+    const now = performance.now();
+    if (measuring) heldIntegral += held * (now - heldSince);
+    heldSince = now;
+    held += delta;
+    if (measuring) heldMax = Math.max(heldMax, held);
+}
 function instrumentPool(pool: Pool) {
     const connect = pool.connect.bind(pool) as (...a: any[]) => any;
     (pool as any).connect = (...args: any[]) => {
-        if (args.length > 0 || !writerContext.getStore()) return connect(...args);
+        if (args.length > 0) return connect(...args);
+        const writer = !!writerContext.getStore();
         const t0 = performance.now();
         return (connect() as Promise<any>).then(client => {
-            if (measuring) { writePool.acquisitions++; writePool.waitMs += performance.now() - t0; }
+            const t1 = performance.now();
+            const counted = measuring;
+            const use = writer ? poolUse.write : poolUse.read;
+            if (counted) {
+                use.checkouts++; use.waitMs += t1 - t0;
+                if (writer) { writePool.acquisitions++; writePool.waitMs += t1 - t0; }
+            }
+            heldChange(+1);
+            const release = client.release;
+            let released = false;
+            client.release = function (...a: any[]) {
+                if (!released) {
+                    released = true;
+                    heldChange(-1);
+                    if (counted) use.holdMs += performance.now() - t1;
+                }
+                client.release = release;
+                return release.apply(client, a);
+            };
             return client;
         });
     };
@@ -257,7 +299,7 @@ function writeFor(inst: Instance | null) {
 
 async function writerLoop(pickTarget: () => Instance | null) {
     while (!stopped) {
-        if (!await gate.take()) break;
+        if (O.ungated ? stopped : !await gate.take()) break;
         const inst = pickTarget();
         const record = writeFor(inst);
         const t0 = performance.now();
@@ -364,8 +406,14 @@ async function statementStats(admin: Client) {
         WHERE d.datname = current_database() AND s.query NOT ILIKE '%pg_stat_statements%'
         ORDER BY s.total_exec_time DESC`);
     const sum = (k: string) => rows.reduce((a, r) => a + Number(r[k]), 0);
+    const where = (re: RegExp, k: string) => rows.filter(r => re.test(r.query)).reduce((a, r) => a + Number(r[k]), 0);
+    const COMMIT = /^\s*COMMIT/i, SAVE = /inserted_fact/, APPEND = /INSERT INTO \S*feed_log_tuple/, LOCK = /pg_advisory/i;
     return {
-        top: rows.slice(0, 10),
+        top: rows.slice(0, 25),
+        commitCalls: where(COMMIT, "calls"), commitMs: where(COMMIT, "total_exec_time"),
+        saveCalls: where(SAVE, "calls"), saveMs: where(SAVE, "total_exec_time"),
+        appendCalls: where(APPEND, "calls"), appendMs: where(APPEND, "total_exec_time"),
+        lockCalls: where(LOCK, "calls"), lockMs: where(LOCK, "total_exec_time"),
         calls: sum("calls"), execMs: sum("total_exec_time"), planMs: sum("total_plan_time"),
         rows: sum("rows"), blksHit: sum("shared_blks_hit"), blksRead: sum("shared_blks_read"),
     };
@@ -383,6 +431,65 @@ async function relationSizes(admin: Client, patterns: string[]) {
         detail: rows.map(r => `${r.relname}=${r.bytes}`).join(";"),
         dbBytes: Number(db.rows[0].bytes),
     };
+}
+
+/**
+ * What active backends of the load database are doing, sampled: counts by
+ * wait event (or "cpu" when not waiting) and statement kind. A commit that
+ * NOTIFYs takes a database-wide lock (Lock:object); the save lock is an
+ * advisory lock (Lock:advisory).
+ */
+function startWaitSampler(admin: Client, everyMs: number) {
+    const counts = new Map<string, number>();
+    let samples = 0, stop = false;
+    const kind = (q: string) => /^\s*COMMIT/i.test(q) ? "commit"
+        : /feed_log_tuple|feed_log_instance/.test(q) ? (/INSERT|UPDATE|DELETE/i.test(q) ? "log-write" : "log-read")
+            : /INSERT INTO\s+\S*fact\b|inserted_fact/i.test(q) ? "save"
+                : /pg_advisory/i.test(q) ? "save-lock"
+                    : /^\s*SELECT\s+1\s*$/i.test(q) ? "heartbeat"
+                        : /^\s*(BEGIN|ROLLBACK)/i.test(q) ? "txn" : "other";
+    const loop = (async () => {
+        while (!stop) {
+            const t = performance.now();
+            try {
+                const { rows } = await admin.query(`SELECT state, wait_event_type, wait_event, query FROM pg_stat_activity
+                    WHERE datname = current_database() AND pid <> pg_backend_pid()
+                      AND (state = 'active' OR ($1 AND state = 'idle in transaction'))`, [O.sampleIdleInTxn]);
+                samples++;
+                for (const r of rows) {
+                    // Idle in a transaction: the backend waits for the client's
+                    // next statement, holding whatever locks it took.
+                    const k = r.state !== "active" ? `${kind(r.query ?? "")}@idle-in-txn`
+                        : `${kind(r.query ?? "")}@${r.wait_event_type ? `${r.wait_event_type}:${r.wait_event}` : "cpu"}`;
+                    counts.set(k, (counts.get(k) ?? 0) + 1);
+                }
+            } catch { /* keep sampling */ }
+            await sleep(Math.max(0, everyMs - (performance.now() - t)));
+        }
+    })();
+    return async () => {
+        stop = true; await loop;
+        const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+        return { samples, text: top.map(([k, v]) => `${k}=${(v / Math.max(1, samples)).toFixed(3)}`).join(";") };
+    };
+}
+
+/** CPU seconds of the backends that hold a LISTEN (the feed log's listeners). */
+async function listenerPids(admin: Client): Promise<number[]> {
+    const { rows } = await admin.query(`SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND (query ILIKE 'LISTEN%' OR query = 'SELECT 1') AND pid <> pg_backend_pid()`);
+    return rows.map(r => Number(r.pid));
+}
+function pidCpuSeconds(pids: number[]): number {
+    let ticks = 0;
+    for (const pid of pids) {
+        try {
+            const f = readFileSync(`/proc/${pid}/stat`, "utf8");
+            const rest = f.slice(f.lastIndexOf(")") + 2).split(" ");
+            ticks += Number(rest[11]) + Number(rest[12]);
+        } catch { /* exited */ }
+    }
+    return ticks / 100;
 }
 
 // ---------------------------------------------------------------- CSV
@@ -434,6 +541,11 @@ async function main() {
         throw e;
     }
 
+    {
+        const controller: any = (mech.store as any).feedLogController;
+        if (controller && typeof controller.setWatermarkCache === "function") controller.setWatermarkCache(O.cache);
+        else if (!O.cache && O.mechanism !== "fallback") { console.error("this checkout has no watermark cache to turn off"); process.exit(3); }
+    }
     const instances = O.mode === "sweep" ? sweepInstances() : matrixInstances();
     let pinPgCpuS = 0;
     if (O.mechanism === "log-forced") {
@@ -514,17 +626,27 @@ async function main() {
     const log0 = mech.stats();
     const pgCpu0 = postgresCpuSeconds();
     const cpu0 = process.cpuUsage();
+    const listeners0 = await listenerPids(admin);
+    const listenerCpu0 = pidCpuSeconds(listeners0);
+    const samplerClient = O.sampleWaitsMs > 0 ? new Client({ connectionString: ADMIN_URI }) : null;
+    if (samplerClient) await samplerClient.connect();
+    const sampler = samplerClient ? startWaitSampler(samplerClient, O.sampleWaitsMs) : null;
     const t0 = performance.now();
+    heldChange(0);
     measuring = true;
 
     await sleep(O.duration * 1000);
 
+    heldChange(0);
     measuring = false;
     const elapsed = (performance.now() - t0) / 1000;
+    const listenerCpu = pidCpuSeconds(listeners0) - listenerCpu0;
     const cpu1 = process.cpuUsage(cpu0);
     const pgCpu = postgresCpuSeconds() - pgCpu0;
     eld.disable();
     const log1 = mech.stats();
+    const waits = sampler ? await sampler() : null;
+    if (samplerClient) await samplerClient.end();
     const pss = await statementStats(admin);
     const rel = await relationSizes(admin, mech.logTablePatterns);
 
@@ -582,6 +704,19 @@ async function main() {
         aftersave_conns_per_save: d("afterSaves") === "" ? "" : round(Number(d("afterSaveAcquisitions")) / Math.max(1, Number(d("afterSaves"))), 3),
         aftersave_pool_wait_ms_per_save: d("afterSaves") === "" ? "" : round(Number(d("afterSavePoolWaitMs")) / Math.max(1, Number(d("afterSaves"))), 3),
         log_rel_bytes: rel.total, log_rels: rel.detail, db_bytes: rel.dbBytes,
+        cache: O.mechanism === "fallback" ? "" : O.cache ? 1 : 0,
+        read_checkouts: poolUse.read.checkouts, read_hold_ms: round(poolUse.read.holdMs, 1), read_pool_wait_ms: round(poolUse.read.waitMs, 1),
+        write_checkouts: poolUse.write.checkouts, write_hold_ms: round(poolUse.write.holdMs, 1), write_pool_wait_ms: round(poolUse.write.waitMs, 1),
+        read_checkouts_per_read: round(poolUse.read.checkouts / Math.max(1, metrics.clientReads), 4),
+        read_hold_ms_per_read: round(poolUse.read.holdMs / Math.max(1, metrics.clientReads), 4),
+        write_hold_ms_per_save: round(poolUse.write.holdMs / Math.max(1, metrics.writes), 3),
+        conns_held_mean: round(heldIntegral / (elapsed * 1000), 2), conns_held_max: heldMax,
+        listeners: listeners0.length, listener_cpu_ms: round(listenerCpu * 1000, 1),
+        pss_commit_calls: pss.commitCalls, pss_commit_ms: round(pss.commitMs, 1),
+        pss_save_calls: pss.saveCalls, pss_save_ms: round(pss.saveMs, 1),
+        pss_append_calls: pss.appendCalls, pss_append_ms: round(pss.appendMs, 1),
+        pss_lock_calls: pss.lockCalls, pss_lock_ms: round(pss.lockMs, 1),
+        wait_samples: waits ? waits.samples : "", waits: waits ? waits.text : "",
         top_statement: pss.top[0] ? String(pss.top[0].query).slice(0, 160) : "",
         error_sample: errorSamples[0] ?? "",
     };

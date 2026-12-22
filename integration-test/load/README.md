@@ -24,6 +24,8 @@ write), with the feed log off (`fallback`) and on (`log`, `log-forced`).
 | `queue-seed.sh` / `queue-seed.ts` | Adds all-completed queues to the blog seed (by default 10 of 100 items, 5 of 1,000, 2 of 10,000 and 2 of 50,000; 252k facts) and templates `loadtest_queue`. `LOAD_TEMPLATE=loadtest_queue ./reset.sh` restores it. |
 | `queue-bench.ts` | One read at a time, per queue size and feed: a caught-up reader's empty read, a read from the empty bookmark, a new reader's catch-up, and (log) the init; checkouts, hold time, statement time and buffers per read. `results/queue/bench.csv`. |
 | `queue-worker.ts` / `run-queue.sh` / `ana-queue.py` | Workers polling queues through `GET /jinaga/feeds/:hash` every 5 minutes (compressed), starting caught up, completing what they find; a producer adds items at 1/day, 1/h or 1/min per queue. Per request: pool checkouts and hold time, mean and peak connections held, Postgres CPU and statement time. `results/queue-worker/runs.csv`. |
+| `heartbeat.ts` | The feed log's listener and heartbeat: Postgres CPU of the cluster and of the listening backend, and client backends, idle and with one writer at `--rate` posts/s into `--pinned` logged sites; `results/after-385/heartbeat/heartbeat.csv`. |
+| `results/after-385/` | The remeasurement after jinaga-server#385: `campaign.sh` (two-process matrix `matrix.sh`, one-process `matrix1`, `split.sh`, `heartbeat.sh`, `writecost.sh`, the queue campaign), `ana.py` and the analyzers' output (`ana-*.md`). |
 | `RESULTS.md` | The measurements of December 2026 and what they show. Runs after the write-path fixes are in `results/after-fixes-1-2/`; `results/before-fixes-pool-probe/` holds matrix runs of the code before them (commit 2874141) with the pool counters. The shared shape set and one connection per save: `results/shared-shapes/`, with the code before it (826d44f) rerun in the same session in `results/shared-shapes-baseline/`. The append in one transaction: `results/one-transaction/` (`campaign.sh`, `ana.py`, `cmp.py`), with 8fec256 rerun in `results/one-transaction-baseline/`. |
 
 The data directory is not under the scratchpad because `/tmp/claude-0` is
@@ -99,6 +101,15 @@ whose API the adapter cannot find exits 3 instead of running the fallback.
 LOAD_TEMPLATE=loadtest_queue ./reset.sh && npx ts-node --transpile-only queue-bench.ts --mechanism log-cache
 ./run-queue.sh                   # the queue-worker campaign (~70 min); REPS, DURATION
 ```
+
+`run.ts` also takes `--cache 0|1` (the watermark cache; off, the log still
+notifies and heartbeats), `--sample-waits-ms N` (sample `pg_stat_activity` by
+statement kind and wait event; `--sample-idle-in-txn 1` adds backends idle in
+a transaction), and `--ungated 1` (writers back to back). Its rows add every
+pool checkout and hold time (`read_*`, `write_*`, `conns_held_*`), the
+listening backends' CPU (`listener_cpu_ms`), `pg_stat_statements` sums for
+the save lock, the save statement, the append and `COMMIT` (`pss_lock_*`,
+`pss_save_*`, `pss_append_*`, `pss_commit_*`) and the wait profile (`waits`).
 
 Defaults: 60 s measured after 15 s warm-up, pool 20 (`--pool`; the server's
 default is 10 via `POSTGRES_POOL_MAX`).
