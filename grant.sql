@@ -33,5 +33,4 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.bookmark TO :app_user;
 GRANT SELECT,INSERT ON TABLE public.content TO :app_user;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.feed_log_instance TO :app_user;
 GRANT SELECT, USAGE ON SEQUENCE feed_log_instance_instance_id_seq TO :app_user;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.feed_log_reservation TO :app_user;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.feed_log_tuple TO :app_user;

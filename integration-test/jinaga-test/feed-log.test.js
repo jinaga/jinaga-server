@@ -744,7 +744,7 @@ describe("feed log", () => {
 
     async function instanceRow(feed, start) {
         const { rows } = await pool.query(
-            `SELECT instance_id, generation, state, next_position, watermark FROM public.feed_log_instance
+            `SELECT instance_id, generation, state, watermark FROM public.feed_log_instance
              WHERE specification = $1 AND givens->0->>'hash' = $2`,
             [describe_(feed), start[0].hash]);
         return rows[0];
@@ -760,6 +760,21 @@ describe("feed log", () => {
 
     function synthetic(i) {
         return { hashes: [`p${i}`, `t${i}`], factBookmark: [2 * i + 1, 2 * i] };
+    }
+
+    // Explicit synchronization: wait until this many sessions wait for a lock.
+    async function lockWaiters(n) {
+        for (let polls = 0; polls < 100000; polls++) {
+            // On the shared pool, not on a test's blocking client: inside its
+            // transaction, pg_stat_activity would answer from one snapshot.
+            const { rows } = await pool.query(
+                `SELECT count(*) AS n FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+            if (Number(rows[0].n) >= n) {
+                return;
+            }
+        }
+        throw new Error(`Fewer than ${n} sessions ever waited for a lock.`);
     }
 
     it("keeps positions dense, 1 to W, through concurrent appends that share tuples", async () => {
@@ -809,49 +824,50 @@ describe("feed log", () => {
         expect(Number((await instanceRow(excludingFeed, start)).watermark)).toBe(2);
     });
 
-    it("does not append behind rows a stranded reservation left above the watermark", async () => {
-        // A writer of #158's three transactions reserved positions 1 to 101,
-        // inserted 100 tuples at 2 to 101 (position 1 a duplicate, so
-        // empty), committed, and crashed before it resolved: W is still 0.
-        const { site, start } = await newSite(logStore);
+    it("appends a tuple that one batch names twice at one position", async () => {
+        const { start } = await newSite(logStore);
         expect(await logStore.feedLogController.force(excludingFeed, start, "log")).toBe(true);
-        const { instance_id: instanceId, generation } = await instanceRow(excludingFeed, start);
-        for (let i = 0; i < 100; i++) {
-            const post = new Post(site, `stranded-${i}`);
-            // The store with no log: these saves append nothing.
-            await fallbackStore.save([...envelopes(post), ...envelopes(new Title(post, `stranded-${i}`))]);
-        }
-        const strandedTuples = [...await fullRead(fallbackStore, excludingFeed, start)];
-        expect(strandedTuples.length).toBe(100);
-        await pool.query(
-            `INSERT INTO public.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark)
-             SELECT $1, $2, 1 + ordinality, string_to_array(key, ','), ARRAY[0]
-             FROM unnest($3::text[]) WITH ORDINALITY AS u(key, ordinality)`,
-            [instanceId, generation, strandedTuples]);
-        await pool.query(
-            `INSERT INTO public.feed_log_reservation (instance_id, generation, first_position, last_position, status)
-             VALUES ($1, $2, 1, 101, 'committed')`,
-            [instanceId, generation]);
-        await pool.query(`UPDATE public.feed_log_instance SET next_position = 102 WHERE instance_id = $1`, [instanceId]);
+        const { instance_id: instanceId } = await instanceRow(excludingFeed, start);
+        const log = logStore.feedLogController;
 
-        // Saves that land in the instance, by the append in one transaction.
-        const save = async label => {
-            const post = new Post(site, label);
-            await logStore.save([...envelopes(post), ...envelopes(new Title(post, label))]);
-        };
-        for (let i = 0; i < 51; i++) {
-            await save(`merged-${i}`);
-        }
-        const first = await drain(logStore, excludingFeed, start, "");
-        for (let i = 0; i < 60; i++) {
-            await save(`later-${i}`);
-        }
-        const rest = await drain(logStore, excludingFeed, start, first.bookmark);
-        const delivered = new Set([...first.delivered, ...rest.delivered]);
+        await log.append([{ instanceId, tuples: [synthetic(1), synthetic(2), synthetic(1)] }], log.host.connectionFactory);
 
-        const expected = await fullRead(fallbackStore, excludingFeed, start);
-        expect(expected.size).toBe(211);
-        expect(sorted(delivered)).toEqual(sorted(expected));
+        expect(await positionsOf(instanceId)).toEqual([
+            { position: 1, key: synthetic(1).hashes.join(",") },
+            { position: 2, key: synthetic(2).hashes.join(",") }
+        ]);
+        expect(Number((await instanceRow(excludingFeed, start)).watermark)).toBe(2);
+    });
+
+    it("writes nothing to a log evicted before an append or a removal takes its lock", async () => {
+        // An eviction that commits between a save's lookup of the instance
+        // and its append or removal: the writer finds the row evicted once it
+        // holds the lock, and leaves the log alone.
+        const { site, start } = await newSite(logStore);
+        const posts = [0, 1, 2].map(i => new Post(site, `evicted-${i}`));
+        for (const post of posts) {
+            await logStore.save([...envelopes(post), ...envelopes(new Title(post, post.createdAt))]);
+        }
+        const log = logStore.feedLogController;
+        expect(await log.force(excludingFeed, start, "log")).toBe(true);
+        const { instance_id: instanceId } = await instanceRow(excludingFeed, start);
+        await log.force(excludingFeed, start, "fallback");
+        const evicted = await instanceRow(excludingFeed, start);
+        expect(evicted.state).toBe("evicted");
+
+        await log.append([{ instanceId, tuples: [synthetic(1)] }], log.host.connectionFactory);
+        await log.remove(new Map([[instanceId, new Map([["k", synthetic(2)]])]]), log.host.connectionFactory);
+
+        const { rows } = await pool.query(
+            `SELECT count(*) AS n FROM public.feed_log_tuple WHERE instance_id = $1`, [instanceId]);
+        expect(Number(rows[0].n)).toBe(0);
+        expect(await instanceRow(excludingFeed, start)).toEqual(evicted);
+
+        // Logged again, in a new generation, it serves what the feed query does.
+        expect(await log.force(excludingFeed, start, "log")).toBe(true);
+        expect(sorted(await fullRead(logStore, excludingFeed, start)))
+            .toEqual(sorted(await fullRead(fallbackStore, excludingFeed, start)));
+        expect((await fullRead(fallbackStore, excludingFeed, start)).size).toBe(3);
     });
 
     it("evicts and removes overlapping tuples concurrently without a deadlock", async () => {
@@ -873,20 +889,6 @@ describe("feed log", () => {
         });
         const blocker = new Client({ connectionString });
         await blocker.connect();
-        // Explicit synchronization: wait until this many sessions wait for a lock.
-        const waiters = async n => {
-            for (let polls = 0; polls < 100000; polls++) {
-                // Not on the blocker: inside its transaction, pg_stat_activity
-                // would answer from one snapshot.
-                const { rows } = await pool.query(
-                    `SELECT count(*) AS n FROM pg_stat_activity
-                     WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-                if (Number(rows[0].n) >= n) {
-                    return;
-                }
-            }
-            throw new Error(`Fewer than ${n} sessions ever waited for a lock.`);
-        };
         let deadlocks = 0;
         const states = [];
         try {
@@ -924,9 +926,9 @@ describe("feed log", () => {
                     [instanceId, heapFirst]);
                 const evicting = evictStore.feedLogController.force(excludingFeed, start, "fallback")
                     .then(() => null, e => e);
-                await waiters(1);
+                await lockWaiters(1);
                 const removing = logStore.save(envelopes(new PostDeleted(post)));
-                await waiters(2);
+                await lockWaiters(2);
                 await blocker.query("COMMIT");
                 const evictError = await evicting;
                 await removing;
@@ -943,6 +945,79 @@ describe("feed log", () => {
         }
         finally {
             Trace.off();
+            await blocker.query("ROLLBACK").catch(() => undefined);
+            await blocker.end();
+            await heapPool.end();
+        }
+    }, 60000);
+
+    it("evicts several logs while an append to them waits, without a deadlock", async () => {
+        // An eviction of two instances and an append to both. The append
+        // locks them in instance_id order; the evicting store's statements
+        // scan the instance table in heap order, where the second instance
+        // comes first. A
+        // third connection holds the first instance's row until the append
+        // waits for it and the eviction waits too, so they meet in that
+        // pattern every time: an eviction that locked in heap order would
+        // hold the second while waiting for the first, which the append
+        // would then hold while waiting for the second.
+        const heapPool = new Pool({
+            connectionString, max: 3,
+            options: "-c enable_indexscan=off -c enable_bitmapscan=off -c enable_indexonlyscan=off"
+        });
+        const blocker = new Client({ connectionString });
+        await blocker.connect();
+        try {
+            const evictStore = new PostgresStore(heapPool, "public", "named", thresholds);
+            const log = logStore.feedLogController;
+            // Two instances whose rows lie in the heap in the opposite order
+            // to their ids. Log six instances, then rewrite their rows (an
+            // append moves the watermark) in descending id order until two
+            // of them are: a rewritten row lands after the rows written
+            // before it on its page, or wherever the table has room.
+            const logged = [];
+            for (let i = 0; i < 6; i++) {
+                const { start } = await newSite(logStore);
+                expect(await log.force(excludingFeed, start, "log")).toBe(true);
+                logged.push({ start, id: (await instanceRow(excludingFeed, start)).instance_id });
+            }
+            let pair = null;
+            for (let round = 0; pair === null; round++) {
+                expect(round).toBeLessThan(20);
+                for (const { id } of [...logged].sort((x, y) => y.id - x.id)) {
+                    await log.append([{ instanceId: id, tuples: [synthetic(100 + round)] }], log.host.connectionFactory);
+                }
+                const { rows } = await pool.query(
+                    `SELECT instance_id FROM public.feed_log_instance WHERE instance_id = ANY($1::integer[]) ORDER BY ctid`,
+                    [logged.map(l => l.id)]);
+                const heap = rows.map(r => r.instance_id);
+                const x = heap.findIndex((id, k) => heap.slice(k + 1).some(later => later < id));
+                if (x >= 0) {
+                    pair = [heap.slice(x + 1).find(later => later < heap[x]), heap[x]];
+                }
+            }
+            const [a, b] = pair;
+            const first = logged.find(l => l.id === a).start;
+            const second = logged.find(l => l.id === b).start;
+
+            await blocker.query("BEGIN");
+            await blocker.query(`SELECT 1 FROM public.feed_log_instance WHERE instance_id = $1 FOR UPDATE`, [a]);
+            const appending = log.append(
+                [{ instanceId: a, tuples: [synthetic(20)] }, { instanceId: b, tuples: [synthetic(21)] }],
+                log.host.connectionFactory).then(() => null, e => e);
+            await lockWaiters(1);
+            const evicting = evictStore.feedLogController.evictWhere(
+                "instance_id = ANY($1::integer[])", [[a, b]], evictStore.feedLogController.host.connectionFactory)
+                .then(() => null, e => e);
+            await lockWaiters(2);
+            await blocker.query("COMMIT");
+
+            const errors = [await appending, await evicting].filter(e => e !== null).map(e => e.message);
+            expect(errors).toEqual([]);
+            expect((await instanceRow(excludingFeed, first)).state).toBe("evicted");
+            expect((await instanceRow(excludingFeed, second)).state).toBe("evicted");
+        }
+        finally {
             await blocker.query("ROLLBACK").catch(() => undefined);
             await blocker.end();
             await heapPool.end();

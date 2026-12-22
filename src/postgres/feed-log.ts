@@ -45,10 +45,11 @@ import { sqlFromFeed } from "./specification-sql";
  * was, and the next append takes the positions it had used, which no reader
  * was ever handed. A log rebuilt after eviction is a new generation.
  *
- * jinaga-spec states this protocol (`FeedLog.lean`) and proves it
- * (`Proofs/FeedLog.lean`): positions dense in commit order, no late
- * publication, read completeness, deadlock freedom under one lock order, and
- * refinement of #158's reserve, insert and resolve run back to back.
+ * jinaga-spec states this protocol (`FeedLog.lean`'s merged model) and
+ * proves it (`Proofs/FeedLog.lean`): positions dense in commit order
+ * (`reach_dense`), no late publication, read completeness (`delivered`),
+ * deadlock freedom under one lock order (`ordered_no_cycle`), and refinement
+ * of #158's reserve, insert and resolve run back to back (`merged_refines`).
  *
  * ## How it is kept
  *
@@ -76,14 +77,15 @@ import { sqlFromFeed } from "./specification-sql";
  * ## Lock order
  *
  * Every transaction that writes a log's rows takes the rows of
- * `feed_log_instance` it needs first, in `instance_id` order, then rows of
- * `feed_log_tuple` in `(instance_id, hashes)` order (an eviction locks them
- * so before its delete). Saves, reads, initializations and evictions run
- * concurrently on the pool's connections, so the order matters within one
- * process. An append, a removal and an eviction all hold an instance's row
- * lock before they touch its tuples, so two of them never wait for one
- * another on a tuple, and no cycle of waits can form (jinaga-spec's
- * `ordered_no_cycle`). Step 1 of an initialization takes one instance row.
+ * `feed_log_instance` it needs first, in `instance_id` order, and only then
+ * touches rows of `feed_log_tuple`. Saves, reads, initializations and
+ * evictions run concurrently on the pool's connections, so the order matters
+ * within one process. An append, a removal and an eviction all hold an
+ * instance's row lock before they touch its tuples, so two of them never
+ * wait for one another on a tuple, whatever order each takes its tuples in,
+ * and no cycle of waits can form (jinaga-spec's `ordered_no_cycle`, with the
+ * instance rows as the only locks waited for). Step 1 of an initialization
+ * takes one instance row.
  * The save's advisory lock plays no part: `afterSave` runs after the save
  * has committed and released it.
  *
@@ -135,11 +137,6 @@ import { sqlFromFeed } from "./specification-sql";
  *   log never serves with a tuple missing while the process lives.
  * - Appends to one instance are serialized by its row lock, so the writers
  *   of a hot instance queue for it. Appends to different instances do not.
- * - A log kept by the earlier three-transaction protocol (#158: reserve,
- *   insert, resolve) may hold a reservation stranded by a crash, and so rows
- *   above `W`. An append finds that under the lock, as `next_position` other
- *   than `W + 1`, and evicts the instance instead of appending to it (see
- *   {@link PostgresFeedLog.append}).
  * - Shapes logged: feeds with no positive existential condition, no nested
  *   negation, and no condition on a given, whose every inverse names the
  *   feed's labels and givens. Every other feed is always served by the
@@ -270,18 +267,12 @@ export interface FeedLogWriteStats {
     removeStatements: number;
     /**
      * Appends: one transaction each, the instance locks, the insert and the
-     * move of the watermark (before this protocol, the three transactions
-     * reserve, insert and resolve).
+     * move of the watermark.
      */
     appendMs: number;
     appendStatements: number;
     /** Calls of `append`. */
     appends: number;
-    /**
-     * Instances an append found kept by the earlier protocol, with rows
-     * possibly above the watermark, and evicted instead of appending to.
-     */
-    legacyEvictions: number;
 }
 
 export interface FeedLogInverseStats {
@@ -304,7 +295,7 @@ function emptyWriteStats(): FeedLogWriteStats {
         inverses: {},
         removeMs: 0, removeStatements: 0,
         appendMs: 0, appendStatements: 0,
-        appends: 0, legacyEvictions: 0
+        appends: 0
     };
 }
 
@@ -854,11 +845,11 @@ export class PostgresFeedLog implements FeedLogController {
         const created = await this.host.connectionFactory.withTransaction(async connection => {
             const { rows } = await connection.query(
                 `INSERT INTO ${s}.feed_log_instance` +
-                ` (instance_key, shape_key, specification, givens, labels, fact_types, generation, state, next_position, watermark)` +
-                ` VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::text[], 1, 'initializing', 1, 0)` +
+                ` (instance_key, shape_key, specification, givens, labels, fact_types, generation, state, watermark)` +
+                ` VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::text[], 1, 'initializing', 0)` +
                 ` ON CONFLICT (instance_key) DO UPDATE SET` +
                 `   generation = ${s}.feed_log_instance.generation + 1,` +
-                `   state = 'initializing', next_position = 1, watermark = 0,` +
+                `   state = 'initializing', watermark = 0,` +
                 `   specification = EXCLUDED.specification, givens = EXCLUDED.givens,` +
                 `   labels = EXCLUDED.labels, fact_types = EXCLUDED.fact_types` +
                 ` WHERE ${s}.feed_log_instance.state = 'evicted'` +
@@ -996,10 +987,10 @@ export class PostgresFeedLog implements FeedLogController {
      * instances it moved out of a live state, with their shapes' texts, for
      * the caller to pass to `evicted` once the transaction has committed.
      *
-     * Deleting the instances' reservations is for a writer of the earlier
-     * three-transaction protocol, which may still run in another process
-     * during an upgrade: it fences that writer, whose insert must update its
-     * reservation row to commit and finds none.
+     * The delete takes the tuple rows in whatever order it scans them. That
+     * cannot deadlock: every other writer of a tuple row (an append, a
+     * removal) holds its instance's row lock first, and this transaction
+     * holds it now, so none of them holds a tuple it would wait for.
      */
     private async evictLocked(connection: PoolClient, condition: string, parameters: any[], alsoIds: number[] = []): Promise<Evicted> {
         const s = this.host.schema;
@@ -1017,15 +1008,6 @@ export class PostgresFeedLog implements FeedLogController {
         }
         const ids = locked.map(r => r.instance_id as number);
         if (ids.length > 0) {
-            await connection.query(`DELETE FROM ${s}.feed_log_reservation WHERE instance_id = ANY($1::integer[])`, [ids]);
-            // The tuple rows in key order before the delete, which takes them
-            // in scan order. This process's writers hold the instance lock
-            // before any tuple, so they never wait here; a writer of the
-            // earlier protocol, during an upgrade, does not.
-            await connection.query(
-                `SELECT 1 FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])` +
-                ` ORDER BY instance_id, hashes FOR UPDATE`,
-                [ids]);
             await connection.query(`DELETE FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])`, [ids]);
         }
         return {
@@ -1317,23 +1299,9 @@ export class PostgresFeedLog implements FeedLogController {
      * lock, so it sees the rows and the watermark of every append that held
      * the lock before.
      *
-     * The switch from #158's three transactions: the merged append is safe
-     * on an instance only when nothing is reserved above its watermark, that
-     * is, when `next_position = W + 1`. A crash between the old insert and
-     * resolve leaves committed rows above `W`, and appending at `W + 1`
-     * would put two rows at one position, of which a page can return one and
-     * move past the other. An instance the lock finds in that state is
-     * evicted in this transaction instead of appended to: a demand-driven
-     * log is rebuilt in a new generation, and a reader holding an old
-     * bookmark starts it over. The check runs on every append, not once:
-     * while a #158 writer may still run in another process it can reserve
-     * after any merged append, which is why the merged append keeps
-     * `next_position = W + 1` too. jinaga-spec proves that `N = W + 1`
-     * exactly when nothing is reserved (`idle_iff`), so the instance row is
-     * the whole check, and that the log is safe from such a state on
-     * (`merged_switch`, `inv158_reach`). `ux_feed_log_tuple_position`, unique on
-     * `(instance_id, position)`, makes any other route to a duplicate
-     * position an error, and so an eviction, rather than a skipped tuple.
+     * `ux_feed_log_tuple_position`, unique on `(instance_id, position)`,
+     * makes any route to a duplicate position other than this one an error,
+     * and so an eviction, rather than a skipped tuple.
      */
     private async append(batches: AppendBatch[], connections: Connections): Promise<void> {
         const s = this.host.schema;
@@ -1346,26 +1314,15 @@ export class PostgresFeedLog implements FeedLogController {
         const w = this.write;
         w.appends++;
         const t = performance.now();
-        let evicted: Evicted | null = null;
         try {
             const appended = await connections.with(connection => inTransaction(connection, appendSettings, async () => {
                 const { rows: locked } = await this.statement(connection,
-                    `SELECT instance_id, next_position, watermark FROM ${s}.feed_log_instance` +
+                    `SELECT instance_id FROM ${s}.feed_log_instance` +
                     ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
                     ` ORDER BY instance_id FOR UPDATE`,
                     [nonEmpty.map(b => b.instanceId)]);
                 w.appendStatements += 3;
-                const legacy = locked
-                    .filter(r => Number(r.next_position) !== Number(r.watermark) + 1)
-                    .map(r => r.instance_id as number);
-                evicted = null;
-                if (legacy.length > 0) {
-                    evicted = await this.evictLocked(connection, "false", [], legacy);
-                    w.legacyEvictions += legacy.length;
-                }
-                const ready = new Set(locked
-                    .map(r => r.instance_id as number)
-                    .filter(id => !legacy.includes(id)));
+                const ready = new Set(locked.map(r => r.instance_id as number));
                 const rows = nonEmpty
                     .filter(b => ready.has(b.instanceId))
                     .flatMap(b => b.tuples.map((tuple, ordinal) => ({
@@ -1401,7 +1358,7 @@ export class PostgresFeedLog implements FeedLogController {
                     `   RETURNING t.instance_id),` +
                     ` counted AS (SELECT instance_id, count(*) AS n FROM inserted GROUP BY instance_id),` +
                     ` moved AS (` +
-                    `   UPDATE ${s}.feed_log_instance i SET watermark = i.watermark + c.n, next_position = i.watermark + c.n + 1` +
+                    `   UPDATE ${s}.feed_log_instance i SET watermark = i.watermark + c.n` +
                     `   FROM counted c WHERE i.instance_id = c.instance_id` +
                     `   RETURNING i.instance_id)` +
                     ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted,` +
@@ -1418,9 +1375,6 @@ export class PostgresFeedLog implements FeedLogController {
                 return fresh;
             }));
             this.counters.appendedTuples += appended;
-            if (evicted) {
-                this.evicted(evicted);
-            }
         }
         finally {
             // After the commit (or the rollback), before the save returns.

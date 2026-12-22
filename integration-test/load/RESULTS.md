@@ -905,6 +905,10 @@ UTC), the hot runs likewise; the matrix is interleaved.
    removed, so a backfill/writer race or a removal before the append no longer
    leaves a gap. The reservation book (`reservations.ts`) and the reserve and
    resolve transactions are gone; `pageOf` moved to `log-page.ts`.
+   > **No longer applies (2026-12-22).** The switch below, its guard, the
+   > `next_position` column, the reservation table and the eviction's
+   > key-ordered tuple lock are removed: see [No upgrade path](#no-upgrade-path-2026-12-22).
+
 2. **The switch.** The append is safe on an instance only when nothing is
    reserved above `W`, i.e. `next_position = W + 1` (jinaga-spec `idle_iff`,
    `merged_switch`, `inv158_reach`). A crash between #158's insert and
@@ -964,7 +968,8 @@ file, run against 8fec256's build and schema):
 | does not append behind rows a stranded reservation left above the watermark (W = 0, committed reservation 1–101 with rows at 2–101, then 51 and 60 saves) | fails (W stays 0: the stranded reservation holds the log back) | passes |
 | evicts and removes overlapping tuples concurrently without a deadlock (3 repetitions; a third connection holds the eviction's first heap tuple until both are queued, observed in `pg_stat_activity`; the evicting store has index scans off) | fails: `deadlock detected` in 3 of 3 | passes: 0 of 3, every run, the instance evicted |
 
-The stranded-reservation test is the reviewers' counterexample. With item 2's
+The stranded-reservation test is the reviewers' counterexample (removed with
+the upgrade path; see [No upgrade path](#no-upgrade-path-2026-12-22)). With item 2's
 check removed and the non-unique position index restored it fails with one
 tuple never delivered (a page boundary falls between two rows at one
 position); with the check removed but the unique index kept it passes,
@@ -1578,7 +1583,7 @@ remeasured in [After #385](#after-385-2026-12-22).
 
 > **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); the guards about the listener, its notification and its heartbeat are removed with them. The local invalidation after an eviction is now the only one, and "never skips a tuple after a log behind a cached watermark is evicted and rebuilt" reads the cache after an eviction.
 
-- The legacy switch guard (`next_position ≠ W + 1` evicts): removing it
+- (Removed with the upgrade path.) The legacy switch guard (`next_position ≠ W + 1` evicts): removing it
   fails nothing, because `ux_feed_log_tuple_position` then rejects the
   append, and the failure evicts the instance.
 - The page's `position <= watermark` bound: no committed state of the
@@ -2134,3 +2139,60 @@ load reading nothing).
 outside its pool. A second process saving to the same database would not
 append to this one's logs nor invalidate its cache, and its saves would wake
 none of this one's streams.
+
+## No upgrade path (2026-12-22)
+
+The feed log never reached `main` (88fa984), and the server now assumes one
+process per database, so no writer of #158's three transactions (reserve,
+insert, resolve) can run against a log this server keeps. What existed only
+to upgrade from one is removed:
+
+- the per-append guard (an instance whose `next_position ≠ W + 1` was
+  evicted instead of appended to) and its `legacyEvictions` counter;
+- the `next_position` column and its check, the `feed_log_reservation`
+  table, its grant, and the eviction's delete of reservations;
+- the eviction's `SELECT … ORDER BY instance_id, hashes FOR UPDATE` of tuple
+  rows before its `DELETE`. Every other writer of a tuple row (an append, a
+  removal) holds its instance's row lock first, and the eviction holds it,
+  so no transaction holds a tuple the eviction waits for; it guarded only a
+  #158 writer, which inserts tuples without the instance lock;
+- the test "does not append behind rows a stranded reservation left above
+  the watermark", and the `setup.sql` migration that evicted instances with
+  duplicate positions before building `ux_feed_log_tuple_position` (that
+  index is now created with the table). `setup.sql` creates the final schema
+  and no migration drops the removed objects: a database built from an
+  earlier commit of this branch holds only derived rows in its feed-log
+  tables, and is rebuilt by dropping the three tables (or the database) and
+  running `setup.sql` again.
+
+jinaga-spec's merged model (`FeedLog.lean`, `State.step`) is this writer:
+it reads no `N` and checks nothing, and `reach_inv`, `reach_dense`,
+`no_late_publication`, `delivered`, `remove_stable` and `abort_restores`
+cover it from the empty log. `merged_switch`, the upgrade vectors and the
+`unguarded` mutant describe the removed path.
+
+**Mutation check of the remaining guards** (each removed alone, the
+feed-log suite run once):
+
+| guard removed | fails |
+|---|---|
+| the append's instance lock (`FOR UPDATE`) | 5 tests (positions dense, backfill race, tombstone race, reader bookmark, sweep) |
+| the append's `state <> 'evicted'` | "writes nothing to a log evicted before an append or a removal takes its lock" (new) |
+| the append's `DISTINCT ON` (a tuple named twice in one batch) | "appends a tuple that one batch names twice at one position" (new) |
+| the append's `NOT EXISTS` of a positioned row | positions dense; backfill race |
+| the tombstone rule (`DO UPDATE SET position … WHERE position IS NULL` → `DO NOTHING`) | "keeps a tuple removed when its removal commits between the inverse that found it and its append" |
+| the removal's instance lock | "evicts and removes overlapping tuples concurrently without a deadlock" (it now fails on a deadlock with the eviction's tuple lock gone, which masked it before) |
+| the removal's `state <> 'evicted'` | "writes nothing to a log evicted …" (new) |
+| the removal's `DO UPDATE SET removed = true` | the interleaved read test; the removal test |
+| the eviction's instance lock (`FOR UPDATE` before its `UPDATE`) | "evicts several logs while an append to them waits, without a deadlock" (new: the evicting store scans the instance table in heap order, where the higher id comes first) |
+
+Two survive, both masked by the instance lock and the `NOT EXISTS`, which
+together make a positioned row unreachable by the insert: the tombstone
+rule's `WHERE position IS NULL` alone (dropping it lets the conflict update a
+positioned row, which the `NOT EXISTS` has already left out) and the check
+that the insert wrote every fresh tuple. `ux_feed_log_tuple_position` is the
+same: under the lock no route to a shared position remains. All three are
+kept as defense against a writer that bypasses the lock. The page's
+`position <= watermark` bound is likewise unreachable in the merged writer
+(`committed_visible`), and kept as the model's reader states it.
+
