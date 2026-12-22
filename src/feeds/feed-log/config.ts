@@ -1,33 +1,53 @@
-import { defaultEvictReads, FeedLogThresholds, validateThresholds } from "./demand";
+import { defaultTrigger, FeedLogTrigger, validateTrigger } from "./demand";
 
 /**
  * `JinagaServerConfig.feedLog`. Off unless `enabled` is true, and with it off
  * the store runs exactly the statements it ran before the log existed.
+ *
+ * The rest are the cost-based trigger's constants (`demand.ts`), each
+ * defaulting to the value measured in `integration-test/load/RESULTS.md`.
+ * Costs are milliseconds of database connection time.
  */
 export interface FeedLogConfig {
     enabled: boolean;
-    /** Reads of one feed instance within `windowMs` that earn it a log. Default 100. */
-    initReads?: number;
-    /** The sliding window, in milliseconds. Default 10 000. */
-    windowMs?: number;
-    /** Reads within the window below which a logged instance is evicted. Default `floor(initReads / 2)`. */
-    evictReads?: number;
+    /** Time constant of the decay, and the time a log must repay its init in. Default 21 600 000 (six hours). */
+    horizonMs?: number;
+    /** Init cost of an instance before its fallback reads have been observed. Default 10. */
+    initCostMs?: number;
+    /** Init cost of an instance never initialized, as a multiple of its observed fallback read. Default 20. */
+    initReadRatio?: number;
+    /** Saved per read before the instance's reads have been observed. Default 0.5. */
+    readSavingMs?: number;
+    /** Cost of a log read before one has been observed. Default 0.8. */
+    logReadMs?: number;
+    /** Cost of one write landing in a logged instance. Default 1. */
+    hitCostMs?: number;
+    /** Cost per save of a type a logged shape pins. Default 0.3. */
+    shapeCostMs?: number;
+    /** Logs this process keeps at most, evicting the least recently read beyond it. Default 10 000. */
+    maxLogs?: number;
+    /** How often eviction is considered. Default 60 000. */
+    sweepMs?: number;
 }
 
-export const defaultInitReads = 100;
-export const defaultWindowMs = 10_000;
+/** The read-rate window this trigger replaced. */
+const replaced = ["initReads", "windowMs", "evictReads"];
 
-/** The thresholds a configuration asks for, or null when the log is off. */
-export function feedLogThresholds(config: FeedLogConfig | undefined): FeedLogThresholds | null {
+/** The trigger a configuration asks for, or null when the log is off. */
+export function feedLogTrigger(config: FeedLogConfig | undefined): FeedLogTrigger | null {
     if (config === undefined || config.enabled !== true) {
         return null;
     }
-    const initReads = config.initReads ?? defaultInitReads;
-    const thresholds: FeedLogThresholds = {
-        initReads,
-        windowMs: config.windowMs ?? defaultWindowMs,
-        evictReads: config.evictReads ?? defaultEvictReads(initReads)
-    };
-    validateThresholds(thresholds);
-    return thresholds;
+    const old = replaced.filter(k => k in config);
+    if (old.length > 0) {
+        throw new RangeError(`feedLog.${old.join(", feedLog.")} configured the read-rate window, which the cost-based trigger replaced: set horizonMs and the cost constants instead.`);
+    }
+    const trigger: FeedLogTrigger = { ...defaultTrigger };
+    for (const k of Object.keys(defaultTrigger) as (keyof FeedLogTrigger)[]) {
+        if (config[k] !== undefined) {
+            trigger[k] = config[k]!;
+        }
+    }
+    validateTrigger(trigger);
+    return trigger;
 }

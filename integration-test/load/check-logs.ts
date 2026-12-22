@@ -14,7 +14,7 @@ import { FactReference, SpecificationParser } from "jinaga";
 import { appendFileSync, existsSync, mkdirSync } from "fs";
 import { Pool } from "pg";
 import { PostgresStore } from "../../src/postgres/postgres-store";
-import { feedLogThresholds } from "../../src/feeds/feed-log/config";
+import { feedLogTrigger } from "../../src/feeds/feed-log/config";
 import { APP_URI, SCHEMA } from "./common";
 
 function opt(name: string, def: string): string {
@@ -42,7 +42,7 @@ async function main() {
     const label = opt("--label", "");
     const pool = new Pool({ connectionString: APP_URI, max: 4 });
     const logStore = new PostgresStore(pool, SCHEMA, undefined,
-        feedLogThresholds({ enabled: true, initReads: 1000000000, evictReads: 0 }));
+        feedLogTrigger({ enabled: true, initCostMs: 1e12, readSavingMs: 0 }));
     const fallback = new PostgresStore(pool, SCHEMA);
     const controller = logStore.feedLogController!;
     const { rows } = await pool.query(

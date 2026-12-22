@@ -11,12 +11,13 @@ import {
     Trace
 } from "jinaga";
 import { createHash } from "crypto";
-import { PoolClient } from "pg";
+import { Client, PoolClient } from "pg";
 import { performance } from "perf_hooks";
 
-import { DemandTracker, FeedLogMode, FeedLogThresholds } from "../feeds/feed-log/demand";
+import { DemandTracker, FeedLogMode, FeedLogTrigger } from "../feeds/feed-log/demand";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../feeds/feed-log/log-bookmark";
 import { pageOf } from "../feeds/feed-log/log-page";
+import { WatermarkCache, WatermarkToken } from "../feeds/feed-log/watermark-cache";
 import { instanceKeyer, shapeKey } from "../feeds/feed-identity";
 import { parseBookmarkPositions } from "../util/bookmark";
 import { ConnectionFactory } from "./connection";
@@ -88,11 +89,14 @@ import { sqlFromFeed } from "./specification-sql";
  *
  * ## Which reads it serves
  *
- * Demand decides (`demand.ts`): once an instance's reads within the window
- * reach `initReads` it gets a log, and when they fall below `evictReads` the
- * log is evicted. Until a log is ready every read runs the feed query, which
- * this module calls the fallback. A test or a load harness can pin an
- * instance, or every instance, to either mode with the controller.
+ * Cost decides (`demand.ts`): an instance gets a log once the Postgres CPU
+ * its store reads would have saved over the decay horizon, less what the
+ * writes landing in it would have cost the log, exceeds the cost of building
+ * it, and loses it when that net saving turns negative, when its shape no
+ * longer pays for itself, or when the budget of logs needs its place. Until a
+ * log is ready every read runs the feed query, which this module calls the
+ * fallback. A test or a load harness can pin an instance, or every instance,
+ * to either mode with the controller.
  *
  * ## Bookmarks
  *
@@ -158,14 +162,19 @@ export interface FeedLogHost {
     loadFactTypesFromFeed(feed: Specification, connection?: PoolClient): Promise<FactTypeMap>;
     loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap, connection?: PoolClient): Promise<RoleMap>;
     idOrderValidated(): Promise<boolean>;
+    /**
+     * A client outside the pool, for the connection that listens for other
+     * processes' changes to logs. Without one, the watermark cache is off.
+     */
+    newListener?: () => Client;
 }
 
 /** The control surface a host or a load harness uses. */
 export interface FeedLogController {
-    /** The demand thresholds in force. */
-    thresholds(): FeedLogThresholds;
-    /** Change the demand thresholds at runtime. Omitted fields keep their values. */
-    setThresholds(thresholds: Partial<FeedLogThresholds>): FeedLogThresholds;
+    /** The trigger's constants in force. */
+    trigger(): FeedLogTrigger;
+    /** Change the trigger's constants at runtime. Omitted fields keep their values. */
+    setTrigger(trigger: Partial<FeedLogTrigger>): FeedLogTrigger;
     /**
      * The mode of every instance not pinned on its own: `"auto"` follows
      * demand, `"log"` logs an instance at its first read, `"fallback"` never
@@ -180,19 +189,24 @@ export interface FeedLogController {
     force(feed: Specification, start: FactReference[], mode: FeedLogMode): Promise<boolean>;
     /** Evict every log, in this process's view and in the database. */
     evictAll(): Promise<void>;
-    /** Evict the instances whose demand has fallen below `evictReads`. */
+    /** Evict the logs that no longer pay, and those beyond the budget. */
     sweep(): Promise<void>;
     /** Resolves when every initialization and eviction started so far has finished. */
     idle(): Promise<void>;
+    /** Turn the watermark cache on or off in this process (on by default). */
+    setWatermarkCache(enabled: boolean): void;
     stats(): FeedLogStats;
 }
 
 export interface FeedLogStats {
-    thresholds: FeedLogThresholds;
+    trigger: FeedLogTrigger;
     defaultMode: FeedLogMode;
     readyInstances: number;
     initializingInstances: number;
+    /** Reads a log served, from the database or from the watermark cache. */
     logReads: number;
+    /** Of those, the empty reads the watermark cache answered without a connection. */
+    cachedReads: number;
     fallbackReads: number;
     initializations: number;
     failedInitializations: number;
@@ -206,7 +220,16 @@ export interface FeedLogStats {
     initMsMax: number;
     /** Where the write path spends its time; cumulative. */
     write: FeedLogWriteStats;
-    instances: { instanceKey: string; status: InstanceStatus; mode: FeedLogMode; readsInWindow: number }[];
+    watermarkCache: { enabled: boolean; live: boolean; entries: number };
+    /**
+     * Per instance this process knows: decayed reads and landing writes, the
+     * observed connection time of one read on each path, and the net saving
+     * and init cost the trigger compares, in ms.
+     */
+    instances: {
+        instanceKey: string; status: InstanceStatus; mode: FeedLogMode; reads: number; writes: number;
+        fallbackMs: number | null; logMs: number | null; net: number; initCost: number;
+    }[];
 }
 
 /**
@@ -359,11 +382,13 @@ export class PostgresFeedLog implements FeedLogController {
     private readonly shapes = new Map<string, LogShape>();
     private readonly shapesByFeed = new WeakMap<Specification, LogShape>();
     private readonly instances = new Map<string, InstanceState>();
+    private readonly shapeVerdicts = new WeakMap<LogShape, { at: number; pays: boolean }>();
     private readonly background = new Set<Promise<unknown>>();
     private defaultMode: FeedLogMode = "auto";
     private lastSweep = 0;
     private counters = {
         logReads: 0,
+        cachedReads: 0,
         fallbackReads: 0,
         initializations: 0,
         failedInitializations: 0,
@@ -375,23 +400,26 @@ export class PostgresFeedLog implements FeedLogController {
         initMsMax: 0
     };
     private write = emptyWriteStats();
+    private readonly watermarks = new WatermarkCache();
+    private listener: Client | null = null;
+    private closed = false;
 
     constructor(
         private readonly host: FeedLogHost,
-        thresholds: FeedLogThresholds,
+        trigger: FeedLogTrigger,
         private readonly now: () => number = Date.now
     ) {
-        this.demand = new DemandTracker(thresholds, now);
+        this.demand = new DemandTracker(trigger, now);
     }
 
     // ---- Controller ----
 
-    thresholds(): FeedLogThresholds {
+    trigger(): FeedLogTrigger {
         return this.demand.current;
     }
 
-    setThresholds(thresholds: Partial<FeedLogThresholds>): FeedLogThresholds {
-        return this.demand.setThresholds(thresholds);
+    setTrigger(trigger: Partial<FeedLogTrigger>): FeedLogTrigger {
+        return this.demand.setTrigger(trigger);
     }
 
     setDefaultMode(mode: FeedLogMode): void {
@@ -422,16 +450,72 @@ export class PostgresFeedLog implements FeedLogController {
         await this.evictWhere("true", [], this.host.connectionFactory);
     }
 
+    setWatermarkCache(enabled: boolean): void {
+        this.watermarks.setEnabled(enabled);
+    }
+
+    /** Stop listening for other processes' changes. */
+    async close(): Promise<void> {
+        this.closed = true;
+        const listener = this.listener;
+        this.listener = null;
+        this.watermarks.deaf();
+        if (listener) {
+            await listener.end().catch(() => undefined);
+        }
+    }
+
     async sweep(): Promise<void> {
         this.startSweep();
         await this.idle();
     }
 
+    /**
+     * Evict, among the ready logs that follow demand: each whose net saving
+     * is negative; every one of a shape whose logs together save less than
+     * the shape costs, unless a pinned log keeps the shape anyway; and, past
+     * `maxLogs` ready logs, the least recently read.
+     */
     private startSweep(): void {
         this.lastSweep = this.now();
-        for (const instance of this.instances.values()) {
-            if (instance.status === "ready" && this.modeOf(instance) === "auto" && this.demand.shouldEvict(instance.key)) {
-                this.startEvict(instance);
+        const ready = [...this.instances.values()].filter(i => i.status === "ready");
+        const auto = ready.filter(i => this.modeOf(i) === "auto");
+        const evict = new Set(auto.filter(i => this.demand.shouldEvict(i.key)));
+        const byShape = new Map<string, InstanceState[]>();
+        for (const instance of auto) {
+            if (!evict.has(instance)) {
+                const list = byShape.get(instance.shape.shapeKey) ?? [];
+                list.push(instance);
+                byShape.set(instance.shape.shapeKey, list);
+            }
+        }
+        for (const [shapeKey, list] of byShape) {
+            const pinned = ready.some(i => i.shape.shapeKey === shapeKey && this.modeOf(i) === "log");
+            const saving = list.reduce((sum, i) => sum + this.demand.net(i.key), 0);
+            if (!pinned && saving < this.demand.shapeCost(list[0].shape.factTypes)) {
+                list.forEach(i => evict.add(i));
+            }
+        }
+        const over = ready.length - evict.size - this.demand.current.maxLogs;
+        if (over > 0) {
+            auto.filter(i => !evict.has(i))
+                .sort((a, b) => this.demand.counts(a.key).lastRead - this.demand.counts(b.key).lastRead)
+                .slice(0, over)
+                .forEach(i => evict.add(i));
+        }
+        for (const instance of evict) {
+            this.startEvict(instance);
+        }
+        // Forget what has decayed to nothing and holds no log, pin or work.
+        const keep = (key: string) => {
+            const i = this.instances.get(key);
+            return i !== undefined && (i.status !== "none" || i.mode !== "auto" || i.work !== null);
+        };
+        this.demand.prune(keep);
+        this.watermarks.prune();
+        for (const [key, instance] of this.instances) {
+            if (!keep(key) && this.demand.counts(key).reads === 0 && this.demand.counts(key).writes === 0) {
+                this.instances.delete(key);
             }
         }
     }
@@ -443,18 +527,20 @@ export class PostgresFeedLog implements FeedLogController {
     }
 
     stats(): FeedLogStats {
-        const instances = [...this.instances.values()].map(i => ({
-            instanceKey: i.key,
-            status: i.status,
-            mode: i.mode,
-            readsInWindow: this.demand.count(i.key)
-        }));
+        const instances = [...this.instances.values()].map(i => {
+            const { reads, writes, fallbackMs, logMs } = this.demand.counts(i.key);
+            return {
+                instanceKey: i.key, status: i.status, mode: i.mode, reads, writes, fallbackMs, logMs,
+                net: this.demand.net(i.key), initCost: this.demand.initCost(i.key)
+            };
+        });
         return {
-            thresholds: this.demand.current,
+            trigger: this.demand.current,
             defaultMode: this.defaultMode,
             readyInstances: instances.filter(i => i.status === "ready").length,
             initializingInstances: instances.filter(i => i.status === "initializing").length,
             ...this.counters,
+            watermarkCache: this.watermarks.stats(),
             write: {
                 ...this.write,
                 inverses: Object.fromEntries(Object.entries(this.write.inverses).map(([k, v]) => [k, { ...v }]))
@@ -471,23 +557,82 @@ export class PostgresFeedLog implements FeedLogController {
      */
     async read(feed: Specification, start: FactReference[], bookmark: string): Promise<{ served: FactFeed } | { fallbackBookmark: string }> {
         const instance = this.instanceOf(feed, start);
-        const reads = this.demand.record(instance.key);
         this.considerSweep();
         if (instance.status === "none" && instance.shape.refusal === null) {
             const mode = this.modeOf(instance);
-            if (mode === "log" || (mode === "auto" && this.demand.shouldInitialize(reads))) {
+            if (mode === "log" || (mode === "auto" && this.worthLogging(instance))) {
                 this.startInitialize(instance);
             }
         }
         if (instance.status === "ready" && this.modeOf(instance) !== "fallback") {
+            const logBookmark = parseLogBookmark(bookmark);
+            if (logBookmark !== null && this.watermarks.answersEmpty(instance.key, logBookmark.generation, logBookmark.position)) {
+                this.counters.logReads++;
+                this.counters.cachedReads++;
+                this.demand.recordLogRead(instance.key, 0);
+                // Resolve on a later turn, as a read that went to the
+                // database would, so a caller polling in a loop still
+                // yields to the rest of the process.
+                await new Promise(resolve => setImmediate(resolve));
+                return { served: { tuples: [], bookmark } };
+            }
+            const began = performance.now();
             const served = await this.readLog(instance, bookmark);
             if (served) {
                 this.counters.logReads++;
+                this.demand.recordLogRead(instance.key, performance.now() - began);
                 return { served };
             }
         }
         this.counters.fallbackReads++;
         return { fallbackBookmark: isLogBookmark(bookmark) ? "" : bookmark };
+    }
+
+    /**
+     * What the fallback served for an instance, from a fact-id bookmark, and
+     * the connection time it took: the trigger counts the read at that cost,
+     * and infers the writes that landed in the instance from the tuples newer
+     * than any it has shown (see `DemandTracker.observePage`).
+     */
+    observeFallback(feed: Specification, start: FactReference[], bookmark: string, tuples: FactTuple[], ms: number): void {
+        const instance = this.instanceOf(feed, start);
+        this.demand.recordFallbackRead(instance.key, ms);
+        const newest = (b: string) => (parseBookmarkPositions(b) ?? []).reduce((a, x) => Math.max(a, x), 0);
+        this.demand.observePage(instance.key, newest(bookmark), tuples.map(t => newest(t.bookmark)), pageLimit);
+    }
+
+    /**
+     * Whether the trigger logs the instance: its net saving repays its init,
+     * and, while this process holds no log of its shape, the instances of the
+     * shape that qualify together repay the shape's cost. That second sum
+     * walks the shape's instances, so its verdict is kept for a second.
+     */
+    private worthLogging(instance: InstanceState): boolean {
+        if (!this.demand.shouldInitialize(instance.key)) {
+            return false;
+        }
+        if (this.shapeLogged(instance.shape)) {
+            return true;
+        }
+        const at = this.now();
+        const memo = this.shapeVerdicts.get(instance.shape);
+        if (memo && at - memo.at < 1000) {
+            return memo.pays;
+        }
+        const keys = [...this.instances.values()].filter(i => i.shape === instance.shape).map(i => i.key);
+        const pays = this.demand.shapePays(keys, instance.shape.factTypes);
+        this.shapeVerdicts.set(instance.shape, { at, pays });
+        return pays;
+    }
+
+    /** Whether this process holds a log of the shape, ready or being built. */
+    private shapeLogged(shape: LogShape): boolean {
+        for (const instance of this.instances.values()) {
+            if (instance.shape === shape && instance.status !== "none") {
+                return true;
+            }
+        }
+        return false;
     }
 
     private async readLog(instance: InstanceState, bookmark: string): Promise<FactFeed | null> {
@@ -497,6 +642,7 @@ export class PostgresFeedLog implements FeedLogController {
             // Not a bookmark of either kind; the fallback refuses it.
             return null;
         }
+        const token = this.watermarks.begin();
         const outcome = await this.host.connectionFactory.with(async connection => {
             if (logBookmark !== null || positions!.length === 0) {
                 // The common case is one statement, and so one snapshot.
@@ -535,6 +681,7 @@ export class PostgresFeedLog implements FeedLogController {
             instance.status = "none";
             return null;
         }
+        this.watermarks.offer(token, instance.key, outcome.instanceId, outcome.generation, outcome.watermark);
         return outcome.feed;
     }
 
@@ -544,10 +691,10 @@ export class PostgresFeedLog implements FeedLogController {
      * watermark committed before the watermark passed it, so any snapshot
      * that sees the watermark sees the row.
      */
-    private async page(connection: PoolClient, instanceKey: string, from: number): Promise<{ feed: FactFeed; generation: number } | "absent"> {
+    private async page(connection: PoolClient, instanceKey: string, from: number): Promise<{ feed: FactFeed; instanceId: number; generation: number; watermark: number } | "absent"> {
         const s = this.host.schema;
         const { rows } = await connection.query(
-            `SELECT i.generation, i.state, i.watermark, i.labels, t.position, t.hashes` +
+            `SELECT i.instance_id, i.generation, i.state, i.watermark, i.labels, t.position, t.hashes` +
             ` FROM ${s}.feed_log_instance i` +
             ` LEFT JOIN LATERAL (SELECT position, hashes FROM ${s}.feed_log_tuple` +
             `   WHERE instance_id = i.instance_id AND position > $2 AND position <= i.watermark AND NOT removed` +
@@ -572,7 +719,9 @@ export class PostgresFeedLog implements FeedLogController {
             bookmark: formatLogBookmark({ generation, position: r.position })
         }));
         return {
+            instanceId: rows[0].instance_id,
             generation,
+            watermark,
             feed: {
                 tuples,
                 bookmark: formatLogBookmark({ generation, position: next })
@@ -596,6 +745,8 @@ export class PostgresFeedLog implements FeedLogController {
                 instance.status = ready ? "ready" : "none";
                 if (ready) {
                     const elapsed = performance.now() - began;
+                    this.demand.recordInit(instance.key, elapsed);
+                    this.ensureListener();
                     this.counters.initializations++;
                     this.counters.initMsTotal += elapsed;
                     this.counters.initMsMax = Math.max(this.counters.initMsMax, elapsed);
@@ -771,6 +922,7 @@ export class PostgresFeedLog implements FeedLogController {
                 `UPDATE ${s}.feed_log_instance SET state = 'ready'` +
                 ` WHERE instance_id = $1 AND generation = $2 AND state = 'initializing'`,
                 [instanceId, generation]));
+            this.watermarks.invalidate([instanceId]);
             return rowCount === 1;
         }
         catch (error) {
@@ -819,8 +971,9 @@ export class PostgresFeedLog implements FeedLogController {
      * `alsoIds` are dropped even when they were evicted already.
      */
     private async evictWhere(condition: string, parameters: any[], connections: Connections, alsoIds: number[] = []): Promise<void> {
-        await connections.withTransaction(connection =>
+        const ids = await connections.withTransaction(connection =>
             this.evictLocked(connection, condition, parameters, alsoIds));
+        this.watermarks.invalidate(ids);
     }
 
     /**
@@ -850,6 +1003,9 @@ export class PostgresFeedLog implements FeedLogController {
             await connection.query(
                 `UPDATE ${s}.feed_log_instance SET state = 'evicted' WHERE instance_id = ANY($1::integer[])`,
                 [live.map(r => r.instance_id)]);
+            // Delivered to every listening process when this commits.
+            await connection.query(`SELECT pg_notify($1, $2)`,
+                [this.channel, live.map(r => r.instance_id).join(",")]);
             const released = new Map<string, number>();
             for (const r of live) {
                 released.set(r.text_md5, (released.get(r.text_md5) ?? 0) + 1);
@@ -914,6 +1070,7 @@ export class PostgresFeedLog implements FeedLogController {
         const s = this.host.schema;
         const held = heldConnection(connection);
         const types = [...new Set(facts.map(f => f.type))];
+        this.demand.recordSave(types);
         const candidates: Candidate[] = [];
         const adds = new Map<number, Map<string, LogTuple>>();
         const removes = new Map<number, Map<string, LogTuple>>();
@@ -1020,6 +1177,11 @@ export class PostgresFeedLog implements FeedLogController {
                     continue;
                 }
                 const instanceId: number = target.instance_id;
+                if (!affected.has(instanceId)) {
+                    // One landing write per save and instance, as one append
+                    // or removal serves it.
+                    this.demand.recordWrites(candidate.key);
+                }
                 affected.add(instanceId);
                 const pinId = pinIds.get(`${candidate.fact.type}:${candidate.fact.hash}`);
                 if (pinId === undefined) {
@@ -1244,9 +1406,12 @@ export class PostgresFeedLog implements FeedLogController {
                     ` moved AS (` +
                     `   UPDATE ${s}.feed_log_instance i SET watermark = i.watermark + c.n, next_position = i.watermark + c.n + 1` +
                     `   FROM counted c WHERE i.instance_id = c.instance_id` +
-                    `   RETURNING i.instance_id)` +
-                    ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted`,
-                    [JSON.stringify(rows)]);
+                    `   RETURNING i.instance_id),` +
+                    // Delivered to every listening process when this commits.
+                    ` notified AS (SELECT pg_notify($2, string_agg(instance_id::text, ',')) FROM moved HAVING count(*) > 0)` +
+                    ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted,` +
+                    ` (SELECT count(*) FROM notified) AS notified`,
+                    [JSON.stringify(rows), this.channel]);
                 w.appendStatements++;
                 const fresh = Number(counts[0].fresh);
                 if (Number(counts[0].inserted) !== fresh) {
@@ -1260,6 +1425,8 @@ export class PostgresFeedLog implements FeedLogController {
             this.counters.appendedTuples += appended;
         }
         finally {
+            // After the commit (or the rollback), before the save returns.
+            this.watermarks.invalidate(nonEmpty.map(b => b.instanceId));
             w.appendMs += performance.now() - t;
         }
     }
@@ -1313,9 +1480,57 @@ export class PostgresFeedLog implements FeedLogController {
         return instance.mode !== "auto" ? instance.mode : this.defaultMode;
     }
 
-    /** Sweep at most once per window, from the read path, so that no timer is needed. */
+    /** Sweep at most once per `sweepMs`, from the read path, so that no timer is needed. */
+    /** The channel on which a commit that changes a log's watermark, generation or state notifies. */
+    private get channel(): string {
+        return `jinaga_feed_log.${this.host.schema}`;
+    }
+
+    /**
+     * Listen, on a connection of its own, for other processes' changes to
+     * logs. The watermark cache keeps entries only while it listens; when the
+     * connection drops, every entry goes, and it tries again in a second.
+     */
+    private ensureListener(): void {
+        if (this.listener || this.closed || !this.host.newListener) {
+            return;
+        }
+        const client = this.host.newListener();
+        this.listener = client;
+        const fail = (error?: unknown) => {
+            if (this.listener !== client) {
+                return;
+            }
+            this.listener = null;
+            this.watermarks.deaf();
+            if (error) {
+                Trace.warn(`The feed log's listener failed: ${error}`);
+            }
+            client.end().catch(() => undefined);
+            if (!this.closed) {
+                setTimeout(() => this.ensureListener(), 1000).unref();
+            }
+        };
+        client.on("error", fail);
+        client.on("end", () => fail());
+        client.on("notification", message => {
+            if (message.channel === this.channel && message.payload) {
+                this.watermarks.invalidate(message.payload.split(",").map(Number));
+            }
+        });
+        client.connect()
+            .then(() => client.query(`LISTEN "${this.channel.replace(/"/g, '""')}"`))
+            .then(() => {
+                if (this.listener === client) {
+                    // A listening socket does not keep the process alive.
+                    (client as any).connection?.stream?.unref?.();
+                    this.watermarks.listening();
+                }
+            }, fail);
+    }
+
     private considerSweep(): void {
-        if (this.now() - this.lastSweep >= this.demand.current.windowMs) {
+        if (this.now() - this.lastSweep >= this.demand.current.sweepMs) {
             this.startSweep();
         }
     }

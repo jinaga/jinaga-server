@@ -43,8 +43,8 @@ import { DeclaredContentPolicy } from "./content/declared-content-policy";
 import { MemoryContentIndex } from "./content/memory-content-index";
 import { FileSystemObjectStore } from "./content/object-store";
 import { PostgresContentIndex } from "./content/postgres-content-index";
-import { FeedLogConfig, feedLogThresholds } from "./feeds/feed-log/config";
-import { FeedLogThresholds } from "./feeds/feed-log/demand";
+import { FeedLogConfig, feedLogTrigger } from "./feeds/feed-log/config";
+import { FeedLogTrigger } from "./feeds/feed-log/demand";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
 import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
@@ -154,10 +154,12 @@ export type JinagaServerConfig = {
      * runs the same statements it always has. Needs `pgStore`, and the tables
      * `setup.sql` creates.
      *
-     * An instance gets a log once it is read `initReads` times within
-     * `windowMs`, and loses it when its reads in the window fall below
-     * `evictReads`. `JinagaServerInstance.feedLog` changes these at runtime
-     * and pins instances to either path.
+     * An instance gets a log once the Postgres CPU its reads would save over
+     * `horizonMs`, less what the writes landing in it would cost the log,
+     * exceeds the cost of building it; it loses the log when that saving
+     * turns negative or the budget of logs (`maxLogs`) needs its place (see
+     * `FeedLogConfig`). `JinagaServerInstance.feedLog` changes these at
+     * runtime and pins instances to either path.
      */
     feedLog?: FeedLogConfig
 };
@@ -199,7 +201,7 @@ export class JinagaServer {
         // its statements named behind a pooler the operator meant to turn
         // them off for.
         const feedStatements = validateFeedStatements(config.feedStatements);
-        const feedLog = feedLogThresholds(config.feedLog);
+        const feedLog = feedLogTrigger(config.feedLog);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
@@ -232,6 +234,7 @@ export class JinagaServer {
 
         async function close() {
             stopFeedUsageReporting();
+            await store.close();
             for (const pool of Object.values(pools)) {
                 await pool.end();
             }
@@ -410,7 +413,7 @@ function createStore(
     pool: Pool | undefined,
     schema: string,
     feedStatements: FeedStatementMode,
-    feedLog: FeedLogThresholds | null
+    feedLog: FeedLogTrigger | null
 ): Storage {
     if (pool) {
         return new PostgresStore(pool, schema, feedStatements, feedLog);

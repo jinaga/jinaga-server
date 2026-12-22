@@ -1,6 +1,6 @@
 const { Client, Pool } = require('pg');
 const { buildFeeds, buildModel, dehydrateFact, dehydrateReference, SpecificationParser, Trace, User } = require('jinaga');
-const { PostgresStore } = require('./jinaga-server');
+const { defaultTrigger, PostgresStore } = require('./jinaga-server');
 
 // The feed log (JinagaServerConfig.feedLog, jinaga-spec#158) against the feed
 // query it stands in for. Every save goes through a store with the log, so
@@ -90,7 +90,8 @@ const feeds = buildFeeds(specification);
 const excludingFeed = feeds.find(feed =>
     feed.matches.some(match => match.conditions.some(c => c.type === "existential")));
 
-const thresholds = { initReads: 1000000, windowMs: 60000, evictReads: 0 };
+// A trigger that never initializes on its own: the tests pin what they log.
+const thresholds = { ...defaultTrigger, initCostMs: 1e12 };
 
 function envelopes(fact) {
     return dehydrateFact(fact).map(record => ({ fact: record, signatures: [] }));
@@ -147,6 +148,7 @@ describe("feed log", () => {
 
     afterEach(async () => {
         await logStore.feedLogController.idle();
+        await logStore.close();
     });
 
     it("serves the same tuples as the feed query through interleaved saves and paged reads", async () => {
@@ -356,25 +358,35 @@ describe("feed log", () => {
     it("initializes a log on demand and evicts it when demand falls", async () => {
         const controller = logStore.feedLogController;
         controller.setDefaultMode("auto");
-        controller.setThresholds({ initReads: 3, windowMs: 600000, evictReads: 1 });
+        // A fallback read saves what it cost (a log read is priced at
+        // nothing), and an init costs 2.5 fallback reads: the trigger logs the
+        // instance after a few reads, from their observed cost.
+        controller.setTrigger({ logReadMs: 0, initCostMs: 0, initReadRatio: 2.5, hitCostMs: 1, shapeCostMs: 0 });
         const { site, start } = await newSite(logStore);
         const post = new Post(site, "demand");
         await logStore.save([...envelopes(post), ...envelopes(new Title(post, "demand"))]);
 
-        for (let i = 0; i < 2; i++) {
+        let reads = 0;
+        while (controller.stats().readyInstances === 0 && reads < 20) {
             expect((await logStore.feed(excludingFeed, start, "")).bookmark).not.toMatch(/^L/);
+            reads++;
+            await controller.idle();
         }
-        await controller.idle();
-        expect(controller.stats().readyInstances).toBe(0);
-        // The third read within the window crosses initReads.
-        await logStore.feed(excludingFeed, start, "");
-        await controller.idle();
+        expect(reads).toBeGreaterThanOrEqual(3);
+        expect(reads).toBeLessThan(20);
+        const ready = controller.stats().instances.find(i => i.status === "ready");
+        expect(ready.fallbackMs).toBeGreaterThan(0);
         const page = await logStore.feed(excludingFeed, start, "");
         expect(page.bookmark).toMatch(/^L1:/);
         expect(page.tuples.length).toBe(1);
 
-        // Four reads in the window; raising the eviction threshold above that evicts it.
-        controller.setThresholds({ initReads: 10, evictReads: 10 });
+        // A write that lands in the log is counted; once a landing write
+        // costs more than the reads saved, the sweep evicts the log.
+        const another = new Post(site, "landing");
+        await logStore.save([...envelopes(another), ...envelopes(new Title(another, "landing"))]);
+        const instance = controller.stats().instances.find(i => i.status === "ready");
+        expect(instance.writes).toBeCloseTo(1, 3);
+        controller.setTrigger({ hitCostMs: 1e9 });
         await controller.sweep();
         expect(controller.stats().readyInstances).toBe(0);
         expect((await logStore.feed(excludingFeed, start, page.bookmark)).bookmark).not.toMatch(/^L/);
@@ -721,11 +733,11 @@ function describe_(feed) {
 describe("feed log configuration", () => {
     it("exposes the controls only when the log is enabled", async () => {
         const { JinagaServer } = require('./jinaga-server');
-        const enabled = JinagaServer.create({ pgStore: connectionString, feedLog: { enabled: true, initReads: 5, windowMs: 1000 } });
+        const enabled = JinagaServer.create({ pgStore: connectionString, feedLog: { enabled: true, horizonMs: 1000 } });
         const disabled = JinagaServer.create({ pgStore: connectionString });
         try {
-            expect(enabled.feedLog.thresholds()).toEqual({ initReads: 5, windowMs: 1000, evictReads: 2 });
-            expect(enabled.feedLog.setThresholds({ initReads: 50 })).toEqual({ initReads: 50, windowMs: 1000, evictReads: 25 });
+            expect(enabled.feedLog.trigger()).toEqual({ ...defaultTrigger, horizonMs: 1000 });
+            expect(enabled.feedLog.setTrigger({ initCostMs: 50 })).toEqual({ ...defaultTrigger, horizonMs: 1000, initCostMs: 50 });
             expect(disabled.feedLog).toBeUndefined();
         }
         finally {
@@ -733,4 +745,201 @@ describe("feed log configuration", () => {
             await disabled.close();
         }
     });
+});
+
+// A worker polls a queue for work: every few minutes it reads the queue's
+// feeds from its bookmarks, and nearly always finds nothing, because writes
+// are rare and every item is eventually completed. The queue is the posts of
+// a site that no deletion excludes; its history of completed items grows
+// while it stays empty. Each poll on the fallback checks out database
+// connections and, for the feed of completions, walks the whole history.
+describe("feed log for workers polling a queue", () => {
+    const http = require('http');
+    const express = require('express');
+    const { JinagaServer } = require('./jinaga-server');
+    const queueSpecification = parse(`(site: ${siteType}) {
+        post: ${postType} [
+            post->site: ${siteType} = site
+            !E { d: ${deletedType} [ d->post: ${postType} = post ] }
+        ]
+    } => post`);
+    const queueFeeds = buildFeeds(queueSpecification);
+    const openFeed = queueFeeds.find(feed =>
+        feed.matches.some(match => match.conditions.some(c => c.type === "existential")));
+    const completionsFeed = queueFeeds.find(feed => feed !== openFeed);
+
+    // A queue whose `size` items are all completed, saved through `store`.
+    async function completedQueue(store, size) {
+        const { site, start } = await newSite(store);
+        for (let i = 0; i < size; i += 250) {
+            const batch = [];
+            for (let j = i; j < Math.min(size, i + 250); j++) {
+                const item = new Post(site, `item-${j}`);
+                batch.push(...envelopes(item), ...envelopes(new PostDeleted(item)));
+            }
+            await store.save(batch);
+        }
+        return { site, start };
+    }
+
+    function request(port, method, path, body, headers) {
+        return new Promise((resolve, reject) => {
+            const req = http.request(`http://127.0.0.1:${port}${path}`, { method, headers }, res => {
+                let text = "";
+                res.on("data", c => text += c);
+                res.on("end", () => res.statusCode < 300 ? resolve(text) : reject(new Error(`${res.statusCode} ${text}`)));
+            });
+            req.on("error", reject);
+            req.end(body);
+        });
+    }
+
+    it("logs a queue that one worker polls, where it finds nothing, under the default trigger", async () => {
+        const server = JinagaServer.create({ pgStore: connectionString, feedLog: { enabled: true } });
+        const app = express();
+        app.use(express.json());
+        app.use(express.text());
+        app.use("/jinaga", server.handler);
+        const listener = http.createServer(app);
+        await new Promise(resolve => listener.listen(0, "127.0.0.1", resolve));
+        const port = listener.address().port;
+        try {
+            const store = new PostgresStore(pool, "public", "named");
+            const { start } = await completedQueue(store, 3000);
+            const declaration = `let site: ${siteType} = #${start[0].hash}\n`;
+            const { feeds: hashes } = JSON.parse(await request(port, "POST", "/jinaga/feeds",
+                `${declaration}\n${describe_(queueSpecification)}`, { "Content-Type": "text/plain" }));
+            expect(hashes.length).toBe(2);
+
+            // One worker. Its first poll catches up on the history; each
+            // later one finds nothing. 40 polls of each feed: fewer than the
+            // 100 reads in 10 s the read-rate window needed, however fast
+            // they come, so that window never logs this queue.
+            const bookmarks = hashes.map(() => "");
+            let empty = 0;
+            for (let poll = 0; poll < 40; poll++) {
+                for (let f = 0; f < hashes.length; f++) {
+                    while (true) {
+                        const page = JSON.parse(await request(port, "GET",
+                            `/jinaga/feeds/${hashes[f]}?b=${encodeURIComponent(bookmarks[f])}`, undefined, { Accept: "application/json" }));
+                        bookmarks[f] = page.bookmark;
+                        if (page.references.length === 0) break;
+                    }
+                    if (poll > 0) empty++;
+                }
+            }
+            expect(empty).toBe(78);
+            await server.feedLog.idle();
+            const stats = server.feedLog.stats();
+            // The feed of completions joins every item of the history to
+            // find none past the bookmark; its empty reads soon repay its
+            // log's init, and the trigger logs it from what they cost.
+            expect(stats.readyInstances).toBeGreaterThanOrEqual(1);
+            const logged = stats.instances.filter(i => i.status === "ready");
+            for (const instance of logged) {
+                expect(instance.net).toBeGreaterThan(stats.trigger.initCostMs);
+            }
+        }
+        finally {
+            await new Promise(resolve => listener.close(resolve));
+            await server.feedLog.idle();
+            await server.close();
+        }
+    }, 120000);
+
+    // Polling the store for a state the listener reaches on its own
+    // connection, which no event of the store's announces.
+    async function listening(controller) {
+        for (let i = 0; i < 100 && !(controller.stats().watermarkCache || {}).live; i++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    }
+
+    it("answers a caught-up worker's empty read with no database connection", async () => {
+        const countingPool = new Pool({ connectionString, max: 5 });
+        const connect = countingPool.connect.bind(countingPool);
+        let checkouts = 0;
+        countingPool.connect = (...args) => { checkouts++; return connect(...args); };
+        const store = new PostgresStore(countingPool, "public", "named", thresholds);
+        try {
+            const { start } = await completedQueue(store, 20);
+            const bookmarks = [];
+            for (const feed of queueFeeds) {
+                expect(await store.feedLogController.force(feed, start, "log")).toBe(true);
+            }
+            await listening(store.feedLogController);
+            for (const feed of queueFeeds) {
+                bookmarks.push((await drain(store, feed, start, "")).bookmark);
+            }
+            expect(bookmarks.every(b => /^L/.test(b))).toBe(true);
+
+            checkouts = 0;
+            for (let poll = 0; poll < 10; poll++) {
+                for (let f = 0; f < queueFeeds.length; f++) {
+                    const page = await store.feed(queueFeeds[f], start, bookmarks[f]);
+                    expect(page.tuples.length).toBe(0);
+                    expect(page.bookmark).toBe(bookmarks[f]);
+                }
+            }
+            expect(checkouts).toBe(0);
+        }
+        finally {
+            await store.close();
+            await countingPool.end();
+        }
+    });
+
+    it("never skips a tuple that another process appends behind a cached watermark", async () => {
+        // Two stores on two pools: the reader's process, with a warm cache,
+        // and a writer's, whose save appends to the same log and notifies.
+        const writerPool = new Pool({ connectionString, max: 5 });
+        const reader = new PostgresStore(pool, "public", "named", thresholds);
+        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
+        try {
+            const { site, start } = await completedQueue(reader, 20);
+            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
+            await listening(reader.feedLogController);
+            let { bookmark } = await drain(reader, openFeed, start, "");
+            await reader.feed(openFeed, start, bookmark);
+            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+
+            for (let i = 0; i < 5; i++) {
+                const item = new Post(site, `late-${i}`);
+                await writer.save(envelopes(item));
+                const hash = dehydrateReference(item).hash;
+                // Until the writer's notification arrives, the reader's cache
+                // may answer empty; such an answer must leave the bookmark
+                // where it was, so the next read still finds the item.
+                let found = false;
+                for (let attempt = 0; attempt < 200 && !found; attempt++) {
+                    const page = await reader.feed(openFeed, start, bookmark);
+                    if (page.tuples.length === 0) {
+                        expect(page.bookmark).toBe(bookmark);
+                        await new Promise(resolve => setTimeout(resolve, 10));
+                    }
+                    else {
+                        expect(page.tuples.map(t => t.facts[0].hash)).toEqual([hash]);
+                        bookmark = page.bookmark;
+                        found = true;
+                    }
+                }
+                expect(found).toBe(true);
+                // Completed: the item leaves the queue, and no read returns it.
+                await writer.save(envelopes(new PostDeleted(item)));
+            }
+            const rest = await drain(reader, openFeed, start, bookmark);
+            expect(rest.delivered.size).toBe(0);
+            expect(sorted((await drain(reader, openFeed, start, "")).delivered))
+                .toEqual(sorted(await fullRead(fallbackStoreFor(pool), openFeed, start)));
+        }
+        finally {
+            await reader.close();
+            await writer.close();
+            await writerPool.end();
+        }
+    });
+
+    function fallbackStoreFor(p) {
+        return new PostgresStore(p, "public", "named");
+    }
 });

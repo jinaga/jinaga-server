@@ -8,8 +8,8 @@
 // when this was written and are guessed; they are marked `LOG-API`:
 //
 //   1. How the config reaches the store: the fourth constructor argument,
-//      `new PostgresStore(pool, schema, feedStatements, thresholds)`, where
-//      thresholds = feedLogThresholds(FeedLogConfig) exactly as
+//      `new PostgresStore(pool, schema, feedStatements, trigger)`, where
+//      trigger = feedLogTrigger(FeedLogConfig) exactly as
 //      JinagaServer.create derives them.
 //   2. Where the controller hangs off the store: the `feedLogController`
 //      getter (a method or a `feedLog` property are also accepted).
@@ -22,13 +22,20 @@ import { performance } from "perf_hooks";
 import { Pool } from "pg";
 import { PostgresStore } from "../../src/postgres/postgres-store";
 import { instanceKey } from "../../src/feeds/feed-identity";
-import { feedLogThresholds } from "../../src/feeds/feed-log/config";
+// The configuration function is looked up rather than imported by name, so
+// this adapter also runs against a checkout whose log has the read-rate
+// window (feedLogThresholds, 4a6cda5 and before) instead of the cost-based
+// trigger (feedLogTrigger).
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const feedLogConfig = require("../../src/feeds/feed-log/config");
+const feedLogSettings: (config: any) => any = feedLogConfig.feedLogTrigger ?? feedLogConfig.feedLogThresholds;
 import { SCHEMA } from "./common";
 
 /**
  * fallback   – today's PostgresStore.feed, feedLog disabled.
- * log        – feedLog enabled, default mode "auto": an instance gets a log
- *              once its reads within windowMs reach initReads.
+ * log        – feedLog enabled, default mode "auto": the trigger decides
+ *              (cost-based; on older checkouts, reads within windowMs
+ *              reaching initReads).
  * log-forced – feedLog enabled, default mode "log", and every instance the
  *              harness reads is pinned to "log" before warm-up (timed), so
  *              every instance is served from a log (the rate sweep).
@@ -69,11 +76,13 @@ export interface Mechanism {
 
 export class MechanismUnavailable extends Error { }
 
-export interface MechanismOptions {
-    initReads?: number;   // reads of an instance within windowMs that earn it a log
-    windowMs?: number;    // sliding window
-    evictReads?: number;  // reads within the window below which a log is evicted
-}
+/**
+ * The trigger's settings, passed to the controller as given: the cost-based
+ * trigger's (horizonMs, readSavingMs, initCostMs, hitCostMs, shapeCostMs,
+ * maxLogs, sweepMs) or, on an older checkout, initReads, windowMs and
+ * evictReads.
+ */
+export type MechanismOptions = Record<string, number>;
 
 export function namedStart(feed: Specification, start: FactReference[]): ReferencesByName {
     return feed.given.reduce((m, g, i) => ({ ...m, [g.label.name]: start[i] }), {} as ReferencesByName);
@@ -95,10 +104,10 @@ export function createMechanism(pool: Pool, name: MechanismName, options: Mechan
         };
     }
 
-    const thresholds = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined));
+    const settings = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined));
     // LOG-API (1): the FeedLogConfig as the constructor's fourth argument.
     const StoreCtor = PostgresStore as any;
-    const store: PostgresStore = new StoreCtor(pool, SCHEMA, undefined, feedLogThresholds({ enabled: true, ...thresholds }));
+    const store: PostgresStore = new StoreCtor(pool, SCHEMA, undefined, feedLogSettings({ enabled: true, ...settings }));
 
     // LOG-API (2): where the FeedLogController lives.
     const s = store as any;
@@ -110,7 +119,7 @@ export function createMechanism(pool: Pool, name: MechanismName, options: Mechan
             `mechanism "${name}" needs the feed-log controller (force, stats, setDefaultMode) on PostgresStore; ` +
             `it is not reachable yet. Edit the LOG-API lines in integration-test/load/mechanism.ts once it is.`);
     }
-    if (Object.keys(thresholds).length > 0) api.setThresholds(thresholds);
+    applyTrigger(api, settings);
     api.setDefaultMode(name === "log-forced" ? "log" : "auto");
 
     let forcedInitMsTotal = 0;
@@ -153,4 +162,22 @@ export function createMechanism(pool: Pool, name: MechanismName, options: Mechan
         },
         logTablePatterns,
     };
+}
+
+/**
+ * Set the log's demand trigger from a JSON object, whichever trigger the
+ * controller has: the cost-based one (`setTrigger`) or the read-rate window
+ * of 4a6cda5 and before (`setThresholds`: initReads, windowMs, evictReads).
+ * An empty object changes nothing.
+ */
+export function applyTrigger(controller: any, trigger: Record<string, number>): void {
+    if (!controller || Object.keys(trigger).length === 0) return;
+    if (typeof controller.setTrigger === "function") controller.setTrigger(trigger);
+    else controller.setThresholds(trigger);
+}
+
+/** The trigger in force, whichever kind. */
+export function describeTrigger(controller: any): Record<string, number> | null {
+    if (!controller) return null;
+    return typeof controller.trigger === "function" ? controller.trigger() : controller.thresholds();
 }

@@ -4,7 +4,7 @@ export { AuthorizationKeystore } from "./authorization/authorization-keystore";
 export { DistributedFactCache } from "./authorization/distributed-fact-cache";
 export { FeedKeys, feedKeys, instanceKey, instanceKeyer, shapeKey } from "./feeds/feed-identity";
 export { FeedLogConfig } from "./feeds/feed-log/config";
-export { FeedLogMode, FeedLogThresholds } from "./feeds/feed-log/demand";
+export { defaultTrigger, FeedLogMode, FeedLogTrigger } from "./feeds/feed-log/demand";
 export { formatLogBookmark, parseLogBookmark } from "./feeds/feed-log/log-bookmark";
 export { FeedLogController, FeedLogStats } from "./postgres/feed-log";
 export { FeedStreamSession, FeedStreamSessionConfig, defaultFeedStreamSessionConfig } from "./feeds/feed-stream-session";

@@ -50,6 +50,9 @@ const O = {
     sweepShapes: opt(["--sweep-shapes"], "sitePosts,siteLivePosts,postComments").split(",") as ShapeName[],
     sweepSize: num(["--sweep-size"], 100),
     sweepWrites: opt(["--sweep-writes"], "proportional") as "proportional" | "uniform",
+    // The log's trigger, as JSON for the controller (see mechanism.ts). The
+    // three flags below are the read-rate window's, for older checkouts.
+    logTrigger: opt(["--log-trigger"], "{}"),
     logInitReads: opt(["--log-init-reads"], ""),
     logWindowMs: opt(["--log-window-ms"], ""),
     logEvictReads: opt(["--log-evict-reads"], ""),
@@ -422,8 +425,9 @@ async function main() {
     try {
         const n = (v: string) => v === "" ? undefined : Number(v);
         mech = createMechanism(pool, O.mechanism, {
+            ...JSON.parse(O.logTrigger),
             initReads: n(O.logInitReads), windowMs: n(O.logWindowMs), evictReads: n(O.logEvictReads),
-        });
+        } as Record<string, number>);
     }
     catch (e) {
         if (e instanceof MechanismUnavailable) { console.error(e.message); await admin.end(); await pool.end(); process.exit(3); }
@@ -543,6 +547,7 @@ async function main() {
         label: O.label, rates: O.mode === "sweep" ? O.rates.join(" ") : "", pool: O.pool, duration_s: round(elapsed, 1), warmup_s: O.warmup, ratio: O.ratio,
         coalesce: O.coalesce ? 1 : 0, churn: O.churn, poll_ms: O.pollMs, instances: instances.length,
         log_init_reads: O.logInitReads, log_window_ms: O.logWindowMs, log_evict_reads: O.logEvictReads,
+        log_trigger: O.logTrigger.replace(/,/g, ";"),
         client_reads: metrics.clientReads, store_reads: metrics.storeReads,
         reads_per_s: round(metrics.clientReads / elapsed, 1), writes: metrics.writes,
         writes_per_s: round(metrics.writes / elapsed, 2),

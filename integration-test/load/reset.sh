@@ -1,5 +1,6 @@
 #!/bin/bash
-# Reset the load database to the seed: copy the loadtest_seed template (fast),
+# Reset the load database to the seed: copy the loadtest_seed template (fast,
+# or LOAD_TEMPLATE, e.g. loadtest_queue from queue-seed.sh),
 # rebuilding the template from seed.dump if it is missing. Then re-apply
 # setup.sql and grant.sql, so tables added to the schema after the seed was
 # taken (e.g. the feed log's) exist and are granted.
@@ -23,7 +24,7 @@ if [ -z "$("${PSQL[@]}" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datnam
     "${PSQL[@]}" -d "${DB}_seed" -c "ANALYZE"
 fi
 
-"${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB TEMPLATE ${DB}_seed"
+"${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB TEMPLATE ${LOAD_TEMPLATE:-${DB}_seed}"
 "${PSQL[@]}" -d "$DB" -f "$REPO_DIR/setup.sql" >/dev/null
 "${PSQL[@]}" -d "$DB" -v app_user="$APP_USER" -f "$REPO_DIR/grant.sql" >/dev/null
 "${PSQL[@]}" -d "$DB" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" -c "CHECKPOINT"

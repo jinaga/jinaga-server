@@ -20,7 +20,8 @@ import {
     Trace,
     uniqueFactReferences
 } from "jinaga";
-import { Pool, PoolClient } from "pg";
+import { Client, Pool, PoolClient } from "pg";
+import { performance } from "perf_hooks";
 
 import { compareBookmarkPositions, parseBookmarkPositions } from "../util/bookmark";
 import { distinct, flatten } from "../util/fn";
@@ -53,7 +54,7 @@ import {
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
 import { FeedLogController, PostgresFeedLog } from "./feed-log";
-import { FeedLogThresholds } from "../feeds/feed-log/demand";
+import { FeedLogTrigger } from "../feeds/feed-log/demand";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
 
 interface PostgresFactRecord extends FactRecord {
@@ -329,7 +330,7 @@ export class PostgresStore implements Storage {
         pool: Pool,
         private schema: string,
         feedStatements?: FeedStatementMode,
-        feedLog?: FeedLogThresholds | null
+        feedLog?: FeedLogTrigger | null
     ) {
         this.connectionFactory = new ConnectionFactory(pool);
         this.feedStatements = validateFeedStatements(feedStatements);
@@ -343,7 +344,9 @@ export class PostgresStore implements Storage {
                 feedStatements: this.feedStatements,
                 loadFactTypesFromFeed: (feed, connection) => this.loadFactTypesFromFeed(feed, connection),
                 loadRolesFromFeed: (feed, factTypes, connection) => this.loadRolesFromFeed(feed, factTypes, connection),
-                idOrderValidated: () => this.idOrderValidated()
+                idOrderValidated: () => this.idOrderValidated(),
+                // The pool's own settings, for one connection outside it.
+                newListener: () => new Client((pool as any).options)
             }, feedLog)
             : null;
     }
@@ -353,8 +356,10 @@ export class PostgresStore implements Storage {
         return this.feedLog;
     }
 
-    close() {
-        return Promise.resolve();
+    async close() {
+        if (this.feedLog) {
+            await this.feedLog.close();
+        }
     }
     
     /**
@@ -728,6 +733,7 @@ export class PostgresStore implements Storage {
             }
             bookmark = outcome.fallbackBookmark;
         }
+        const began = performance.now();
         const factTypes: FactTypeMap = await this.loadFactTypesFromFeed(feed);
         const roleMap: RoleMap = await this.loadRolesFromFeed(feed, factTypes);
         const idOrderValidated = await this.idOrderValidated();
@@ -763,6 +769,9 @@ export class PostgresStore implements Storage {
                 sql.parameters);
         });
         const tuples = rows.map(row => loadFactTuple(sql.labels, row));
+        if (this.feedLog) {
+            this.feedLog.observeFallback(feed, start, bookmark, tuples, performance.now() - began);
+        }
         return {
             tuples,
             bookmark: tuples.length > 0

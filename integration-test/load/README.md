@@ -18,6 +18,12 @@ write), with the feed log off (`fallback`) and on (`log`, `log-forced`).
 | `analyze-writecost.py` | Summarises `writecost.csv`: overhead per shape, type and k against the disabled log, cost versus k, additivity, and the per-shape and per-instance thresholds (`results/writecost-summary.json`). |
 | `check-logs.ts` | After a run, compares every `ready` log in the database with the feed query (a fresh store adopts each log, pages it, and pages the fallback); prints mismatches and appends a summary to `<out>/check-logs.csv`. Used after the two-process runs. |
 | `analyze.py` | Summarises `results/` into markdown tables and `results/summary.json`, including the break-even read count per logged feed instance. |
+| `worker-server.ts` | A jinaga-server process for the worker scenarios: `JinagaServer.create` with a Postgres store and keystore (so reads are merged in flight), the feed log per `--mechanism` (`fallback`, `log-forced`, `log`), `--cache 0|1` for the watermark cache, and `/admin` routes (`reset`, `stats`, `force`, `trigger`, `sweep`, `hwm`). It wraps `Pool.prototype.connect` to count checkouts, wait and hold time by what asked (feed read, save, notification read, other) and the most connections held at once. |
+| `worker.ts` / `run-worker.sh` / `ana-worker.py` | Long-poll workers on the blog model: K streams per feed instance through the real streaming route, reconnecting every 5 minutes (compressed), woken by Poisson landing writes, with background writes. One row per run in `results/worker/runs.csv`. |
+| `queue.ts` | The work-queue model: `Work.Queue`, `Work.Item`, `Work.Item.Completion`, and the queue specification `(q) { i [i->queue = q !E { c [c->item = i] }] } => i`, whose two feeds are the open items and their completions. |
+| `queue-seed.sh` / `queue-seed.ts` | Adds all-completed queues to the blog seed (by default 10 of 100 items, 5 of 1,000, 2 of 10,000 and 2 of 50,000; 252k facts) and templates `loadtest_queue`. `LOAD_TEMPLATE=loadtest_queue ./reset.sh` restores it. |
+| `queue-bench.ts` | One read at a time, per queue size and feed: a caught-up reader's empty read, a read from the empty bookmark, a new reader's catch-up, and (log) the init; checkouts, hold time, statement time and buffers per read. `results/queue/bench.csv`. |
+| `queue-worker.ts` / `run-queue.sh` / `ana-queue.py` | Workers polling queues through `GET /jinaga/feeds/:hash` every 5 minutes (compressed), starting caught up, completing what they find; a producer adds items at 1/day, 1/h or 1/min per queue. Per request: pool checkouts and hold time, mean and peak connections held, Postgres CPU and statement time. `results/queue-worker/runs.csv`. |
 | `RESULTS.md` | The measurements of December 2026 and what they show. Runs after the write-path fixes are in `results/after-fixes-1-2/`; `results/before-fixes-pool-probe/` holds matrix runs of the code before them (commit 2874141) with the pool counters. The shared shape set and one connection per save: `results/shared-shapes/`, with the code before it (826d44f) rerun in the same session in `results/shared-shapes-baseline/`. The append in one transaction: `results/one-transaction/` (`campaign.sh`, `ana.py`, `cmp.py`), with 8fec256 rerun in `results/one-transaction-baseline/`. |
 
 The data directory is not under the scratchpad because `/tmp/claude-0` is
@@ -89,6 +95,9 @@ whose API the adapter cannot find exits 3 instead of running the fallback.
 ./reset.sh && npx ts-node --transpile-only run.ts --mode sweep -m log-forced -W 4
 ./run-matrix.sh                  # everything; see the header for env overrides
 ./run-writecost.sh               # write cost per shape (~100 min); REPS, WRITERS, CONFIGS
+./queue-seed.sh                  # once: the work queues (≈80 s)
+LOAD_TEMPLATE=loadtest_queue ./reset.sh && npx ts-node --transpile-only queue-bench.ts --mechanism log-cache
+./run-queue.sh                   # the queue-worker campaign (~70 min); REPS, DURATION
 ```
 
 Defaults: 60 s measured after 15 s warm-up, pool 20 (`--pool`; the server's
