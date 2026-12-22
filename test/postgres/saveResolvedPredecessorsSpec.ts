@@ -11,9 +11,11 @@ import { PostgresStore } from "../../src/index";
 // with a prior) then cost time linear in the size of the store: about 50 ms of
 // Postgres CPU against 100k facts, where a save with one predecessor cost 1.6.
 //
-// Each reference is now resolved by a scalar subquery correlated on
-// `(hash, fact_type_id)`, which PostgreSQL runs as a probe of the unique index
-// on those columns. The lookup stays inside the insert statement, so it sees
+// A reference to a fact of the same batch is now joined to `inserted_fact`
+// set-wise. Any other reference is looked up in `fact` by a lateral subquery
+// correlated on `(hash, fact_type_id)`, which PostgreSQL runs as a probe of
+// the unique index on those columns. The lookup stays inside the insert
+// statement, so it sees
 // every fact committed before that statement starts, as the join did; and it
 // takes no parameters beyond the references themselves, so a batch fits the
 // bind-parameter limit exactly as before.
@@ -122,11 +124,12 @@ describe("PostgresStore.save resolves each predecessor by an index lookup", () =
         // One insert target, and one lookup for edges and one for ancestors.
         expect(reads).toEqual([
             "(hash, fact_type_id, data)",
-            "AS stored",
-            "AS stored"
+            "AS stored_fact",
+            "AS stored_fact"
         ]);
-        // Each lookup is a scalar subquery correlated on the whole unique key.
-        const lookups = Array.from(sql.matchAll(/FROM public\.fact AS stored\s+WHERE stored\.hash = (\w+)\.(\w+)\s+AND stored\.fact_type_id = (\w+)\.(\w+)\)/g));
+        // Each lookup is correlated on the whole unique key, and runs only
+        // for a reference the batch does not hold.
+        const lookups = Array.from(sql.matchAll(/FROM public\.fact AS stored_fact\s+WHERE batch\.fact_id IS NULL\s+AND stored_fact\.hash = (\w+)\.(\w+)\s+AND stored_fact\.fact_type_id = (\w+)\.(\w+)\s+\) AS stored ON true/g));
         expect(lookups.map(m => m.slice(1).join(" "))).toEqual([
             "new_edge predecessor_hash new_edge predecessor_fact_type_id",
             "new_ancestor ancestor_hash new_ancestor ancestor_fact_type_id"
