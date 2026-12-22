@@ -1524,6 +1524,9 @@ export class PostgresFeedLog implements FeedLogController {
                 Trace.warn(`The feed log's listener failed: ${error}`);
             }
             client.end().catch(() => undefined);
+            // A connection that went silent never answers the end; let go
+            // of its socket rather than wait.
+            (client as any).connection?.stream?.destroy?.();
             if (!this.closed) {
                 setTimeout(() => this.ensureListener(), 1000).unref();
             }

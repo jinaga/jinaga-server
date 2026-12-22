@@ -1410,3 +1410,133 @@ by up to 10% between reps, write p50 by up to 15%.
 - The blog worker campaign on streams was not finished (11 of 128 runs).
 - Write latency under the cache with many closed-loop readers is not
   separated from the load generator's saturation or from `NOTIFY`.
+
+## Correctness audit (2026-12-22)
+
+An adversarial pass over the feed log and its watermark cache, after merging
+`main` (jinaga-server#385, the set-wise predecessor lookup). Each candidate is
+a bug (with its test and the commit that fixes it), not a bug (with the
+argument), or a guard no test covered. Tests are in
+`integration-test/jinaga-test/feed-log.test.js` unless named otherwise; the
+cache's guards are unit-tested in `test/feeds/watermarkCacheSpec.ts`.
+
+**The write numbers above are stale.** Every write-cost and matrix baseline in
+this file was measured with the save statement that joined references to
+`inserted_fact UNION ALL fact` and so scanned `fact` under the save lock.
+#385 replaced it with an index probe. They have not been remeasured:
+correctness came first.
+
+### Bugs found and fixed
+
+| Bug | Test (fails before, passes after) | Commit |
+|---|---|---|
+| A `NOTIFY` payload of 8000 bytes or more fails its transaction. An append landing in more than about 1500 logged instances rolled back; the eviction replacing it sent the same list and failed, as did its retry, so the logs stayed ready without the tuple and their readers never received it. `evictAll` (after a purge) failed the same way. Now a list past 7000 bytes is sent as `*`, and a listener drops its whole cache. | "appends a fact that lands in more instances than one notification can name" (before: the log read lacked the deletion the fallback returned); "evicts more logs at once than one notification can name" (before: `payload string too long`; also checks another process's cache lets go on `*`) | 528517e |
+| A listening connection dropped silently (a NAT or load balancer idling it out) stays open at both ends. The cache kept answering a caught-up reader empty, and nothing else releases an entry, so a reader of a log another process appends to was stuck for good. Now a heartbeat every `heartbeatMs` (1 s) confirms delivery; the cache answers only within `maxSilenceMs` (5 s) of a confirmation, and an unanswered heartbeat drops the connection. | "stops answering from the watermark cache when its listener goes silent without closing" (a TCP proxy black-holes the listener; before: the item was never read) | 936446a |
+| A sweep started by a read runs its evictions unawaited; one that failed was an unhandled rejection, which ends a Node process. | "survives an eviction that fails during a sweep" (before: jest reports the unhandled rejection) | 3d4cc32 |
+| The migration that builds `ux_feed_log_tuple_position` evicts logs without notifying, so a running process could keep a cached watermark for a log that will never be appended again. It now notifies `*`. | None automated (it needs the unique index dropped on the shared schema); checked by hand: a listener on a fresh database receives `*` when `setup.sql` runs the block. | d61918a |
+
+### Candidates
+
+1. **Listener reconnect.** Not a bug for a connection that closes: `fail`
+   runs on `error` or `end`, calls `deaf()` (every entry dropped, no offer
+   accepted), and `listening()` runs only once `LISTEN` has returned, which
+   also bumps the epoch so a read begun before cannot refill. Notifications
+   committed after `LISTEN` returns are delivered; a read begun after it sees
+   in its snapshot whatever committed before. Covered by "reads from the
+   database while its listener is down, and caches again once it listens"
+   (kills removing `deaf()`). A connection that dies *without* closing was a
+   bug (above).
+2. **Eviction then re-initialization.** Not a bug. Nothing deletes a
+   `feed_log_instance` row (only the eviction `UPDATE`s; the migration
+   too), and re-initialization is `generation + 1` from `evicted` only, so a
+   key's generations never repeat. An entry answers only a bookmark of its
+   own generation. Covered by "carries a reader across eviction and
+   re-initialization" (kills dropping the increment or the restart from 0)
+   and the cache unit tests. Truncating the log tables by hand would restart
+   generations at 1 and could make an old bookmark skip; that is an operator
+   hazard, not a code path.
+3. **Removal behind a reader's bookmark.** Not a bug. Contract (both
+   paths): a page returns the tuples that match now and lie past the
+   bookmark, and never retracts. A reader past a removed tuple keeps it; it
+   learns of the removal from the excluding fact, which another feed of the
+   same specification (`buildFeeds`' feed of the negating fact) delivers.
+   The fallback's `NOT EXISTS` behaves the same: it hides the tuple only from
+   readers not yet past it. A removal changes no watermark, so it needs no
+   invalidation (documentation corrected). New test: "keeps a tuple removed
+   when its removal commits between the inverse that found it and its
+   append" exercises the tombstone path (kills letting the append un-remove
+   it).
+4. **Token race; out-of-order refills.** Not a bug: an offer is refused if
+   its instance was invalidated after its token, and a same-generation offer
+   never lowers an entry. Unit tests cover both, plus the epoch, `prune`'s
+   floor and the generation check.
+5. **Notify on every change.** Append (when `W` moves; nothing visible
+   changes otherwise), and every eviction, which all go through
+   `evictLocked`: forced, swept, over `maxLogs`, a failed or refused
+   initialization, a failed `afterSave`, the legacy switch guard, and
+   `evictAll` from purge and `purgeDescendants`. Removal: not needed (above).
+   Marking ready and re-initializing send none, and need none: re-initializing
+   starts only from `evicted`, every way into which notifies (now the
+   migration too); an entry is only taken from a page whose row is `ready`;
+   and a first initialization of a key has no prior row, so no process holds
+   an entry for it. Covered: removing the append's notify fails "never skips a
+   tuple that another process appends behind a cached watermark"; removing
+   the eviction's fails "never skips a tuple after another process evicts a
+   log behind a cached watermark" (new).
+6. **Fact-id bookmark conversion under concurrent appends.** Not a bug.
+   Fallback ids follow commit order, so any tuple a fallback page did not
+   see carries a fact newer than its bookmark `b`. The watermark and the
+   first position past `b` are read in one statement; every tuple past `b`
+   sits at or after that position or is appended above that watermark, and
+   the page that follows reads from there with its own watermark. So the
+   `REPEATABLE READ` around the two statements is not needed for safety, which
+   is why removing it fails nothing.
+7. **Cost trigger.** Not a bug: init and eviction change only which path
+   serves. A read racing an eviction is served a consistent page from its
+   snapshot; its next read falls back from `""` (re-delivery, no skip) or
+   restarts a new generation from 0. The same holds for an open stream and a
+   `maxLogs` eviction. One availability bug (the sweep's unhandled
+   rejection, above).
+8. **"never skips a tuple that another process appends behind a cached
+   watermark".** It exercises the race: with the append's `pg_notify`
+   removed it fails (the item is never read); at 4a6cda5 it failed only for
+   want of the cache's stats.
+9. **The five suites.** All five pass at the branch base (557391f) and at
+   head, run as `integration-test/run.sh` sets them up: on a fresh database
+   with `setup.sql`, `grant.sql` and the `alt` schema, and with the files it
+   copies into `jinaga-server/` (`setup.sql`, `repair-edge-order.sql`,
+   `test/content`). Run outside docker they fail for the environment: their
+   host is hard-coded `db`; content-service needs the copied vectors;
+   postgres-duplicates, read-endpoint and time-projection save fixed hashes
+   and fail on a database earlier runs left behind; feed-bookmark-prune
+   alters `ck_edge_successor_after_predecessor` and fails (or waited on a
+   lock, once) on a database a previous run left without it. None is caused
+   or masked by the branch.
+10. **#385 and the log.** Not a bug. The save statement resolves a stored
+    predecessor in its own snapshot, after the save lock, so it sees a
+    predecessor another save committed while it waited; the log's inverses
+    run after the commit on the same connection and read the same edges and
+    ancestors. A reference that resolves to nothing inserts no edge, which
+    hides the tuple from the inverses and from the fallback alike. New test:
+    "agrees with the fallback when a save's predecessors commit in another
+    process while it waits for the save lock" (with the lookup disabled, the
+    fallback itself loses the tuple and the test fails).
+
+### Guards no test covers
+
+- The legacy switch guard (`next_position ≠ W + 1` evicts): removing it
+  fails nothing, because `ux_feed_log_tuple_position` then rejects the
+  append, and the failure evicts the instance.
+- The page's `position <= watermark` bound: no committed state of the
+  merged protocol has a row above `W`; only a stranded #158 reservation can.
+- The check that an append inserted every fresh tuple: the instance lock
+  rules out the case.
+- The local invalidation after an eviction: the listener's copy of the
+  notification masks it, and so does `status = "none"` for this process's
+  own evictions; without it, a reader is delayed by at most the delivery of
+  the notification, bounded by `maxSilenceMs`.
+- The heartbeat's confirmation: without it the cache stops answering after
+  `maxSilenceMs`, which costs reads, not tuples.
+- The `REPEATABLE READ` of the conversion (candidate 6), the `LISTEN`
+  acknowledgement before `listening()`, and the token taken before the
+  read's statement: each guards a race no test drives deterministically.
