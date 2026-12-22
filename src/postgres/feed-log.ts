@@ -1005,7 +1005,7 @@ export class PostgresFeedLog implements FeedLogController {
                 [live.map(r => r.instance_id)]);
             // Delivered to every listening process when this commits.
             await connection.query(`SELECT pg_notify($1, $2)`,
-                [this.channel, live.map(r => r.instance_id).join(",")]);
+                [this.channel, notificationPayload(live.map(r => r.instance_id))]);
             const released = new Map<string, number>();
             for (const r of live) {
                 released.set(r.text_md5, (released.get(r.text_md5) ?? 0) + 1);
@@ -1408,7 +1408,8 @@ export class PostgresFeedLog implements FeedLogController {
                     `   FROM counted c WHERE i.instance_id = c.instance_id` +
                     `   RETURNING i.instance_id),` +
                     // Delivered to every listening process when this commits.
-                    ` notified AS (SELECT pg_notify($2, string_agg(instance_id::text, ',')) FROM moved HAVING count(*) > 0)` +
+                    ` agg AS (SELECT string_agg(instance_id::text, ',') AS ids FROM moved HAVING count(*) > 0),` +
+                    ` notified AS (SELECT pg_notify($2, CASE WHEN length(ids) <= ${notificationLimit} THEN ids ELSE '${everyInstance}' END) FROM agg)` +
                     ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted,` +
                     ` (SELECT count(*) FROM notified) AS notified`,
                     [JSON.stringify(rows), this.channel]);
@@ -1515,7 +1516,12 @@ export class PostgresFeedLog implements FeedLogController {
         client.on("end", () => fail());
         client.on("notification", message => {
             if (message.channel === this.channel && message.payload) {
-                this.watermarks.invalidate(message.payload.split(",").map(Number));
+                if (message.payload === everyInstance) {
+                    this.watermarks.clear();
+                }
+                else {
+                    this.watermarks.invalidate(message.payload.split(",").map(Number));
+                }
             }
         });
         client.connect()
@@ -1661,6 +1667,22 @@ function validateMode(mode: FeedLogMode): void {
  */
 export function logStatementName(sql: string): string {
     return `flog_${createHash('sha1').update(sql, 'utf8').digest('hex')}`;
+}
+
+/**
+ * The longest list of instance ids a notification carries. PostgreSQL refuses
+ * a payload of 8000 bytes or more, and the refusal fails the transaction that
+ * sends it: an append naming that many instances would roll back, and so
+ * would the eviction meant to replace it, leaving logs served without the
+ * tuples. Past this length a commit notifies `everyInstance` instead, and a
+ * listening process drops every entry of its watermark cache.
+ */
+export const notificationLimit = 7000;
+const everyInstance = "*";
+
+export function notificationPayload(ids: number[]): string {
+    const payload = ids.join(",");
+    return payload.length <= notificationLimit ? payload : everyInstance;
 }
 
 /** Planner settings for the append's transaction; see `append`. */
