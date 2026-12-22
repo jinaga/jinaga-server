@@ -55,18 +55,14 @@ type FactType = "title" | "post" | "comment" | "deletion";
 /** Statement categories, first match wins. Anything else is the save's own work. */
 const CATEGORIES: [string, RegExp][] = [
     ["txctl", /^(BEGIN|COMMIT|ROLLBACK)$/i],
-    // Since the shape set moved into the database: one read per save.
-    ["shapes", /FROM public\.feed_log_shape/],
-    // Before the write-path fixes the lookup selected by fact type; since, by instance key.
-    ["lookup", /FROM public\.feed_log_instance WHERE (state <> \S+ AND fact_types|instance_key = ANY)/],
+    ["lookup", /FROM public\.feed_log_instance WHERE instance_key = ANY/],
     ["factid", /AS v \(name, hash\)/],
-    // The append in one transaction: its instance lock and its insert.
-    ["append", /^SELECT instance_id, next_position, watermark FROM .* FOR UPDATE|^WITH x AS .* fresh AS/],
+    // The append, one transaction: its instance lock and its insert, which
+    // also moves the watermark.
+    ["append", /^SELECT instance_id FROM .* FOR UPDATE|^WITH x AS .* fresh AS/],
+    // The removal, one transaction: its instance lock and its tombstones.
     ["remove", /^SELECT instance_id, generation FROM public\.feed_log_instance .* FOR UPDATE/],
-    ["reserve", /SELECT instance_id, generation, next_position FROM|SET next_position|INSERT INTO public\.feed_log_reservation/],
     ["remove", /INSERT INTO public\.feed_log_tuple .*removed\)/],
-    ["insert", /UPDATE public\.feed_log_reservation r SET status|INSERT INTO public\.feed_log_tuple/],
-    ["resolve", /next_position, watermark FROM|DELETE FROM public\.feed_log_reservation|FROM public\.feed_log_reservation WHERE|SET watermark/],
     // Feed SQL (sqlFromFeed) selects hashN/idN columns of joined facts; the
     // save's statements do not. Only inverses run feed SQL in this benchmark.
     ["inverse", /^SELECT f\d+\.hash as hash\d+/i],
@@ -207,7 +203,7 @@ async function main() {
     // Statistics for the log tables as pinned, as autovacuum would give a
     // running server: otherwise a statement prepared while they were empty
     // keeps a plan that scans them whole until autovacuum analyzes them.
-    await admin.query("ANALYZE public.feed_log_instance, public.feed_log_tuple, public.feed_log_shape");
+    await admin.query("ANALYZE public.feed_log_instance, public.feed_log_tuple");
     await admin.query("CHECKPOINT");
 
     // Background CPU of the cluster with no load.
@@ -280,23 +276,16 @@ async function main() {
                 const d = (k: string) => b[k] - a[k];
                 row.as_saves = d("saves");
                 row.as_with_logged = d("savesWithLogged");
-                // reserve/insert/resolve: #158's three transactions (before the
-                // append in one transaction); append: the one transaction.
-                for (const k of ["totalMs", "lookupMs", "factIdMs", "removeMs", "reserveMs", "insertMs", "resolveMs", "appendMs"]) {
-                    row[`as_${k.replace(/Ms$/, "")}_ms_per_save`] = b[k] === undefined ? "" : per(d(k));
+                for (const k of ["totalMs", "lookupMs", "factIdMs", "removeMs", "appendMs"]) {
+                    row[`as_${k.replace(/Ms$/, "")}_ms_per_save`] = per(d(k));
                 }
-                for (const k of ["lookupStatements", "factIdStatements", "removeStatements", "reserveStatements", "insertStatements", "resolveStatements", "appendStatements"]) {
-                    row[`as_${k.replace(/Statements$/, "")}_stmts_per_save`] = b[k] === undefined ? "" : per(d(k));
+                for (const k of ["lookupStatements", "factIdStatements", "removeStatements", "appendStatements"]) {
+                    row[`as_${k.replace(/Statements$/, "")}_stmts_per_save`] = per(d(k));
                 }
-                row.as_legacy_evictions = b.legacyEvictions === undefined ? "" : d("legacyEvictions");
                 row.as_lookup_rows_per_save = per(d("lookupRows"));
-                // Counters added with the write-path fixes; absent (NaN → "") before.
-                row.as_skipped_per_save = b.savesSkipped === undefined ? "" : per(d("savesSkipped"));
-                row.as_lookup_keys_per_save = b.lookupKeys === undefined ? "" : per(d("lookupKeys"));
-                row.as_acquisitions_per_save = b.acquisitions === undefined ? "" : per(d("acquisitions"));
-                row.as_pool_wait_ms_per_save = b.poolWaitMs === undefined ? "" : per(d("poolWaitMs"));
-                row.as_shapes_ms_per_save = b.shapesMs === undefined ? "" : per(d("shapesMs"));
-                row.as_shapes_stmts_per_save = b.shapesStatements === undefined ? "" : per(d("shapesStatements"));
+                row.as_skipped_per_save = per(d("savesSkipped"));
+                row.as_lookup_keys_per_save = per(d("lookupKeys"));
+                row.as_shapes_ms_per_save = per(d("shapesMs"));
                 row.as_appends_per_save = per(d("appends"));
                 row.appended_per_save = per(w1.appendedTuples - w0.appendedTuples);
                 row.removed_per_save = per(w1.removedTuples - w0.removedTuples);
@@ -323,7 +312,7 @@ async function main() {
                 });
             }
             console.log(`W=${W} ${type}: ${saves} saves, p50 ${round(l.p50)} ms, pg ${row.pg_cpu_ms_per_save_net} ms/save` +
-                (row.as_total_ms_per_save !== undefined ? `, afterSave ${row.as_total_ms_per_save} ms (lookup ${row.as_lookup_ms_per_save}, inverse ${row.as_inverse_ms_per_save}, reserve/insert/resolve ${row.as_reserve_ms_per_save}/${row.as_insert_ms_per_save}/${row.as_resolve_ms_per_save}, append ${row.as_append_ms_per_save})` : ""));
+                (row.as_total_ms_per_save !== undefined ? `, afterSave ${row.as_total_ms_per_save} ms (lookup ${row.as_lookup_ms_per_save}, inverse ${row.as_inverse_ms_per_save}, remove ${row.as_remove_ms_per_save}, append ${row.as_append_ms_per_save})` : ""));
         }
     }
     await admin.end();

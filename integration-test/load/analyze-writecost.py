@@ -6,6 +6,10 @@
 Overhead of a configuration = its value minus the log-disabled (fallback)
 value for the same fact type and writer count, per rep pair, then averaged.
 Postgres CPU is net of the idle rate each process measured before writing.
+
+It reads the categories of the append in one transaction (`append`,
+`remove`). Rows written before it (#158's `reserve`, `insert` and `resolve`)
+were summarised by this script as it stood then, in git history.
 """
 import csv, json, os, statistics as st, sys
 from collections import defaultdict
@@ -42,7 +46,7 @@ def fm(a, p=2):
 
 def base(t, w): return by.get(("fallback", "none", "off", t, w), [])
 
-BREAK = ["lookup", "factId", "inverse", "remove", "reserve", "insert", "resolve"]
+BREAK = ["lookup", "factId", "inverse", "remove", "append"]
 
 def cell(mech, shapes, k, t, w):
     rs = by.get((mech, shapes, k, t, w))
@@ -62,7 +66,7 @@ def cell(mech, shapes, k, t, w):
         d[c] = agg([f(r, f"as_{c}_per_save") for r in rs])
     d["appended"] = agg([f(r, "appended_per_save") for r in rs])
     # Postgres time (exec + plan) by statement category, per save.
-    for c in ["lookup", "factid", "inverse", "reserve", "insert", "resolve", "remove", "save", "txctl"]:
+    for c in ["lookup", "factid", "inverse", "append", "remove", "save", "txctl"]:
         d[f"pg_{c}"] = agg([f(r, f"pss_{c}_ms_per_save") + f(r, f"pss_{c}_plan_ms_per_save") for r in rs])
         d[f"pg_{c}_plan"] = agg([f(r, f"pss_{c}_plan_ms_per_save") for r in rs])
         d[f"pg_{c}_calls"] = agg([f(r, f"pss_{c}_calls_per_save") for r in rs])
@@ -92,7 +96,7 @@ for t in TYPES:
 
 # ---- Overhead per shape at W=1, relevant vs irrelevant
 print("\n## Overhead over the disabled log, W=1 (relevant types in bold)\n")
-print("| shapes | k | type | Δ PG CPU ms/save | Δ lat mean | Δ p99 | afterSave ms | lookup | factId | inverse | reserve+insert+resolve | remove | JS other | lookup rows | inverse q | appended |")
+print("| shapes | k | type | Δ PG CPU ms/save | Δ lat mean | Δ p99 | afterSave ms | lookup | factId | inverse | append | remove | JS other | lookup rows | inverse q | appended |")
 print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for (m, s, k) in configs:
     if m == "fallback": continue
@@ -101,10 +105,8 @@ for (m, s, k) in configs:
         if not c: continue
         rel = any(t in RELEVANT.get(x, ()) for x in s.split("+"))
         tt = f"**{t}**" if rel else t
-        rir = agg([sum(x) for x in zip(*[[v for v in (c[n]["min"], c[n]["max"])] for n in ("reserve", "insert", "resolve")])])
-        rir = {"mean": c["reserve"]["mean"] + c["insert"]["mean"] + c["resolve"]["mean"], "min": 0, "max": 0, "n": 1}
         print(f"| {s.replace(ALL, 'all three')} | {k} | {tt} | {fm(c['d_pg_cpu_ms_per_save_net'])} | {fm(c['d_lat_mean_ms'], 1)} | {fm(c['d_lat_p99_ms'], 1)} | "
-              f"{fm(c['afterSave'])} | {fm(c['lookup'])} | {fm(c['factId'])} | {fm(c['inverse'])} | {rir['mean']:.2f} | {fm(c['remove'])} | {fm(c['js_other'])} | "
+              f"{fm(c['afterSave'])} | {fm(c['lookup'])} | {fm(c['factId'])} | {fm(c['inverse'])} | {fm(c['append'])} | {fm(c['remove'])} | {fm(c['js_other'])} | "
               f"{c['lookup_rows']['mean']:.0f} | {c['inverse_stmts']['mean']:.2f} | {c['appended']['mean']:.3f} |")
 
 # ---- Writers
@@ -121,7 +123,7 @@ for s, ts in RELEVANT.items():
 
 # ---- Postgres-side breakdown (exec + plan), W=1, k=10
 print("\n## Postgres time per save by statement category (exec + plan, ms; plan share), W=1, k=10\n")
-cats = ["lookup", "factid", "inverse", "reserve", "insert", "resolve", "remove"]
+cats = ["lookup", "factid", "inverse", "append", "remove"]
 print("| shape | type | " + " | ".join(cats) + " | inverse calls |")
 print("|---|---|" + "---|" * len(cats) + "---|")
 for s in list(RELEVANT) + [ALL]:
@@ -139,8 +141,8 @@ for s in list(RELEVANT) + [ALL]:
 #   Δ CPU per save = pss time (exec + plan) of the log's statements + β × statements
 # on the clean rows, and apply it to comments. β is the per-statement cost
 # pss does not see: parse, analyze, protocol, transaction bookkeeping.
-LOGCATS = ["lookup", "factid", "inverse", "reserve", "insert", "resolve", "remove"]
-STMTS = ["lookup", "factId", "inverse", "reserve", "insert", "resolve", "remove"]
+LOGCATS = ["lookup", "factid", "inverse", "append", "remove"]
+STMTS = ["lookup", "factId", "inverse", "append", "remove"]
 def model_x(r):
     pss = sum(f(r, f"pss_{c}_ms_per_save") + f(r, f"pss_{c}_plan_ms_per_save") for c in LOGCATS)
     n = sum(f(r, f"as_{c}_stmts_per_save") for c in STMTS)
@@ -202,10 +204,10 @@ for s, ts in RELEVANT.items():
             cs = {"mean": cs["mean"], "min": cs["min"] - rmse, "max": cs["max"] + rmse}
         app = ca["appended"]["mean"] - c1["appended"]["mean"]
         hit = (ma["mean"] - m1["mean"]) / app if app > 0 else None
-        # Append work alone (reserve, insert, resolve, remove), modelled, per hit:
+        # Append work alone (append, remove), modelled, per hit:
         # free of the lookup's growth with the instance count.
         rs_all = by[("log", s, "all", t, 1)]
-        ac = ["reserve", "insert", "resolve", "remove"]
+        ac = ["append", "remove"]
         hit_model = st.mean((sum(f(r, f"pss_{c}_ms_per_save") + f(r, f"pss_{c}_plan_ms_per_save") for c in ac)
                              + beta * sum(f(r, f"as_{c}_stmts_per_save") for c in ac)) / max(f(r, "appended_per_save"), 1e-9) for r in rs_all)
         thr[s][t] = {"method": method, "per_hit_model_ms": hit_model, "enabled_ms": me["mean"], "c_shape_ms": cs, "k_all_ms": ma["mean"], "per_hit_ms": hit,
@@ -257,7 +259,7 @@ for s in list(RELEVANT) + [ALL]:
             c = C(s, k, t, 1)
             if not c: continue
             fi = by[("log", s, k, t, 1)][0]["feed_instances"]
-            app = c["reserve"]["mean"] + c["insert"]["mean"] + c["resolve"]["mean"]
+            app = c["append"]["mean"]
             print(f"| {s.replace(ALL, 'all three')} | {t} | {k} | {fi} | {fm(c['d_pg_cpu_ms_per_save_net'])} | {fm(c['afterSave'])} | {fm(c['lookup'])} | "
                   f"{c['lookup_rows']['mean']:.0f} | {fm(c['inverse'])} | {app:.2f} | {fm(c['js_other'])} | {c['appended']['mean']:.3f} |")
 

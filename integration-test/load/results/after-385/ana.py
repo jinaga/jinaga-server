@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Summarise the after-#385 runs.
 
-    python3 ana.py matrix      # results/after-385/matrix (two processes, p1 + p2)
     python3 ana.py matrix1     # results/after-385/matrix1 (one process)
     python3 ana.py split       # results/after-385/split
+    python3 ana.py matrix      # results/after-385/matrix (two processes, p1 + p2)
 
-A row of a two-process run is the pair of rows with the same label in p1/ and
-p2/. Reads, writes and checkouts add; latencies are the write- or
-read-weighted mean of the two processes' percentiles; Postgres CPU and
-pg_stat_statements are the whole cluster's, taken from p1 (both measure the
-same window) and divided by both processes' reads or writes. Values are
+jinaga-server assumes one process per database, and matrix.sh and split.sh
+now run one harness process. The two-process rows already recorded (matrix/,
+split's "apart" setup) are read as before: a row is the pair of rows with the
+same label in p1/ and p2/. Reads, writes and checkouts add; latencies are the
+write- or read-weighted mean of the two processes' percentiles; Postgres CPU
+and pg_stat_statements are the whole cluster's, taken from p1 (both measure
+the same window) and divided by both processes' reads or writes. Values are
 medians over reps with [min, max].
 """
 import csv, os, re, statistics as st, sys
@@ -69,11 +71,8 @@ def combine(label):
         "gen CPU %": "/".join(f"{f(r, 'loadgen_cpu_pct'):.0f}" for r in rows),
         "gen CPU % max": max(f(r, "loadgen_cpu_pct") for r in rows),
         "loop p99 ms": max(f(r, "eventloop_p99_ms") for r in rows),
-        "listener CPU ms/s": sum(f(r, "listener_cpu_ms") for r in rows) / el,
-        "listeners": f(a, "listeners"),
         "logs ready": f(a, "log_ready_instances") if a.get("log_ready_instances") else None,
         "waiting on save lock": sum(v for k, v in waits.items() if k.endswith("Lock:advisory")),
-        "waiting on NOTIFY lock": sum(v for k, v in waits.items() if k.endswith("Lock:object")),
         "idle in txn": sum(v for k, v in waits.items() if k.endswith("@idle-in-txn")),
         "waits": waits,
     }
@@ -132,7 +131,7 @@ table(["reads/s", "read p50", "read p99", "writes/s", "write p50", "write p99", 
 table(["PG CPU ms/read", "PG CPU ms/(read+100·write)", "PG CPU s/s", "read exec ms/read", "save stmt ms/write", "lock wait ms/write", "commit ms/write"],
       spread_cols=("PG CPU ms/read",))
 table(["read co/read", "read hold ms/read", "write co/save", "write hold ms/save", "pool wait ms/save", "conns held mean", "conns held max"])
-table(["gen CPU %", "loop p99 ms", "waiting on save lock", "waiting on NOTIFY lock", "idle in txn", "listener CPU ms/s", "listeners"])
+table(["gen CPU %", "loop p99 ms", "waiting on save lock", "idle in txn"])
 
 # Wait profile: mean active backends per state, median over reps.
 print("Wait profile (mean active backends per sample, top states):\n")

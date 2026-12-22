@@ -73,20 +73,7 @@ for rep in 1 2; do
     done
   done
 done
-echo "=== two-process $(date -u +%T)"
-two() { # dir out R W label extra2...
-  local dir=$1 out=$2 R=$3 W=$4 label=$5; shift 5
-  if have "$out/check-logs.csv" "x.get('label')=='$label'" 1; then echo "skip $label"; return; fi
-  "$dir/reset.sh" >/dev/null || exit 1
-  echo "--- $(date -u +%T) two-process $label R=$R W=$W $*"
-  local C=(--mode matrix -m log -R $((R/2)) -W $((W/2)) --pool 10 --log-window-ms 60000 --log-evict-reads 8 --out "$out")
-  (cd "$dir" && npx ts-node --transpile-only run.ts "${C[@]}" --duration $DUR --warmup $WARM --log-init-reads 30 --label "$label-p1" --write-seed 101 > "$out/last-p1.log" 2>&1 &
-   cd "$dir" && npx ts-node --transpile-only run.ts "${C[@]}" --duration $DUR --warmup $WARM "$@" --label "$label-p2" --write-seed 202 > "$out/last-p2.log" 2>&1; wait)
-  for p in p1 p2; do grep -E '"(reads_per_s|writes_per_s|write_p50_ms|log_inits|log_appended)"' "$out/last-$p.log" | tr -d '\n '; echo; done
-  (cd "$dir" && npx ts-node --transpile-only check-logs.ts --out "$out" --label "$label") 2>&1 | tail -3
-}
-DUR=60; WARM=15
-for r in 100 500; do
-  two "$L" "$NEW" $r 16 "2p-sym-R$r" --log-init-reads 30
-done
+# As run, it ended with two harness processes sharing the database ("2p-sym"
+# rows and their check-logs.csv), which jinaga-server no longer supports: it
+# assumes one process per database.
 echo "=== done $(date -u +%T)"

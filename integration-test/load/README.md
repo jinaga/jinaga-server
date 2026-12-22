@@ -8,10 +8,12 @@ database, as the replicator's image (which wraps the Postgres image) deploys
 it. The feed log's set of logged shapes and its watermark cache are kept in
 that process's memory, and a stream wakes on that process's saves. Run one
 store (or one server) against a load database at a time; load generators
-that drive one server over HTTP may be as many as needed. The two-process
-runs, the listener and heartbeat measurements, and the cross-process stream
-wakes recorded in `RESULTS.md` and `results/` were measured before the
-cross-process code was removed, and no longer apply.
+that drive one server over HTTP may be as many as needed. Every script here
+runs one harness process. The two-process runs, the listener and heartbeat
+measurements, and the cross-process stream wakes recorded in `RESULTS.md`
+and `results/` were measured before the cross-process code was removed, and
+no longer apply; the scripts that took them are changed or deleted (see
+`RESULTS.md`, "Load scripts after the removals").
 
 ## Pieces
 
@@ -19,7 +21,7 @@ cross-process code was removed, and no longer apply.
 |---|---|
 | `pg-start.sh` | Idempotently creates and starts a PostgreSQL 16 cluster (port 5432, data in `/var/lib/postgresql/loadtest`), then applies the repository's `setup.sql` and `grant.sql` to database `loadtest` for role `dev`, as `setup.sh`/`upgrade.sh` do. `shared_buffers` ≈ 25% of RAM, `max_connections` 600, `pg_stat_statements` preloaded. |
 | `seed.sh` / `seed.ts` | Deterministic seed (RNG seed 42) of ~100k blog facts through `PostgresStore.save`; writes `seed.dump` (pg_dump `-Fc`) and `manifest.json` to `$LOAD_SCRATCH/loadseed`, and a template database `loadtest_seed`. |
-| `reset.sh` | Recreates `loadtest` from the template (< 1 s; rebuilt from the dump if missing), then re-applies `setup.sql`/`grant.sql` so tables added since the seed exist. |
+| `reset.sh` | Recreates `loadtest` from the template (< 1 s; rebuilt from the dump if missing), drops the copy's `feed_log_*` tables (empty in a seed, but shaped by the checkout that took it), then re-applies `setup.sql`/`grant.sql`, so the feed log's tables and any added since the seed are this checkout's. |
 | `run.ts` | The harness (one process, one store, one pool, like a server). |
 | `mechanism.ts` | **Adapter** to the feed-log API: builds the store per mechanism, pins instances, reads log stats. The only file that knows the log API (`LOG-API` markers). |
 | `common.ts` | Config, seeded RNG, Zipf, fact builders, feed shapes, manifest. |
@@ -34,8 +36,8 @@ cross-process code was removed, and no longer apply.
 | `queue-seed.sh` / `queue-seed.ts` | Adds all-completed queues to the blog seed (by default 10 of 100 items, 5 of 1,000, 2 of 10,000 and 2 of 50,000; 252k facts) and templates `loadtest_queue`. `LOAD_TEMPLATE=loadtest_queue ./reset.sh` restores it. |
 | `queue-bench.ts` | One read at a time, per queue size and feed: a caught-up reader's empty read, a read from the empty bookmark, a new reader's catch-up, and (log) the init; checkouts, hold time, statement time and buffers per read. `results/queue/bench.csv`. |
 | `queue-worker.ts` / `run-queue.sh` / `ana-queue.py` | Workers polling queues through `GET /jinaga/feeds/:hash` every 5 minutes (compressed), starting caught up, completing what they find; a producer adds items at 1/day, 1/h or 1/min per queue. Per request: pool checkouts and hold time, mean and peak connections held, Postgres CPU and statement time. `results/queue-worker/runs.csv`. |
-| `heartbeat.ts` | Removed with the listener it measured. Its rows remain in `results/after-385/heartbeat/heartbeat.csv` and no longer apply. |
-| `results/after-385/` | The remeasurement after jinaga-server#385: `campaign.sh` (two-process matrix `matrix.sh`, one-process `matrix1`, `split.sh`, `heartbeat.sh`, `writecost.sh`, the queue campaign), `ana.py` and the analyzers' output (`ana-*.md`). The two-process scripts (`matrix.sh`, `split.sh`) and `heartbeat.sh` record how those rows were measured; they rely on `run.ts --write-seed` and `heartbeat.ts`, which are removed. |
+| `heartbeat.ts`, `results/after-385/heartbeat.sh` | Removed with the listener they measured. The rows remain in `results/after-385/heartbeat/heartbeat.csv` and no longer apply. |
+| `results/after-385/` | The remeasurement after jinaga-server#385: `campaign.sh` (`matrix.sh` into `matrix1/`, `split.sh`, `writecost.sh`, the queue campaign), `ana.py` and the analyzers' output (`ana-*.md`). The scripts run one process; `matrix/`, split's *apart* rows and `heartbeat/` were measured with two processes or the listener, before those were removed. `matrix.sh` and `writecost.sh` also run the uncommitted pre-#385 worktree (`PRE`); `writecost.sh` skips it with `PRE_CONFIGS=`. |
 | `RESULTS.md` | The measurements of December 2026 and what they show. Runs after the write-path fixes are in `results/after-fixes-1-2/`; `results/before-fixes-pool-probe/` holds matrix runs of the code before them (commit 2874141) with the pool counters. The shared shape set and one connection per save: `results/shared-shapes/`, with the code before it (826d44f) rerun in the same session in `results/shared-shapes-baseline/`. The append in one transaction: `results/one-transaction/` (`campaign.sh`, `ana.py`, `cmp.py`), with 8fec256 rerun in `results/one-transaction-baseline/`. |
 
 The data directory is not under the scratchpad because `/tmp/claude-0` is

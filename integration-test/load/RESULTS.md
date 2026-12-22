@@ -1615,6 +1615,10 @@ the whole sequence (one run at a time), `ana.py matrix|matrix1|split` prints
 the matrix tables (`ana-*.md`), `analyze-writecost.py
 results/after-385/writecost-head` (and `-pre385`) the write-cost tables,
 `ana-queue.py results/after-385/queue-worker/runs.csv` the queue tables.
+Since 2026-12-22 `campaign.sh`, `matrix.sh` and `split.sh` there run one
+harness process only, and `heartbeat.sh` is deleted; the two-process rows
+(`matrix/`, split's *apart*) and `heartbeat/` are as measured (see
+[Load scripts after the removals](#load-scripts-after-the-removals-2026-12-22)).
 
 **Baseline.** "pre-#385" is this checkout with #385's change to
 `src/postgres/postgres-store.ts` reversed, in a separate worktree that is not
@@ -2246,4 +2250,44 @@ pass; the first fails if the server's source stops dropping the fact
 manager's call (a check runs twice). The whole `jinaga-test` suite (40 files, 323
 tests) passes on a fresh database at this commit; at 3fc146d only the three
 tests above fail.
+
+## Load scripts after the removals (2026-12-22)
+
+The scripts in this directory had kept references to what 3fc146d and
+535681a removed. Each kept script that runs only this checkout was run once
+at this commit, minimally (one cell, a few seconds), with its output in the
+scratchpad, and each analyzer on that output and on the committed rows; none
+of the committed rows changed. The campaign scripts that also drive an older
+worktree (`results/*/campaign.sh`, `results/cost-trigger/matrix.sh`) were
+checked with `bash -n`, and their steps for this checkout run one by one.
+`results/one-transaction/ana.py` still reads `reserve`, `insert` and
+`resolve`: they are the columns of its committed 8fec256 baseline rows.
+
+- **Deleted:** `results/after-385/heartbeat.sh`, which ran only the removed
+  `heartbeat.ts`.
+- **One process:** `results/after-385/matrix.sh` lost its two-process mode
+  (`MODE=2`, `--write-seed`) and writes to `matrix1/`; `split.sh` lost the
+  *apart* setup (a second process) and `--write-seed`; `campaign.sh` runs
+  neither two-process step nor the heartbeat. The two-process sections at the
+  end of `results/one-transaction/campaign.sh` and
+  `results/shared-shapes/campaign.sh` are gone. `ana.py` drops the listener
+  and `NOTIFY` lock columns and still reads the two-process rows recorded.
+- **Write cost:** `writecost.ts` ran `ANALYZE` on the removed
+  `feed_log_shape` table, which fails on a database with this checkout's
+  tables. Its statement categories are now the merged writer's (`lookup`, `factid`,
+  `append`, `remove`, `inverse`), and it no longer reads the removed
+  counters (`reserve`/`insert`/`resolve`, `legacyEvictions`,
+  `shapesStatements`). `analyze-writecost.py` reads `append` where it read
+  `reserve`, `insert` and `resolve`; rows taken before the append in one
+  transaction are summarised by its earlier version, in git history.
+- **Seeds:** the seed templates built earlier hold the feed-log tables of
+  their day (`next_position`, the reservation and shape tables), which
+  `setup.sql` does not migrate. `next_position` is `NOT NULL` with no
+  default, so at 535681a every initialization of a log in a database reset
+  from such a seed failed. `reset.sh` now drops the `feed_log_*`
+  tables of the copy (empty in a seed) before applying `setup.sql`. The
+  comparison scripts that run an older checkout (`results/cost-trigger/
+  matrix.sh`, `results/shared-shapes/campaign.sh`) now reset with that
+  checkout's own `reset.sh`, as the others did, so it keeps its own tables.
+  Their baseline halves were not run here.
 

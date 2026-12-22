@@ -25,6 +25,14 @@ if [ -z "$("${PSQL[@]}" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datnam
 fi
 
 "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB TEMPLATE ${LOAD_TEMPLATE:-${DB}_seed}"
+# The feed log's tables are empty in a seed (a run builds its logs), but a
+# seed taken from an earlier checkout has that checkout's shape of them,
+# which setup.sql does not migrate. Drop them, so setup.sql creates this
+# checkout's.
+"${PSQL[@]}" -d "$DB" -c "DO \$\$ DECLARE t text; BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'feed\\_log\\_%' LOOP
+        EXECUTE format('DROP TABLE public.%I CASCADE', t);
+    END LOOP; END \$\$"
 "${PSQL[@]}" -d "$DB" -f "$REPO_DIR/setup.sql" >/dev/null
 "${PSQL[@]}" -d "$DB" -v app_user="$APP_USER" -f "$REPO_DIR/grant.sql" >/dev/null
 "${PSQL[@]}" -d "$DB" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" -c "CHECKPOINT"
