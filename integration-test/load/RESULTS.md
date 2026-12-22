@@ -45,7 +45,10 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
    serves about 6 reads per write that lands in it. **After write-path fixes
    1 and 2 the shape term is 0.24–0.41 ms (under 1 read per relevant write)
    and the per-instance tax is gone; see
-   [After write-path fixes 1 and 2](#after-write-path-fixes-1-and-2).**
+   [After write-path fixes 1 and 2](#after-write-path-fixes-1-and-2). After
+   fix 3, a hit costs 0.5–0.9 ms instead of ~3 and an instance pays at about
+   1.4 reads per write that lands in it; see
+   [Append in one transaction](#append-in-one-transaction).**
 5. **Under load (R × W matrix) the log serves 2.4–3.2× the reads at 3–4× lower
    p50**, with 25–45× fewer buffer hits per read, and Postgres CPU per read
    drops 3× at matched write ratio (R=10, W=16: 1.41 → 0.46 ms). The faster
@@ -810,3 +813,248 @@ Uncertainty: 2 repetitions; c_S is 0.15–0.4 ms, close to the `/proc`
 resolution; the comment figures rest on the statement model; the two-process
 runs share one 4-CPU container with Postgres, so a second Node process takes
 CPU from Postgres as well as giving the generator more.
+
+## Append in one transaction
+
+Measured 2026-12-22 (fix 3). The code before it, 8fec256, was rerun in this
+session as the baseline for every compared cell. Write-cost grid: fallback,
+log with no instance, each shape alone and all three together at k ∈ {1,
+100, all}, W ∈ {1, 4, 16}, post, deletion and comment saves, 2 reps (titles,
+relevant to no shape, were dropped). Hot instance: `--hot`, every post into
+one logged instance, W ∈ {1, 4, 16}, 2 reps. Matrix: R ∈ {10, 100, 500} ×
+W ∈ {1, 16} × {fallback, log 8fec256, log after}, 60 s after 15 s warm-up,
+interleaved cell by cell, 2 reps, `initReads` 30 / `windowMs` 60 000 /
+`evictReads` 8. Raw rows: `results/one-transaction/` and
+`results/one-transaction-baseline/`; `campaign.sh` is the sequence, `ana.py`
+prints the write-cost tables and `cmp.py` the matrix.
+
+The container restarted during the campaign (on a host about 25% slower for
+a single fallback writer), and two defects in the first version of this
+change were found and fixed (below); every number here comes from runs after
+the restart, of the committed code. The grid's baseline ran before the final
+"after" grid rather than interleaved with it (07:39–09:38 and 09:44–10:42
+UTC), the hot runs likewise; the matrix is interleaved.
+
+### What changed
+
+1. **The append is one transaction** (`PostgresFeedLog.append`), as
+   jinaga-spec's `FeedLog.lean` states and `Proofs/FeedLog.lean` proves
+   (`reach_dense`, `no_late_publication`, `caught`, `delivered`,
+   `merged_refines`, `ordered_no_cycle`):
+
+   ```
+   BEGIN; SET LOCAL …                                          -- one round trip
+   SELECT … FROM feed_log_instance WHERE instance_id = ANY(…) AND state <> 'evicted'
+     ORDER BY instance_id FOR UPDATE                           -- held to COMMIT
+   for each locked instance i with next_position ≠ W + 1: evict i, in this transaction
+   one statement: fresh := tuples with no positioned row, each once;
+     insert fresh[k] at W_i + 1 + k ON CONFLICT (instance_id, hashes)
+       DO UPDATE SET position = EXCLUDED.position WHERE position IS NULL;
+     W_i := W_i + |fresh|, next_position := W_i + 1
+   COMMIT                                                      -- any error: ROLLBACK
+   ```
+
+   Positions are dense, 1 … W; a rollback leaves `W` where it was, so the next
+   append reuses positions no reader was handed ("never reused once
+   published"). A tombstone met by the insert takes the position and stays
+   removed, so a backfill/writer race or a removal before the append no longer
+   leaves a gap. The reservation book (`reservations.ts`) and the reserve and
+   resolve transactions are gone; `pageOf` moved to `log-page.ts`.
+2. **The switch.** The append is safe on an instance only when nothing is
+   reserved above `W`, i.e. `next_position = W + 1` (jinaga-spec `idle_iff`,
+   `merged_switch`, `inv158_reach`). A crash between #158's insert and
+   resolve can leave committed rows above `W`; appending at `W + 1` then puts
+   two rows at one position, and a full page can return one and move past
+   the other. Under the lock, on every append (a three-transaction writer in
+   another process may still reserve during an upgrade), an instance with
+   `next_position ≠ W + 1` is evicted instead of appended to; a demand-driven
+   log is rebuilt in a new generation. The append keeps `next_position = W + 1`
+   so that such a writer reserves above its rows. Belt and braces: the
+   position index is now unique, `ux_feed_log_tuple_position` on
+   `(instance_id, position) WHERE position IS NOT NULL` (tombstones have no
+   position), so any other route to a shared position is an error, which
+   evicts, rather than a skipped tuple. `setup.sql` evicts any instance that
+   holds a duplicate position before it builds the index.
+3. **Lock order.** Every transaction that writes a log takes instance rows
+   first, in `instance_id` order, then shape rows in `text_md5` order, then
+   tuple rows in `(instance_id, hashes)` order. `remove()` now locks its
+   instance rows before its tombstones; `evictWhere` locks its instance rows
+   (`SELECT … ORDER BY instance_id FOR UPDATE`) before its `UPDATE`, its shape
+   rows in order, and its tuple rows in key order before its `DELETE` (the
+   last for a three-transaction writer during an upgrade, which takes no
+   instance lock). Before, an eviction deleting tuples in scan order and a
+   removal marking them in hash order deadlocked.
+4. **The append's statements are planned with sequential scans, hash joins
+   and merge joins off** (`SET LOCAL`, in the BEGIN round trip). They are
+   named, as the rest of the write path's are, and a connection keeps the
+   generic plan it first makes. Made while the log tables were nearly empty,
+   that plan scanned them whole: the first version of this change spent 2–6
+   ms per append in that statement instead of 0.15 (W=1 segments right after
+   a large backfill; hot-instance segments as the log grew) until autovacuum's
+   `ANALYZE` replaced the plan, and once 57 ms. `EXPLAIN` of the generic plan
+   on empty tables: hash anti join over a sequential scan of
+   `feed_log_tuple` without the settings, index probes of
+   `ux_feed_log_tuple` and the instance key with them. Sent unnamed instead,
+   an append paid 0.35 ms of planning and about 0.8 ms more wall. The
+   write-cost harness now runs `ANALYZE` on the log tables after pinning, as
+   autovacuum would on a running server.
+
+**Correction.** "Recommended write-path fixes" said appends were already
+serialized by the save lock. They are not: `afterSave` runs after the save
+has committed and released the advisory lock. The merged protocol is safe
+because of the instance row's lock, held to commit, and that lock serializes
+appends to one instance (measured below).
+
+### Tests
+
+All fourteen tests in `integration-test/jinaga-test/feed-log.test.js` pass
+against PostgreSQL 16 (database `feedlogtest`) in 5 consecutive runs; `npm
+run build` and `npm test` pass. Four are new; each fails at 8fec256 (the same
+file, run against 8fec256's build and schema):
+
+| test | 8fec256 | after |
+|---|---|---|
+| keeps positions dense, 1 to W, through concurrent appends that share tuples (12 concurrent appends of 8 of 30 tuples) | fails: positions have gaps | passes |
+| leaves no gap when an append rolls back (a tuple with no hashes violates NOT NULL) | fails: the next tuple at position 4, positions 2–3 a gap | passes: positions 1, 2 |
+| does not append behind rows a stranded reservation left above the watermark (W = 0, committed reservation 1–101 with rows at 2–101, then 51 and 60 saves) | fails (W stays 0: the stranded reservation holds the log back) | passes |
+| evicts and removes overlapping tuples concurrently without a deadlock (3 repetitions; a third connection holds the eviction's first heap tuple until both are queued, observed in `pg_stat_activity`; the evicting store has index scans off) | fails: `deadlock detected` in 3 of 3 | passes: 0 of 3, every run, the instance evicted |
+
+The stranded-reservation test is the reviewers' counterexample. With item 2's
+check removed and the non-unique position index restored it fails with one
+tuple never delivered (a page boundary falls between two rows at one
+position); with the check removed but the unique index kept it passes,
+because the second colliding insert errors and evicts.
+
+Mutant: the lock released before the insert (COMMIT and BEGIN after the
+locking `SELECT`, so the insert runs outside it) fails the dense-positions
+test 3 of 3 runs (and the reader-bookmark test once).
+
+### Per hit: 15 statements → 4, CPU 2.2–3.2 → 0.5–0.9 ms
+
+W = 1, k = all (every relevant save lands in a logged instance), means of 2
+reps:
+
+| shapes | type | append statements per hit | append wall ms per hit | Postgres CPU per hit, ms (/proc, k=all − k=1) [lo, hi after] | by statement model (β 0.08–0.14) | `afterSave` ms |
+|---|---|---|---|---|---|---|
+| sitePosts | post | 15 → 4 | 3.67 → 0.97 | 2.21 → 0.65 [0.49, 0.81] | 1.9–2.8 → 0.49–0.73 | 4.61 → 1.82 |
+| siteLivePosts | post | 15 → 4 | 3.96 → 1.05 | 2.47 → 0.69 [0.45, 0.94] | 1.9–2.8 → 0.50–0.74 | 5.00 → 1.99 |
+| siteLivePosts | deletion (append + removal) | 15 → 4 | 4.24 → 0.99 | 3.15 → 1.21 [0.93, 1.49] | 1.9–2.8 → 0.51–0.75 | 6.85 → 3.24 |
+| postComments (20,000 instances) | comment | 15 → 4 | 5.05 → 2.17 | /proc unusable | 2.1–3.0 → 0.90–1.14 | 5.92 → 3.48 |
+| all three | post (2 appends) | 8.5 → 2 | 2.46 → 0.77 | 1.52 → 0.50 [0.35, 0.64] | 1.2–1.7 → 0.40–0.52 | 6.36 → 2.72 |
+
+Statement counts are round trips: BEGIN with its settings, the lock, the
+insert, COMMIT. The statement model is `pg_stat_statements` exec + plan of the
+append's statements plus β per statement, per appended tuple; its
+`pg_stat_statements` part fell 0.68–0.88 → 0.17–0.19 ms (0.58 at 20,000
+logged instances). Comment saves still cost ~60 ms with the log off (the
+two-predecessor insert plan), so their `/proc` deltas are noise.
+
+**Shape cost and flatness.** c_S (k = 1, against the disabled log): post
+0.17 [0.12, 0.22] and 0.21 [0.19, 0.23], deletion 0.32 [0.30, 0.34] (8fec256
+in this session: 0.23, 0.29, 0.35): unchanged within noise, as expected,
+since at k = 1 almost no save lands. Δ CPU at k = 1 / 100 / all: post 0.17 /
+0.43 / 0.82, deletion 0.32 / 0.78 / 1.53, i.e. c_S plus the hit fraction
+(0, 0.33, 1) times the per-hit cost: flat per hit in k.
+
+**Writers** (k = all, saves/s, 8fec256 → after; log off in brackets): posts
+135 → 221 at W=1 (334), 417 → 511 at W=4 (470), 383 → 444 at W=16 (386);
+deletions 100 → 168, 340 → 498, 340 → 464; p50 at W=16 40 → 35 ms (41). At
+W ≥ 4 the logged save now keeps pace with the disabled log, because the save
+lock, not the log, is the queue.
+
+### Hot instance: one log, W writers
+
+| shape | W | saves/s 8fec256 | after | save p50 ms | save p99 ms | append wall ms | Postgres CPU per save ms |
+|---|---|---|---|---|---|---|---|
+| sitePosts | 1 | 132 ±2 | 228 ±9 | 7.1 → 4.1 | 13.8 → 8.7 | 3.77 → 0.91 | 4.20 → 2.30 |
+| sitePosts | 4 | 355 ±10 | 511 ±14 | 10.9 → 7.5 | 19.7 → 13.5 | 7.14 → 1.07 | 4.56 → 2.69 |
+| sitePosts | 16 | 322 ±18 | 507 ±0 | 43.8 → 31.2 | 141 → 44 | 44.4 → 1.10 | 5.42 → 2.82 |
+| siteLivePosts | 1 | 143 ±1 | 220 ±11 | 6.5 → 4.3 | 13.4 → 8.9 | 3.45 → 0.92 | 3.89 → 2.41 |
+| siteLivePosts | 4 | 354 ±11 | 515 ±5 | 10.9 → 7.4 | 20.6 → 13.3 | 7.11 → 1.05 | 4.57 → 2.70 |
+| siteLivePosts | 16 | 313 ±14 | 486 ±10 | 43.9 → 32.3 | 150 → 50 | 45.7 → 1.18 | 5.63 → 3.00 |
+
+The merged protocol serializes appends to one instance on its row lock, held
+across the insert and two client round trips (about 1 ms). It was already
+serialized at 8fec256: reserve and resolve each lock the same row, and at
+W=16 each waited 23–28 ms for it, so the append took 44 ms there and 1.1 ms
+now. A hot instance now absorbs about 500 saves/s, the save lock's rate with
+the log off; the instance lock is not the limit in this container.
+
+One run in eight at W ≥ 4 convoyed (`results/one-transaction/hot-extra/`, a
+verification run of the committed code before the campaign: siteLivePosts,
+W=4 391 saves/s with appends at 5.4 ms, W=16 254 saves/s at 58.7 ms, against
+515 and 486 in the other runs). Postgres-side time of the lock and insert
+statements rose to 4.2 and 57.5 ms, with no planning, so the time was spent
+waiting for the lock; the likely cause is a lock holder delayed between its
+statements by the generator's event loop (inferred, not isolated). Sending
+the lock, insert and COMMIT in one round trip would keep the lock inside the
+server; not done.
+
+### End to end: the matrix
+
+| cell | mech | reads/s | read p50 | ratio | writes/s | write p50 ms | write p99 ms | PG CPU ms/read | pool wait ms per save | `afterSave` ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| R=10 W=1 | fallback | 1600 ±29 | 5.0 | 100 | 16.0 | 10.6 | 114 | 1.5 | 0.02 | – |
+| R=10 W=1 | log 8fec256 | 4876 ±72 | 1.2 | 248 | 19.6 | 43.5 | 128 | 0.357 | 0.01 | 22.3 |
+| R=10 W=1 | log after | 4548 ±9 | 1.3 | 188 | 24.3 | 29.3 | 111 | 0.392 | 0.01 | 11.6 |
+| R=10 W=16 | fallback | 1663 ±13 | 4.9 | 100 | 16.6 | 11.7 | 124 | 1.5 | 0.02 | – |
+| R=10 W=16 | log 8fec256 | 4188 ±118 | 1.7 | 100 | 41.9 | 320 ±34 | 620 | 0.480 | 0.58 | 21.7 |
+| R=10 W=16 | log after | 4293 ±8 | 1.7 | 97 | 44.3 | 281 ±30 | 549 | 0.459 | 0.54 | 10.5 |
+| R=100 W=1 | fallback | 2485 ±47 | 38.8 | 131 | 19.0 | 33.0 | 136 | 1.0 | 12.0 | – |
+| R=100 W=1 | log 8fec256 | 6258 ±234 | 12.8 | 954 | 6.6 | 153 ±10 | 249 | 0.222 | 6.2 | 86.3 |
+| R=100 W=1 | log after | 5837 ±292 | 13.7 | 675 | 8.6 | 114 ±4 | 186 | 0.239 | 6.8 | 44.4 |
+| R=100 W=16 | fallback | 2518 ±41 | 38.5 | 100 | 25.2 | 161 | 534 | 1.0 | 14.1 | – |
+| R=100 W=16 | log 8fec256 | 6096 ±63 | 15.6 | 178 | 34.3 | 459 | 765 | 0.319 | 14.8 | 22.3 |
+| R=100 W=16 | log after | 6615 ±384 | 14.4 | 177 | 37.3 | 426 | 691 | 0.294 | 13.7 | 10.6 |
+| R=500 W=1 | fallback | 4628 ±308 | 108 | 423 | 10.9 | 75.7 | 171 | 0.495 | 43.7 | – |
+| R=500 W=1 | log 8fec256 | 10477 ±6 | 43.4 | 2437 | 4.3 | 241 | 344 | 0.109 | 35.6 | 119 |
+| R=500 W=1 | log after | 10788 ±67 | 42.2 | 1761 | 6.1 | 160 | 241 | 0.110 | 33.8 | 53.6 |
+| R=500 W=16 | fallback | 4349 ±18 | 115 | 135 | 32.2 | 495 | 811 | 0.576 | 52.9 | – |
+| R=500 W=16 | log 8fec256 | 11544 ±325 | 42.7 | 385 | 30.0 | 532 ±17 | 826 | 0.154 | 41.3 | 30.7 |
+| R=500 W=16 | log after | 11009 ±316 | 44.6 | 383 | 28.7 | 551 ±24 | 879 | 0.155 | 43.5 | 15.8 |
+
+Means of 2 reps, ± half the range where it matters.
+
+- **`afterSave` halves in every cell** (22 → 12 ms at R=10/W=1, 86 → 44 at
+  R=100/W=1, 119 → 54 at R=500/W=1; 22–31 → 11–16 at W=16): about 11 fewer
+  round trips, each resumed by an event loop near a full core.
+- **Write latency at W=1 falls 25–34%** (p50 43.5 → 29.3, 153 → 114, 241 →
+  160 ms; p99 −13% to −30%), and writers keep closer to 100:1 (achieved ratio
+  248 → 188, 954 → 675, 2437 → 1761). At W=16 write p50 moves −12%, −7% and
+  +4%, within or near the spread: there the queue is the save lock.
+- **Reads.** Reads/s and Postgres CPU per read are within the spread except
+  R=10/W=1 and R=100/W=1, where reads/s fell 7% (4876 → 4548, 6258 → 5837
+  ±292) and CPU per read rose 10% and 8%: those cells completed 24% and 30%
+  more writes, each of which costs Postgres CPU. Not isolated.
+- **Two processes sharing the database** (R=100 and R=500, W=16, each process
+  half the readers, writers and pool): after each run `check-logs.ts`
+  compared every ready log with the feed query: **0 of 144 mismatched**
+  (44 logs with 15,922 tuples; 100 with 19,329).
+
+### Revised rule
+
+With s = 0.48 [0.42, 0.56] ms saved per read, I ≈ 6 ms per init, and now
+a ≈ 0.65 [0.45, 0.94] ms of Postgres CPU per hit (posts; 0.9–1.1 by the
+model at 20,000 logged instances):
+
+- **Enabling the log** unchanged: one statement per save (≈ 0.1 ms CPU).
+- **Per shape** unchanged: ρ_S = c_S / s = 0.4 per post, 0.7 per deletion,
+  every upper bound ≤ 0.8 in this session; met when g/f > ~0.01.
+- **Per instance**, shape logged: r_i ≥ 0.5/s (30 per 60 s; evict below 8)
+  **and r_i ≥ a/s × w_i ≈ 1.4 [0.8, 2.2] × w_i** (was 4–6). The store
+  averages 100 reads per write, so the instance term binds only for an
+  instance whose share of all writes is ~70 times its share of all reads;
+  the init's amortization (≈ 13 reads) and the demand threshold bind
+  everywhere else.
+- **Hot instances.** Appends to one instance are serialized on its row lock
+  for about 1 ms each; one instance absorbed ~500 saves/s here, the save
+  lock's rate. Above that rate, a log stops being free for its writers, which
+  wait for the lock in `afterSave` (after their save has committed).
+- **Upgrades.** A log kept by the three-transaction protocol is evicted at
+  its first append under this code if anything is reserved above its
+  watermark, and is otherwise appended to in place.
+
+Uncertainty: 2 repetitions; the per-hit `/proc` figures span ±0.2 ms between
+repetitions; comment figures rest on the statement model (β 0.08–0.14); the
+grid's baseline and after runs were not interleaved; one hot run in eight
+convoyed; all on a warm cache with 4 shared vCPU.

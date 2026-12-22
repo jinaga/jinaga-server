@@ -1144,12 +1144,15 @@ export class PostgresFeedLog implements FeedLogController {
      * everything, `W` included: nothing is stranded and no position is
      * skipped. The caller evicts what it could not keep.
      *
-     * Both statements are sent named, as the rest of the write path's are.
-     * A generic plan made while the log tables are nearly empty scans them
-     * whole until autovacuum's ANALYZE of the grown table invalidates it:
-     * measured, an append's insert took 2–6 ms instead of 0.15 in the
-     * seconds after a large backfill. Sent unnamed, every append would pay
-     * about 0.35 ms of planning instead.
+     * Both statements are sent named, as the rest of the write path's are,
+     * and run with sequential scans, hash joins and merge joins off for the
+     * transaction (set in the same round trip as BEGIN). A connection keeps
+     * the generic plan it first makes, and one made while the log tables
+     * are nearly empty scans them whole: measured, an append's insert took
+     * 2–6 ms instead of 0.15 once a hot log had grown, until autovacuum's
+     * ANALYZE replaced the plan. With those settings the plan probes the
+     * unique indexes whatever the tables' size. Sent unnamed instead, an
+     * append would pay about 0.35 ms of planning.
      *
      * The lock is taken in a statement of its own. A READ COMMITTED
      * statement that waits for a row lock re-reads that row, but nothing
@@ -1187,7 +1190,7 @@ export class PostgresFeedLog implements FeedLogController {
         w.appends++;
         const t = performance.now();
         try {
-            const appended = await connections.withTransaction(async connection => {
+            const appended = await connections.with(connection => inTransaction(connection, appendSettings, async () => {
                 const { rows: locked } = await this.statement(connection,
                     `SELECT instance_id, next_position, watermark FROM ${s}.feed_log_instance` +
                     ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
@@ -1253,7 +1256,7 @@ export class PostgresFeedLog implements FeedLogController {
                     throw new Error(`The feed log inserted ${counts[0].inserted} of ${fresh} fresh tuples.`);
                 }
                 return fresh;
-            });
+            }));
             this.counters.appendedTuples += appended;
         }
         finally {
@@ -1443,6 +1446,26 @@ function validateMode(mode: FeedLogMode): void {
  */
 export function logStatementName(sql: string): string {
     return `flog_${createHash('sha1').update(sql, 'utf8').digest('hex')}`;
+}
+
+/** Planner settings for the append's transaction; see `append`. */
+const appendSettings = "SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off";
+
+/**
+ * Run the callback in a transaction on the connection, sending `settings`
+ * (statements without parameters) in the same round trip as BEGIN.
+ */
+async function inTransaction<T>(connection: PoolClient, settings: string, callback: () => Promise<T>): Promise<T> {
+    await connection.query(`BEGIN; ${settings}`);
+    try {
+        const result = await callback();
+        await connection.query('COMMIT');
+        return result;
+    }
+    catch (e) {
+        await connection.query('ROLLBACK');
+        throw e;
+    }
 }
 
 /**
