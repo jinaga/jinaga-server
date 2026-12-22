@@ -365,7 +365,8 @@ dominates; all on a warm cache with 4 shared vCPU.
 ### Recommended write-path fixes
 
 Fixes 1 and 2 are implemented and remeasured in
-[After write-path fixes 1 and 2](#after-write-path-fixes-1-and-2); fix 3 is not.
+[After write-path fixes 1 and 2](#after-write-path-fixes-1-and-2); fix 3 in
+[Append in one transaction](#append-in-one-transaction).
 
 1. **Prepare the inverse and fact-id statements** (named statements, as the
    read path's `feedStatements` mode already does). Planning is 87–96% of
@@ -381,9 +382,14 @@ Fixes 1 and 2 are implemented and remeasured in
    call.** ~16 statements × β ≈ 2.2 ms of the ~3 ms per hit is per-statement
    overhead; 4–5 statements would bring a hit to ~1 ms (a ≈ 1, instance ratio
    ≈ 2). The separate reservation transaction exists for concurrent appends
-   (#158 §5); since saves are already serialized by the save lock, holding the
-   instance row across the insert costs little, but this changes the protocol
-   and needs its own proof.
+   (#158 §5). Holding the instance row across the insert changes the
+   protocol and needs its own proof. *Correction (see [Append in one
+   transaction](#append-in-one-transaction)): this paragraph first said the
+   save lock already serializes saves, so the lock would cost little. It
+   does not serialize appends: `afterSave` runs after the save has committed
+   and released the advisory lock. The merged protocol is safe because of the
+   instance row's lock, held to commit, and that lock serializes appends to
+   one instance.*
 
 With all three, the shape term becomes ~1 read per relevant write and the
 instance term ~2 reads per landed write, and the binding threshold is again

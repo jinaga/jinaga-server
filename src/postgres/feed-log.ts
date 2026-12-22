@@ -76,7 +76,9 @@ import { sqlFromFeed } from "./specification-sql";
  *
  * Every transaction that writes a log's rows takes the rows of
  * `feed_log_instance` it needs first, in `instance_id` order, then the rows
- * of `feed_log_shape` in `text_md5` order, then rows of `feed_log_tuple`.
+ * of `feed_log_shape` in `text_md5` order, then rows of `feed_log_tuple` in
+ * `(instance_id, hashes)` order (an eviction locks them so before its
+ * delete).
  * An append, a removal and an eviction all hold an instance's row lock
  * before they touch its tuples, so two of them never wait for one another
  * on a tuple, and no cycle of waits can form (jinaga-spec's
@@ -865,6 +867,14 @@ export class PostgresFeedLog implements FeedLogController {
         const ids = locked.map(r => r.instance_id as number);
         if (ids.length > 0) {
             await connection.query(`DELETE FROM ${s}.feed_log_reservation WHERE instance_id = ANY($1::integer[])`, [ids]);
+            // The tuple rows in key order before the delete, which takes them
+            // in scan order. This process's writers hold the instance lock
+            // before any tuple, so they never wait here; a writer of the
+            // earlier protocol, during an upgrade, does not.
+            await connection.query(
+                `SELECT 1 FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])` +
+                ` ORDER BY instance_id, hashes FOR UPDATE`,
+                [ids]);
             await connection.query(`DELETE FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])`, [ids]);
         }
         return live.map(r => r.instance_id as number);
@@ -1134,6 +1144,13 @@ export class PostgresFeedLog implements FeedLogController {
      * everything, `W` included: nothing is stranded and no position is
      * skipped. The caller evicts what it could not keep.
      *
+     * Both statements are sent named, as the rest of the write path's are.
+     * A generic plan made while the log tables are nearly empty scans them
+     * whole until autovacuum's ANALYZE of the grown table invalidates it:
+     * measured, an append's insert took 2–6 ms instead of 0.15 in the
+     * seconds after a large backfill. Sent unnamed, every append would pay
+     * about 0.35 ms of planning instead.
+     *
      * The lock is taken in a statement of its own. A READ COMMITTED
      * statement that waits for a row lock re-reads that row, but nothing
      * else, once it is granted; the insert's snapshot is taken after the
@@ -1148,7 +1165,13 @@ export class PostgresFeedLog implements FeedLogController {
      * move past the other. An instance the lock finds in that state is
      * evicted in this transaction instead of appended to: a demand-driven
      * log is rebuilt in a new generation, and a reader holding an old
-     * bookmark starts it over. `ux_feed_log_tuple_position`, unique on
+     * bookmark starts it over. The check runs on every append, not once:
+     * while a #158 writer may still run in another process it can reserve
+     * after any merged append, which is why the merged append keeps
+     * `next_position = W + 1` too. jinaga-spec proves that `N = W + 1`
+     * exactly when nothing is reserved (`idle_iff`), so the instance row is
+     * the whole check, and that the log is safe from such a state on
+     * (`merged_switch`, `inv158_reach`). `ux_feed_log_tuple_position`, unique on
      * `(instance_id, position)`, makes any other route to a duplicate
      * position an error, and so an eviction, rather than a skipped tuple.
      */

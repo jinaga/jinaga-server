@@ -204,6 +204,10 @@ async function main() {
     const kLabel = O.mechanism === "fallback" ? "off" : O.k;
     const shapesLabel = O.shapes.length ? O.shapes.join("+") : "none";
     console.log(`pinned ${pinned} feed instances (${shapesLabel}, k=${kLabel}) in ${(pinMs / 1000).toFixed(1)} s`);
+    // Statistics for the log tables as pinned, as autovacuum would give a
+    // running server: otherwise a statement prepared while they were empty
+    // keeps a plan that scans them whole until autovacuum analyzes them.
+    await admin.query("ANALYZE public.feed_log_instance, public.feed_log_tuple, public.feed_log_shape");
     await admin.query("CHECKPOINT");
 
     // Background CPU of the cluster with no load.
