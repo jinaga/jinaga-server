@@ -9,6 +9,13 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
 
 ## Conclusions
 
+**Superseded in part (2026-12-22):** the read-rate window recommended below is
+replaced by a trigger on the observed connection time of each instance's
+reads, and a logged instance answers a caught-up read with no database
+connection. See [Long-poll workers and a cost-based
+trigger](#long-poll-workers-and-a-cost-based-trigger).
+
+
 1. **Per read, the log is cheaper at every rate measured (0.1 to 50 reads/s per
    instance).** It saves 0.42–0.56 ms of Postgres CPU per read on ~50-tuple
    feed instances (0.81 ms at 0.1/s, where background CPU inflates both), and
@@ -1058,3 +1065,348 @@ Uncertainty: 2 repetitions; the per-hit `/proc` figures span ±0.2 ms between
 repetitions; comment figures rest on the statement model (β 0.08–0.14); the
 grid's baseline and after runs were not interleaved; one hot run in eight
 convoyed; all on a warm cache with 4 shared vCPU.
+
+## Long-poll workers and a cost-based trigger
+
+Measured 2026-12-22, same container, at commit ac2f514 (the watermark cache
+and the observed-cost trigger) unless a row says 4a6cda5. Raw rows:
+`results/queue/bench.csv` (one read at a time), `results/queue-worker/runs.csv`
+(workers through HTTP), `results/worker/runs.csv` (blog workers on streams,
+partial). `python3 ana-queue.py` regenerates the queue tables.
+
+A worker polls a subscription for work: it reads the feeds of a queue every
+five minutes and holds the socket open, and an inverse makes the long poll
+return when work arrives. Writes are rare, so nearly every read finds
+nothing. The cost that matters is **database connections**: on the fallback
+each of those empty reads checks out pooled connections and runs the feed
+query; a log answers it from one range scan; and, with the watermark cache
+added here, a logged instance answers it with no connection at all.
+
+### The queue, and which fixes this branch has
+
+The model is `queue.ts`: `Work.Item` under a `Work.Queue`, excluded by a
+`Work.Item.Completion`:
+
+```
+(q: Work.Queue) { i: Work.Item [ i->queue: Work.Queue = q !E { c: Work.Item.Completion [ c->item: Work.Item = i ] } ] } => i
+```
+
+`buildFeeds` gives two feeds: **open** (items with the `!E`, the anti-join) and
+**completions** (queue → item → completion, the excluding branch). Every item
+is completed, so the open feed is empty while its history grows. The seed
+(`queue-seed.sh`) adds 19 such queues of 100, 1,000, 10,000 and 50,000 items
+to the blog seed (352k facts in all).
+
+Present in this branch: jinaga-server #206 (bound a page by the bookmark's
+largest fact id: dec369c, af98158) and #326 through #328 (answer an empty page
+at the store's high-water mark: 657e715, 36b42a7, cbb3360). Not present:
+jinaga.js #294 (deliver one witness per binding of an existential) is open and
+not in the jinaga 7.0.0 the server builds against; it would not change this
+queue, which has one completion per item. jinaga-spec #146 (when a replicator
+may answer an empty page at its high-water mark) is open in the spec; the
+server does so anyway (#326), and the log refuses to initialize an instance
+whose givens are not stored, citing it.
+
+### The hypothesis, tested: which empty read walks the history
+
+The hypothesis was that an empty read of an all-excluded queue evaluates the
+anti-join over the whole history. **It does not: the open feed's empty read is
+bounded.** `EXPLAIN (ANALYZE, BUFFERS)` of a caught-up read (bookmark at the
+high-water mark, 50,000 completed items): the #206 anchor
+`e1.successor_fact_id >= $hwm` drives an index scan of the item edge that
+finds nothing, 3 buffers, 0.06 ms; the anti-join never runs. **The read that
+walks the history is the completions feed's.** Its anchor lands on the
+completion edge, the last join in the pinned order (`join_collapse_limit = 1`),
+so Postgres enumerates all 50,000 items of the queue and probes each for a
+completion above the mark: 350,259 buffers, 109 ms. A reader from the empty
+bookmark walks both feeds (open 167 ms, completions 192 ms per page), and a
+new reader catching up on the completions feed through the fallback pages
+500 times, each page walking the history again: 75 s at 50,000.
+
+So the queue is the most expensive feed for the fallback, as supposed, but
+through the feed of its exclusions, not the anti-join. A plan that starts
+from the edges above the bookmark would bound it; that is a change to the
+SQL, not made here.
+
+Per read, sequential, no other load (`queue-bench.ts`, means of 2 reps;
+connection-hold is the time a pooled connection is checked out):
+
+| history | feed | read | fallback: checkouts / hold ms / buffers | log: checkouts / hold ms | log + cache |
+|---|---|---|---|---|---|
+| 100 | open | caught up, empty | 2 / 1.15 / 17 | 1 / 0.71 | 0 / 0 |
+| 100 | completions | caught up, empty | 2 / 2.14 / 718 | 1 / 0.75 | 0 / 0 |
+| 1,000 | open | caught up, empty | 2 / 1.08 / 17 | 1 / 0.52 | 0 / 0 |
+| 1,000 | completions | caught up, empty | 2 / 4.92 / 7,023 | 1 / 0.68 | 0 / 0 |
+| 10,000 | open | caught up, empty | 2 / 1.03 / 17 | 1 / 0.64 | 0 / 0 |
+| 10,000 | completions | caught up, empty | 2 / 32.4 / 70,061 | 1 / 0.62 | 0 / 0 |
+| 50,000 | open | caught up, empty | 2 / 1.23 / 17 | 1 / 0.51 | 0 / 0 |
+| 50,000 | completions | caught up, empty | 2 / 108.8 / 350,268 | 1 / 0.54 | 0 / 0 |
+| 50,000 | open | from the empty bookmark | 2 / 167 / 500,270 | 1 / 0.54 | – |
+| 50,000 | completions | new reader, all pages | 1,002 / 74,690 | 501 / 921 | – |
+
+Init cost grows with history (wall ms, the whole backfill; hold is the same
+order): open 11 / 17 / 42 / 152 ms and completions 46 / 49 / 345 / 2,193 ms at
+100 / 1k / 10k / 50k items. The completions init is 10–22× its caught-up
+empty read (21.7, 10.0, 10.7, 20.2 at the four sizes); the open init is
+10–120× its empty read, because that read is bounded and the backfill is not.
+
+### Watermark cache
+
+`src/feeds/feed-log/watermark-cache.ts`. Each process keeps, per logged
+instance, the watermark and generation it last read from the database. A read
+from a log bookmark of that generation at or past the watermark returns no
+tuples and the same bookmark, with no connection.
+
+- **Safety.** An entry is a watermark read from a committed snapshot, and
+  within a generation the watermark only grows, so an entry is never above the
+  true watermark. The cache answers only a position at or past it, and leaves
+  the bookmark unchanged, so the next read starts from the same position: a
+  stale entry can delay a tuple, never skip one.
+- **Invalidation.** An append or an eviction in this process drops the
+  instance's entry after its commit and before the save returns, so before
+  this process's observers wake a reader. One in another process sends
+  `pg_notify('jinaga_feed_log.<schema>', ids)` in its transaction, delivered on
+  commit to every process's listening connection (one per process, outside the
+  pool, started with the first ready log). A read that raced an invalidation
+  does not refill the cache: it offers what it read with a token taken before
+  its statement, refused if the instance was invalidated since. Entries are
+  kept only while the listener is up; when it drops, all go, and none is
+  accepted until it listens again.
+- **Liveness bound.** A tuple committed at time t past a reader's position is
+  served by the reader's first read after t if this process wrote it, or after
+  t + δ, δ the notification's delivery delay, if another did. Without the cache
+  the bound is t.
+- Cost on the write path: the append's statement carries the `pg_notify` (no
+  extra statement); an eviction sends one more. `NOTIFY` serializes commits
+  that notify on a global lock; the matrix below has 16 writers.
+
+### Workers polling queues (`queue-worker.ts`)
+
+Two queues of the given history, K = 5 workers on each, polling both feeds
+every 5 minutes, compressed 150× (every 2 s), from caught-up bookmarks; a
+producer adds items at 1/day, 1/h or 1/min per queue, and the first worker to
+find one completes it. Server: `worker-server.ts` with a keystore (reads merge
+in flight), pool 10. 30 s measured, 2 reps; "cost trigger" is mechanism `log`
+with the new trigger after a 30 s settle (its horizon compressed by the same
+150×). Per request (one GET of one feed's page); occupancy is connections held
+by the pool, mean (Little's law: hold time / window) and peak:
+
+| writes / queue | history | mechanism | checkouts / req | hold ms / req | occupancy mean / peak | Postgres CPU ms / req | statement ms / req | buffers / req |
+|---|---|---|---|---|---|---|---|---|
+| 1/h | 100 | fallback | 2.00 | 3.20 | 0.037 / 2 | 1.63 | 0.57 | 393 |
+| 1/h | 100 | log | 1.00 | 1.17 | 0.019 / 2 | 0.90 | 0.10 | 8 |
+| 1/h | 100 | log + cache | 0.115 | 0.14 | 0.007 / 1 | 0.34 | 0.04 | 6 |
+| 1/h | 100 | cost trigger (+ cache) | 0.138 | 0.16 | 0.005 / 1 | 0.31 | 0.03 | 5 |
+| 1/h | 1,000 | fallback | 2.00 | 5.61 | 0.063 / 2 | 4.00 | 2.89 | 3,683 |
+| 1/h | 1,000 | log + cache | 0.115 | 0.14 | 0.007 / 1 | 0.39 | 0.05 | 16 |
+| 1/h | 1,000 | cost trigger | 0.138 | 0.17 | 0.005 / 1 | 0.29 | 0.03 | 4 |
+| 1/h | 10,000 | fallback | 2.00 | 19.1 | 0.202 / 2 | 17.3 | 16.2 | 36,339 |
+| 1/h | 10,000 | log | 1.00 | 1.09 | 0.018 / 2 | 1.04 | 0.09 | 10 |
+| 1/h | 10,000 | log + cache | 0.115 | 0.15 | 0.008 / 2 | 0.59 | 0.05 | 7 |
+| 1/h | 10,000 | cost trigger | 0.138 | 0.17 | 0.005 / 2 | 0.40 | 0.03 | 4 |
+| 1/h | 50,000 | fallback | 1.58 | 50.5 | 0.514 / 2–3 | 49.0 | 48.2 | 141,750 |
+| 1/h | 50,000 | log | 1.00 | 1.06 | 0.018 / 2 | 0.84 | 0.09 | 10 |
+| 1/h | 50,000 | log + cache | 0.115 | 0.15 | 0.008 / 1 | 0.70 | 0.05 | 7 |
+| 1/h | 50,000 | cost trigger | 0.120 | 0.16 | 0.005 / 1–2 | 1.05 | 0.04 | 4 |
+| 1/day | 10,000 | fallback | 2.00 | 19.8 | 0.191 / 2 | 17.7 | 16.7 | 35,039 |
+| 1/day | 10,000 | log | 1.00 | 1.11 | 0.011 / 2 | 0.57 | 0.05 | 3 |
+| 1/day | 10,000 | log + cache | **0** | **0** | **0 / 0** | 0.10 | 0 | 0 |
+| 1/day | 10,000 | cost trigger | **0** | **0** | **0 / 0** | 0.33 | 0 | 0 |
+| 1/day | 50,000 | fallback | 1.52 | 50.3 | 0.469 / 2 | 48.2 | 47.4 | 132,608 |
+| 1/day | 50,000 | log | 1.00 | 1.14 | 0.011 / 1–2 | 0.60 | 0.05 | 4 |
+| 1/day | 50,000 | log + cache | **0** | **0** | **0 / 0** | 0.15 | 0 | 0 |
+| 1/day | 50,000 | cost trigger | **0** | **0** | **0 / 0** | 0.87 | 0 | 0 |
+| 1/min | 10,000 | fallback | 1.95 | 19.7 | 0.403 / 3 | 19.5 | 17.5 | 39,132 |
+| 1/min | 10,000 | log | 0.97 | 0.94 | 0.139 / 4–5 | 3.30 | 0.65 | 95 |
+| 1/min | 10,000 | log + cache | 0.54 | 0.57 | 0.136 / 3–4 | 3.28 | 0.62 | 95 |
+| 1/min | 10,000 | cost trigger | 0.52 | 0.55 | 0.126 / 4–5 | 3.06 | 0.57 | 83 |
+| 1/min | 50,000 | fallback | 1.50 | 48.7 | 0.885 / 4 | 48.5 | 46.8 | 125,839 |
+| 1/min | 50,000 | log | 0.99 | 0.99 | 0.156 / 3 | 3.71 | 0.68 | 101 |
+| 1/min | 50,000 | log + cache | 0.53 | 0.62 | 0.155 / 3–4 | 3.72 | 0.72 | 100 |
+| 1/min | 50,000 | cost trigger | 0.48 | 0.53 | 0.135 / 5 | 3.20 | 0.72 | 85 |
+
+Postgres CPU per request includes the writes, which at 1/min dominate it on
+every mechanism with a log (items, completions and their appends), and the
+cost trigger's init during the settle shows in its 50,000 rows. Idle Postgres
+CPU is 0.05% of a core. Fallback checkouts fall below 2 at 50,000 because the
+workers' reads overlap for 50 ms and merge in flight. Poll latency p50 / p99:
+fallback 89 / 190 ms at 50,000, log 2.9 / 5.1 ms, log + cache 1.9 / 4.8 ms.
+
+**Per worker and hour**, at the real period (12 polls of 2 feeds = 24
+requests), with writes 1/day: the fallback holds connections 24 × 50 = 1.2 s
+and Postgres 1.2 s of CPU at 50,000 items (0.48 s at 10,000, 0.13 s at 1,000,
+0.08 s at 100), in 48 checkouts. A log holds 26 ms in 24 checkouts. The cache
+holds none. With writes 1/h, each item and its completion invalidate both
+entries, and the reads that follow refill them: 0.12–0.14 checkouts per
+request. At 1/min the cache still halves the log's checkouts.
+
+### The trigger, by observed cost
+
+`src/feeds/feed-log/demand.ts`. Per instance, every read is priced at the
+connection time it took on the path that served it (the fallback's
+`PostgresStore.feed` from after the log's decision to its rows; a log page;
+zero from the cache), and adds to a decayed saving the difference from a
+running estimate of the other path:
+
+    fallback read costing f:  S += f − l̂        log read costing l:  S += f̂ − l
+    net = S − W · hitCostMs          (W: decayed landing writes)
+
+Initialize when net exceeds the instance's init cost: measured, once it has
+been initialized; before that `max(initCostMs, initReadRatio · f̂)`, since a
+backfill scans what a fallback read scans and writes the tuples besides; the
+first log of a shape in a process must also repay the shape's write overhead
+(`shapePays`). Evict when net < 0, or the shape's logs together stop repaying
+it, or past `maxLogs` (least recently read first). Empty reads count fully: an
+empty fallback read of the completions feed at 50,000 adds ~108 ms.
+
+Defaults (`defaultTrigger`): horizon 6 h, `initCostMs` 10, `initReadRatio` 20,
+`readSavingMs` 0.5 and `logReadMs` 0.8 (priors before an instance's reads are
+seen), `hitCostMs` 1, `shapeCostMs` 0.3, `maxLogs` 10,000, `sweepMs` 60,000.
+The 6 h horizon is what a single five-minute worker needs on a large queue:
+its 72 polls repay the completions feed's init (≈ 20 × f) whenever f exceeds
+about 1 ms; with a 1 h horizon (12 polls) it would never.
+
+Checked:
+
+- **Logs long-poll queues with rare writes and large histories.** In every
+  queue-worker cell the cost trigger logged all four instances (2 queues × 2
+  feeds), at every history and write rate. One worker per queue polling every
+  5 minutes (`trigger-K1-p300` rows): all four logged at 100 and at 50,000
+  items, then 0 checkouts per request.
+- **Leaves rarely read instances alone.** One worker polling once an hour
+  (`trigger-K1-p3600` rows, 150 s settle = 6 h compressed): nothing logged, at
+  100 or at 50,000 items; the 50,000-item completions feed costs 56 ms per
+  read, and 6 reads per horizon do not repay a 2.2 s init.
+- **Its init estimate.** For the completions feed, 20 × f̂ was within 5% of the
+  measured init at 50,000 (2,660 vs 2,654 ms). For the open feed it
+  underestimates 3–4× at 50,000 (55 vs 188 ms), because that feed's empty read
+  is bounded and its backfill is not, so the trigger logs the open feed
+  somewhat early. Once initialized, the measured cost replaces the estimate.
+
+Counts are per process. With several replicator processes each decides on
+its own share of the reads; the logs and the cache's invalidation are shared
+through the database.
+
+### Tests
+
+- Unit (`test/feeds/feedLogDemandSpec.ts`, `npm test`): decay; pricing reads
+  on each path; initialization and eviction derived from the formula; shape
+  cost; page inference; a queue polled every five minutes by K workers, with
+  the expectation computed from the decayed sum; an hourly reader left alone;
+  the watermark cache's answers, invalidation, a racing read refused, the
+  listener's epochs and pruning.
+- Integration (`integration-test/jinaga-test/feed-log.test.js`, 17 tests, 5
+  consecutive passes against PG 16), three new:
+  1. *logs a queue that one worker polls, where it finds nothing, under the
+     default trigger*: an HTTP server with `feedLog: { enabled: true }`, a
+     3,000-item all-completed queue, one worker polling both feeds 40 times.
+     **At 4a6cda5 it fails** (`readyInstances` 0: the read-rate window needs
+     100 reads in 10 s); now it passes.
+  2. *answers a caught-up worker's empty read with no database connection*:
+     10 polls of both feeds from caught-up log bookmarks, counting
+     `pool.connect`. **At 4a6cda5 it fails with 20 checkouts** (one per read);
+     now 0.
+  3. *never skips a tuple that another process appends behind a cached
+     watermark*: a reader with a warm cache and a writer on another pool; each
+     of 5 items is found from the reader's bookmark, every empty answer leaves
+     the bookmark unchanged, and the log ends equal to the fallback. At
+     4a6cda5 it fails only on reading `stats().watermarkCache`, which does not
+     exist there; with nothing cached, there is nothing to go stale, so this
+     one guards the new mechanism rather than reproducing an old failure.
+- The earlier long-poll test (two blog workers on streams, 20 writes) is
+  replaced by the first: under the observed-cost trigger a 20-write run on a
+  small positive feed does not repay its init, which is the intended verdict.
+
+### Blog workers on streams (partial)
+
+`worker.ts` on the blog model, before the scope moved to queues: 11 runs, one
+rep, K ∈ {1, 2}, landing writes 1/min to 1/s per instance, `sitePosts`. Per
+landing write the fallback and a forced log cost the same Postgres CPU within
+noise (7–13 ms, mostly the save), and the log held pool connections 1.5–2.0 ms
+per write against 3.4–5.5 ms. Each wake costs two store reads (the page, then
+the empty page that ends the stream's cycle); the second is avoidable when the
+page is short and no wake arrived during the cycle (not changed). Without a
+keystore, the server merges nothing in flight; with one, K = 2 merged 39–50%.
+The rest of that campaign was stopped in favour of the queue measurements.
+
+### The reduced matrix, against 4a6cda5
+
+`results/cost-trigger/matrix.sh` (and `cmp.py`): R closed-loop readers × W
+writers at 100 reads per write, the blog seed, 40 s after 10 s warm-up, pool
+20, 2 reps interleaved. The fallback and the read-rate window (30 / 60 s / 8)
+were rerun at 4a6cda5 in the same session; "cost" is this checkout's default
+trigger, with the watermark cache.
+
+| R | W | mechanism | reads/s | read p50 ms | write p50 ms | writes/s | reads per write | PG CPU ms / read | generator CPU % | logs ready |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 10 | 1 | fallback | 1,833 | 4.48 | 10 | 18.4 | 100 | 1.367 | 65 | – |
+| 10 | 1 | window | 5,236 | 1.21 | 25 | 26.9 | 195 | 0.380 | 97 | 13 |
+| 10 | 1 | cost | 8,844 | 0.33 | 20 | 32.3 | 274 | 0.133 | 113 | 13 |
+| 10 | 16 | fallback | 1,625 | 5.04 | 14 | 16.2 | 100 | 1.510 | 66 | – |
+| 10 | 16 | window | 4,198 | 1.79 | 326 | 42.1 | 100 | 0.487 | 94 | 13 |
+| 10 | 16 | cost | 9,222 | 0.32 | 311 | 51.0 | 181 | 0.160 | 114 | 13 |
+| 100 | 1 | fallback | 2,454 | 39.7 | 34 | 18.5 | 133 | 0.996 | 61 | – |
+| 100 | 1 | window | 6,009 | 13.2 | 113 | 8.7 | 694 | 0.250 | 89 | 66 |
+| 100 | 1 | cost | 11,106 | 4.22 | 86 | 11.4 | 971 | 0.081 | 107 | 66 |
+| 100 | 16 | fallback | 2,692 | 36.2 | 137 | 26.9 | 100 | 1.018 | 65 | – |
+| 100 | 16 | window | 6,947 | 13.8 | 389 | 40.6 | 171 | 0.296 | 96 | 66 |
+| 100 | 16 | cost | 14,340 | 2.95 | 526 | 30.3 | 473 | 0.093 | 117 | 66 |
+| 500 | 1 | fallback | 5,058 | 99.6 | 71 | 11.8 | 428 | 0.480 | 61 | – |
+| 500 | 1 | window | 12,041 | 38.1 | 145 | 6.7 | 1,790 | 0.108 | 101 | 114 |
+| 500 | 1 | cost | 18,318 | 14.0 | 225 | 4.4 | 4,126 | 0.048 | 119 | 114 |
+| 500 | 16 | fallback | 4,684 | 107 | 454 | 35.1 | 134 | 0.537 | 63 | – |
+| 500 | 16 | window | 13,191 | 37.3 | 486 | 32.7 | 404 | 0.142 | 110 | 114 |
+| 500 | 16 | cost | 32,145 | 4.85 | 630 | 25.0 | 1,288 | 0.037 | 117 | 114 |
+
+Ranges over the two reps are in `cmp.py`'s output; reads per second varied
+by up to 10% between reps, write p50 by up to 15%.
+
+- Both triggers logged the same instances in every cell (13, 66, 114): at
+  these read rates the cost trigger reaches the same verdict.
+- With the cache, readers that page until an empty page get the empty page
+  without a connection, so the closed-loop readers spin faster: reads per
+  second rise 1.5–2.4× over the window at 4a6cda5, read p50 falls 2.7–7.7×, and
+  Postgres CPU per read falls 2.2–3.9×.
+- **Writes got slower where readers are many**: write p50 rose from 389 to
+  526 ms (R 100, W 16), 145 to 225 (R 500, W 1) and 486 to 630 (R 500, W 16),
+  and writes per second fell 24–34% in those cells; at R 10 and at R 100 W 1
+  they improved. The load generator, which runs readers and writers on one
+  event loop, was at 107–120% of a core in every cost cell, against 89–110%
+  for the window, so writes waited behind readers that no longer wait on
+  Postgres. The ratio held at 100:1 in none of the cost cells. Not isolated
+  from the cost of `NOTIFY`, whose commit-time lock serializes notifying
+  transactions; the queue runs at 1 write per minute show no write-side
+  change, but they have one writer.
+
+### Revised rule
+
+- **Log any feed instance whose fallback reads, empty ones included, cost
+  more connection time over six hours than its init**, which the trigger
+  estimates as 20 fallback reads before it has measured one. For a worker
+  that polls every five minutes this is every instance whose empty read costs
+  more than about 1.1 ms of connection time (72 polls × (f − 0.8) > 20 f);
+  in the runs, both feeds of every queue measured, from 100 items of
+  history up. An instance read once an hour
+  is left alone at any history size measured.
+- **Keep it while it saves anything** (net ≥ 0), up to `maxLogs`; an idle log
+  costs only storage (about 0.5 KB per tuple).
+- **Landing writes** cost about 1 ms of connection time each in a log; at the
+  write rates of a queue (an item and its completion per unit of work) they
+  do not change the verdict.
+- **Connections.** On the fallback, a caught-up worker's poll of a queue costs
+  4 checkouts (2 per feed) and, at 50,000 items of history, 110 ms of
+  connection time; with a log, 2 checkouts and 1–2 ms; with a log and the
+  watermark cache, none while no write has landed since its last read.
+- **Deployment.** One listening connection per process, outside the pool,
+  from the first ready log. Demand is counted per process.
+
+### Not done
+
+- The completions feed's empty read is not bounded by the bookmark on the
+  fallback (above); a plan that starts from the edges above the mark would
+  fix it for every reader, logged or not.
+- The follow-up empty read a stream makes after each delivered page is still
+  made.
+- The blog worker campaign on streams was not finished (11 of 128 runs).
+- Write latency under the cache with many closed-loop readers is not
+  separated from the load generator's saturation or from `NOTIFY`.

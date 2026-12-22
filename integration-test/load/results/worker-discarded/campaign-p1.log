@@ -1,0 +1,5 @@
+=== 12:08:35 -m fallback --shape sitePosts -K 1 -N 25 --rate 0.016667 --compress 10 -d 60 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.191,"pg_cpu_ms_per_write":29.733,"server_cpu_ms_per_write":15.085,"deliver_p50":12.08,"log_ready":"",
+=== 12:09:49 -m log-forced --shape sitePosts -K 1 -N 25 --rate 0.016667 --compress 10 -d 60 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.188,"pg_cpu_ms_per_write":31.731,"server_cpu_ms_per_write":14.223,"deliver_p50":13.94,"log_ready":25,
+=== 12:11:04 -m fallback --shape sitePosts -K 1 -N 25 --rate 0.1 --compress 1 -d 90 --rep 1 --seed 101 --label p1-cell

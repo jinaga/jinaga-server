@@ -1,0 +1,23 @@
+=== 12:12:45 -m fallback --shape sitePosts -K 1 -N 25 --rate 0.016667 --compress 10 -d 60 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.188,"pg_cpu_ms_per_write":9.808,"server_cpu_ms_per_write":13.842,"deliver_p50":11.77,"log_ready":"",
+=== 12:13:59 -m log-forced --shape sitePosts -K 1 -N 25 --rate 0.016667 --compress 10 -d 60 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.191,"pg_cpu_ms_per_write":9.885,"server_cpu_ms_per_write":14.563,"deliver_p50":13.4,"log_ready":25,
+=== 12:15:13 -m fallback --shape sitePosts -K 1 -N 25 --rate 0.1 --compress 1 -d 90 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.037,"pg_cpu_ms_per_write":11.111,"server_cpu_ms_per_write":15.854,"deliver_p50":12.41,"log_ready":"",
+=== 12:16:58 -m log-forced --shape sitePosts -K 1 -N 25 --rate 0.1 --compress 1 -d 90 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.04,"pg_cpu_ms_per_write":11.982,"server_cpu_ms_per_write":17.475,"deliver_p50":14.07,"log_ready":25,
+=== 12:18:42 -m fallback --shape sitePosts -K 1 -N 10 --rate 1 --compress 1 -d 40 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.005,"pg_cpu_ms_per_write":7.409,"server_cpu_ms_per_write":8.405,"deliver_p50":11.34,"log_ready":"",
+=== 12:19:36 -m log-forced --shape sitePosts -K 1 -N 10 --rate 1 --compress 1 -d 40 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0,"store_reads_per_write":2.005,"pg_cpu_ms_per_write":7.259,"server_cpu_ms_per_write":8.854,"deliver_p50":13.25,"log_ready":10,
+=== 12:20:30 -m fallback --shape sitePosts -K 2 -N 25 --rate 0.016667 --compress 10 -d 60 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0.3874,"store_reads_per_write":2.671,"pg_cpu_ms_per_write":9.286,"server_cpu_ms_per_write":14.863,"deliver_p50":13.1,"log_ready":"",
+=== 12:21:45 -m log-forced --shape sitePosts -K 2 -N 25 --rate 0.016667 --compress 10 -d 60 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0.4589,"store_reads_per_write":2.358,"pg_cpu_ms_per_write":9.645,"server_cpu_ms_per_write":14.95,"deliver_p50":15.14,"log_ready":25,
+=== 12:22:59 -m fallback --shape sitePosts -K 2 -N 25 --rate 0.1 --compress 1 -d 90 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0.4679,"store_reads_per_write":2.17,"pg_cpu_ms_per_write":13.231,"server_cpu_ms_per_write":20.361,"deliver_p50":14.02,"log_ready":"",
+=== 12:24:43 -m log-forced --shape sitePosts -K 2 -N 25 --rate 0.1 --compress 1 -d 90 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0.4913,"store_reads_per_write":2.071,"pg_cpu_ms_per_write":11.647,"server_cpu_ms_per_write":17.36,"deliver_p50":14.27,"log_ready":25,
+=== 12:26:28 -m fallback --shape sitePosts -K 2 -N 10 --rate 1 --compress 1 -d 40 --rep 1 --seed 101 --label p1-cell
+"merged_frac":0.4976,"store_reads_per_write":2.014,"pg_cpu_ms_per_write":6.863,"server_cpu_ms_per_write":9.236,"deliver_p50":12,"log_ready":"",
+=== 12:27:22 -m log-forced --shape sitePosts -K 2 -N 10 --rate 1 --compress 1 -d 40 --rep 1 --seed 101 --label p1-cell
