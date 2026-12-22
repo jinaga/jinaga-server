@@ -7,6 +7,7 @@ export { FeedLogConfig } from "./feeds/feed-log/config";
 export { defaultTrigger, FeedLogMode, FeedLogTrigger } from "./feeds/feed-log/demand";
 export { formatLogBookmark, parseLogBookmark } from "./feeds/feed-log/log-bookmark";
 export { FeedLogController, FeedLogStats } from "./postgres/feed-log";
+export { FactArrivals } from "./postgres/fact-arrivals";
 export { FeedStreamSession, FeedStreamSessionConfig, defaultFeedStreamSessionConfig } from "./feeds/feed-stream-session";
 export { FeedAccounting, FeedUsage, feedUsageWindowMilliseconds, traceFeedUsage } from "./feeds/feed-usage";
 export { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";

@@ -37,6 +37,7 @@ import { CreationAuthorizer, FeedResult, SubscriptionAuthorizer } from "../autho
 import { ContentService, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
+import type { FactArrivals } from "../postgres/fact-arrivals";
 import { FeedAccounting } from "../feeds/feed-usage";
 import { ContentRateLimiter } from "./content-rate-limit";
 import { CsvMetadata } from "./csv-metadata";
@@ -702,7 +703,16 @@ export class HttpRouter {
          *
          * After `contentService`, for the reason stated on it.
          */
-        private contentRateLimiter?: ContentRateLimiter
+        private contentRateLimiter?: ContentRateLimiter,
+        /**
+         * Facts saved by every process on this server's database, so that a
+         * feed stream held open here hears another process's save as it hears
+         * this one's. Absent where the store is not shared (memory), and then
+         * the fact manager's observers are all a stream needs.
+         *
+         * Last, for the reason stated on `contentService`.
+         */
+        private factArrivals?: FactArrivals
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
@@ -1114,7 +1124,8 @@ export class HttpRouter {
             this.feedUsage,
             // What can change this reader's standing under the rules, so a
             // refused page is retried when it does (issue #333).
-            this.authorization.distributionUserFactTypes()
+            this.authorization.distributionUserFactTypes(),
+            this.factArrivals ?? null
         );
 
         stream.done(() => session.dispose());

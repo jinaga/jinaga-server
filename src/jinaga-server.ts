@@ -228,7 +228,8 @@ export class JinagaServer {
             : new ContentRateLimiter(config.contentRateLimit.requestsPerMinute);
         // `undefined` for `feedUsage` so its default stays stated in one place,
         // on the constructor.
-        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService, contentRateLimiter);
+        const factArrivals = store instanceof PostgresStore ? store.factArrivals : undefined;
+        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService, contentRateLimiter, factArrivals);
         const stopFeedUsageReporting = traceFeedUsage(router.feedUsage);
         const j: Jinaga = new Jinaga(authentication, factManager, syncStatusNotifier);
 

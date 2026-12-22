@@ -25,7 +25,10 @@ import { performance } from "perf_hooks";
 
 import { compareBookmarkPositions, parseBookmarkPositions } from "../util/bookmark";
 import { distinct, flatten } from "../util/fn";
+import { defaultWatermarkCacheTiming } from "../feeds/feed-log/watermark-cache";
 import { ConnectionFactory, Row } from "./connection";
+import { FactArrivals, notifySaved, PostgresFactArrivals } from "./fact-arrivals";
+import { NotificationListener } from "./notification-listener";
 import { EdgeRecord, makeEdgeRecords } from "./edge-record";
 import {
     addFact,
@@ -314,6 +317,8 @@ export class PostgresStore implements Storage {
 
     private readonly feedStatements: FeedStatementMode;
     private readonly feedLog: PostgresFeedLog | null;
+    private readonly listener: NotificationListener;
+    private readonly arrivals: PostgresFactArrivals;
 
     /**
      * `feedStatements` is screened here as well as in `JinagaServer.create`,
@@ -334,6 +339,14 @@ export class PostgresStore implements Storage {
     ) {
         this.connectionFactory = new ConnectionFactory(pool);
         this.feedStatements = validateFeedStatements(feedStatements);
+        // One connection outside the pool hears every other process's
+        // commits, for the feed log and for the stream sessions alike, so
+        // that both channels arrive in one commit order. It connects when
+        // something first needs it.
+        this.listener = new NotificationListener(
+            // The pool's own settings, for one connection outside it.
+            () => new Client((pool as any).options),
+            () => this.feedLog?.listenerTiming ?? defaultWatermarkCacheTiming);
         // The feed log exists only when it is configured, and every hook below
         // asks for it first, so a store without one runs exactly the
         // statements it ran before the log existed.
@@ -345,10 +358,10 @@ export class PostgresStore implements Storage {
                 loadFactTypesFromFeed: (feed, connection) => this.loadFactTypesFromFeed(feed, connection),
                 loadRolesFromFeed: (feed, factTypes, connection) => this.loadRolesFromFeed(feed, factTypes, connection),
                 idOrderValidated: () => this.idOrderValidated(),
-                // The pool's own settings, for one connection outside it.
-                newListener: () => new Client((pool as any).options)
+                listener: this.listener
             }, feedLog)
             : null;
+        this.arrivals = new PostgresFactArrivals(this.listener, schema, this);
     }
 
     /** The feed log's controls, or null when this store has no feed log. */
@@ -356,10 +369,20 @@ export class PostgresStore implements Storage {
         return this.feedLog;
     }
 
+    /**
+     * Facts saved by any process on this database, for the stream sessions'
+     * listeners (see `FactArrivals`).
+     */
+    get factArrivals(): FactArrivals {
+        return this.arrivals;
+    }
+
     async close() {
         if (this.feedLog) {
             await this.feedLog.close();
         }
+        this.arrivals.close();
+        await this.listener.close();
     }
     
     /**
@@ -448,6 +471,12 @@ export class PostgresStore implements Storage {
 
                 const publicKeys = await storePublicKeys(newEnvelopes, connection, this.schema);
                 await insertSignatures(newEnvelopes, allFacts, factTypes, publicKeys, connection, this.schema);
+                if (!this.feedLog) {
+                    // Delivered to every listening process when this
+                    // commits, and never if it rolls back. With a feed log
+                    // the notification waits for the appends instead (below).
+                    await notifySaved(connection, this.schema, newFacts);
+                }
                 return {
                     newEnvelopes,
                     factTypes,
@@ -464,12 +493,24 @@ export class PostgresStore implements Storage {
                     // the caller notifies next read logs that already hold
                     // them. What could not be evicted on this connection is
                     // evicted on another once this one is released.
-                    return { ...committed, recover: await this.feedLog.afterSave(committed.newEnvelopes.map(envelope => envelope.fact), connection) };
+                    const recover = await this.feedLog.afterSave(committed.newEnvelopes.map(envelope => envelope.fact), connection);
+                    if (!recover) {
+                        // After the appends, so that a process this wakes
+                        // reads logs that already hold the new tuples, on the
+                        // listening connection that hears the appends' own
+                        // notifications first.
+                        await notifySaved(connection, this.schema, committed.newEnvelopes.map(envelope => envelope.fact));
+                    }
+                    return { ...committed, recover };
                 }
                 return { ...committed, recover: null };
             });
             if (recover) {
+                // What could not be evicted on the save's connection is
+                // evicted here, and only then are other processes woken.
                 await recover();
+                await this.connectionFactory.with(connection =>
+                    notifySaved(connection, this.schema, newEnvelopes.map(envelope => envelope.fact)));
             }
             return newEnvelopes;
         }

@@ -11,7 +11,7 @@ import {
     Trace
 } from "jinaga";
 import { createHash } from "crypto";
-import { Client, PoolClient } from "pg";
+import { PoolClient } from "pg";
 import { performance } from "perf_hooks";
 
 import { DemandTracker, FeedLogMode, FeedLogTrigger } from "../feeds/feed-log/demand";
@@ -21,6 +21,7 @@ import { validateWatermarkCacheTiming, WatermarkCache, WatermarkCacheTiming, Wat
 import { instanceKeyer, shapeKey } from "../feeds/feed-identity";
 import { parseBookmarkPositions } from "../util/bookmark";
 import { ConnectionFactory } from "./connection";
+import { NotificationListener } from "./notification-listener";
 import { FactTypeMap, RoleMap } from "./maps";
 import type { FeedStatementMode } from "./postgres-store";
 import { sqlFromFeed } from "./specification-sql";
@@ -163,10 +164,12 @@ export interface FeedLogHost {
     loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap, connection?: PoolClient): Promise<RoleMap>;
     idOrderValidated(): Promise<boolean>;
     /**
-     * A client outside the pool, for the connection that listens for other
-     * processes' changes to logs. Without one, the watermark cache is off.
+     * The connection that listens for other processes' changes to logs,
+     * shared with whatever else the store listens for so that notifications
+     * on all its channels arrive in one commit order. Without one, the
+     * watermark cache is off.
      */
-    newListener?: () => Client;
+    listener?: NotificationListener;
 }
 
 /** The control surface a host or a load harness uses. */
@@ -405,8 +408,6 @@ export class PostgresFeedLog implements FeedLogController {
     };
     private write = emptyWriteStats();
     private readonly watermarks: WatermarkCache;
-    private listener: Client | null = null;
-    private heartbeat: NodeJS.Timeout | null = null;
     private closed = false;
 
     constructor(
@@ -416,6 +417,35 @@ export class PostgresFeedLog implements FeedLogController {
     ) {
         this.demand = new DemandTracker(trigger, now);
         this.watermarks = new WatermarkCache(now);
+        host.listener?.subscribe(feedLogChannel(host.schema), {
+            notification: payload => {
+                if (this.closed) {
+                    return;
+                }
+                if (payload === everyInstance) {
+                    this.watermarks.clear();
+                }
+                else {
+                    this.watermarks.invalidate(payload.split(",").map(Number));
+                }
+            },
+            listening: () => {
+                if (!this.closed) {
+                    this.watermarks.listening();
+                }
+            },
+            deaf: () => this.watermarks.deaf(),
+            confirm: at => {
+                if (!this.closed) {
+                    this.watermarks.confirm(at);
+                }
+            }
+        });
+    }
+
+    /** How often the shared listener proves it is connected, and how long the cache trusts it. */
+    get listenerTiming(): WatermarkCacheTiming {
+        return this.watermarks.timing;
     }
 
     // ---- Controller ----
@@ -465,16 +495,10 @@ export class PostgresFeedLog implements FeedLogController {
         this.watermarks.setEnabled(enabled);
     }
 
-    /** Stop listening for other processes' changes. */
+    /** Stop hearing other processes' changes. The store closes the listener itself. */
     async close(): Promise<void> {
         this.closed = true;
-        const listener = this.listener;
-        this.listener = null;
-        this.stopHeartbeat();
         this.watermarks.deaf();
-        if (listener) {
-            await listener.end().catch(() => undefined);
-        }
     }
 
     async sweep(): Promise<void> {
@@ -761,7 +785,7 @@ export class PostgresFeedLog implements FeedLogController {
                 if (ready) {
                     const elapsed = performance.now() - began;
                     this.demand.recordInit(instance.key, elapsed);
-                    this.ensureListener();
+                    this.host.listener?.start();
                     this.counters.initializations++;
                     this.counters.initMsTotal += elapsed;
                     this.counters.initMsMax = Math.max(this.counters.initMsMax, elapsed);
@@ -1496,104 +1520,12 @@ export class PostgresFeedLog implements FeedLogController {
         return instance.mode !== "auto" ? instance.mode : this.defaultMode;
     }
 
-    /** Sweep at most once per `sweepMs`, from the read path, so that no timer is needed. */
     /** The channel on which a commit that changes a log's watermark, generation or state notifies. */
     private get channel(): string {
-        return `jinaga_feed_log.${this.host.schema}`;
+        return feedLogChannel(this.host.schema);
     }
 
-    /**
-     * Listen, on a connection of its own, for other processes' changes to
-     * logs. The watermark cache keeps entries only while it listens; when the
-     * connection drops, every entry goes, and it tries again in a second.
-     */
-    private ensureListener(): void {
-        if (this.listener || this.closed || !this.host.newListener) {
-            return;
-        }
-        const client = this.host.newListener();
-        this.listener = client;
-        const fail = (error?: unknown) => {
-            if (this.listener !== client) {
-                return;
-            }
-            this.listener = null;
-            this.stopHeartbeat();
-            this.watermarks.deaf();
-            if (error) {
-                Trace.warn(`The feed log's listener failed: ${error}`);
-            }
-            client.end().catch(() => undefined);
-            // A connection that went silent never answers the end; let go
-            // of its socket rather than wait.
-            (client as any).connection?.stream?.destroy?.();
-            if (!this.closed) {
-                setTimeout(() => this.ensureListener(), 1000).unref();
-            }
-        };
-        client.on("error", fail);
-        client.on("end", () => fail());
-        client.on("notification", message => {
-            if (message.channel === this.channel && message.payload) {
-                if (message.payload === everyInstance) {
-                    this.watermarks.clear();
-                }
-                else {
-                    this.watermarks.invalidate(message.payload.split(",").map(Number));
-                }
-            }
-        });
-        client.connect()
-            .then(() => client.query(`LISTEN "${this.channel.replace(/"/g, '""')}"`))
-            .then(() => {
-                if (this.listener === client) {
-                    // A listening socket does not keep the process alive.
-                    (client as any).connection?.stream?.unref?.();
-                    this.watermarks.listening();
-                    this.startHeartbeat(client, fail);
-                }
-            }, fail);
-    }
-
-    /**
-     * Prove, every `heartbeatMs`, that the listening connection still
-     * delivers: an answered query confirms every notification committed
-     * before it was sent. One unanswered for `maxSilenceMs` drops the
-     * connection, which may be open at both ends and yet carry nothing.
-     */
-    private startHeartbeat(client: Client, fail: (error?: unknown) => void): void {
-        let pending: number | null = null;
-        const beat = () => {
-            if (this.listener !== client) {
-                return;
-            }
-            const at = this.now();
-            if (pending !== null) {
-                if (at - pending > this.watermarks.timing.maxSilenceMs) {
-                    fail(new Error(`no answer to a heartbeat in ${at - pending} ms`));
-                }
-                return;
-            }
-            pending = at;
-            client.query('SELECT 1').then(() => {
-                if (this.listener === client) {
-                    this.watermarks.confirm(at);
-                }
-                pending = null;
-            }, fail);
-        };
-        this.stopHeartbeat();
-        this.heartbeat = setInterval(beat, this.watermarks.timing.heartbeatMs);
-        this.heartbeat.unref();
-    }
-
-    private stopHeartbeat(): void {
-        if (this.heartbeat) {
-            clearInterval(this.heartbeat);
-            this.heartbeat = null;
-        }
-    }
-
+    /** Sweep at most once per `sweepMs`, from the read path, so that no timer is needed. */
     private considerSweep(): void {
         if (this.now() - this.lastSweep >= this.demand.current.sweepMs) {
             this.startSweep();
@@ -1738,6 +1670,11 @@ export function logStatementName(sql: string): string {
  */
 export const notificationLimit = 7000;
 const everyInstance = "*";
+
+/** The channel on which a commit that changes a log's watermark, generation or state notifies. */
+export function feedLogChannel(schema: string): string {
+    return `jinaga_feed_log.${schema}`;
+}
 
 export function notificationPayload(ids: number[]): string {
     const payload = ids.join(",");

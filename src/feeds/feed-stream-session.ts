@@ -7,10 +7,10 @@ import {
     invertSpecification,
     ProjectedResult,
     Specification,
-    SpecificationListener,
     Trace
 } from "jinaga";
 import { FeedResult } from "../authorization/authorization-keystore";
+import type { FactArrivals } from "../postgres/fact-arrivals";
 import { Stream } from "../http/stream";
 import { FeedKeys, feedKeys } from "./feed-identity";
 import { FeedAccounting } from "./feed-usage";
@@ -107,7 +107,7 @@ export class FeedStreamSession {
     // recorded yet would drop the only wake-up it was going to get.
     private lastQueryServed = false;
 
-    private listeners: SpecificationListener[] = [];
+    private listeners: { remove: () => void }[] = [];
     private readonly telemetry: FeedStreamSessionTelemetry = {
         initialPages: 0,
         referencesStreamed: 0,
@@ -136,7 +136,12 @@ export class FeedStreamSession {
         // is what wakes this session when its last page was refused. Empty
         // where no rule has a user specification, and so nothing can change a
         // refusal.
-        private readonly wakeFactTypes: string[] = []
+        private readonly wakeFactTypes: string[] = [],
+        // Facts saved by other processes on the same database. Every listener
+        // below is registered here as well as on the fact manager, which
+        // hears only this process's saves. Null where the store is not
+        // shared (memory).
+        private readonly arrivals: FactArrivals | null = null
     ) {
         this.bookmark = initialBookmark;
         this.config = { ...defaultFeedStreamSessionConfig, ...config };
@@ -163,6 +168,12 @@ export class FeedStreamSession {
         this.registerInverseListeners();
         this.registerAnchorListeners();
         this.registerDenialWakeListeners();
+        if (this.arrivals) {
+            // Notifications may have been missed (the listener was down, or
+            // had not connected yet): read again from the bookmark.
+            const unsubscribe = this.arrivals.onCatchUp(() => this.wake());
+            this.listeners.push({ remove: unsubscribe });
+        }
         // Kick off the initial backfill. Errors are isolated so a failed
         // cycle never rejects the caller's setup path.
         this.wake();
@@ -181,7 +192,7 @@ export class FeedStreamSession {
         }
         for (const listener of this.listeners) {
             try {
-                this.factManager.removeSpecificationListener(listener);
+                listener.remove();
             } catch (error) {
                 Trace.error(error);
             }
@@ -371,10 +382,24 @@ export class FeedStreamSession {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 
+    /**
+     * Run `onResult` for a save of this process, through the fact manager,
+     * and for a save of any process on the database, through the arrivals.
+     */
+    private listen(specification: Specification, onResult: (results: ProjectedResult[]) => Promise<void>): void {
+        const local = this.factManager.addSpecificationListener(specification, onResult);
+        this.listeners.push({ remove: () => this.factManager.removeSpecificationListener(local) });
+        if (this.arrivals) {
+            const arrivals = this.arrivals;
+            const shared = arrivals.addSpecificationListener(specification, onResult);
+            this.listeners.push({ remove: () => arrivals.removeSpecificationListener(shared) });
+        }
+    }
+
     private registerInverseListeners(): void {
         const inverses = invertSpecification(this.feedDefinition.feed);
         for (const inverse of inverses) {
-            const listener = this.factManager.addSpecificationListener(
+            this.listen(
                 inverse.inverseSpecification,
                 async (results: ProjectedResult[]) => {
                     if (this.shuttingDown) {
@@ -397,7 +422,6 @@ export class FeedStreamSession {
                         matching.flatMap(pr => Object.values(pr.tuple)));
                     this.onInverseMatch(references);
                 });
-            this.listeners.push(listener);
         }
     }
 
@@ -436,13 +460,12 @@ export class FeedStreamSession {
                 matches: [],
                 projection: { type: "fact", label: "x" }
             };
-            const listener = this.factManager.addSpecificationListener(wakeSpec, async () => {
+            this.listen(wakeSpec, async () => {
                 if (this.shuttingDown || this.lastQueryServed) {
                     return;
                 }
                 this.wake();
             });
-            this.listeners.push(listener);
         }
     }
 
@@ -462,7 +485,7 @@ export class FeedStreamSession {
                 matches: [],
                 projection: { type: "fact", label: "x" }
             };
-            const listener = this.factManager.addSpecificationListener(anchorSpec, async (results: ProjectedResult[]) => {
+            this.listen(anchorSpec, async (results: ProjectedResult[]) => {
                 if (this.shuttingDown) {
                     return;
                 }
@@ -474,7 +497,6 @@ export class FeedStreamSession {
                     this.wake();
                 }
             });
-            this.listeners.push(listener);
         }
     }
 }

@@ -1423,7 +1423,9 @@ by up to 10% between reps, write p50 by up to 15%.
   connection time; with a log, 2 checkouts and 1–2 ms; with a log and the
   watermark cache, none while no write has landed since its last read.
 - **Deployment.** One listening connection per process, outside the pool,
-  from the first ready log. Demand is counted per process.
+  from the first ready log or open feed stream, shared with the stream
+  sessions' wakes (see [Cross-process stream wakes](#cross-process-stream-wakes-2026-12-22)).
+  Demand is counted per process.
 
 ### Not done
 
@@ -1974,3 +1976,57 @@ the rule changes only where the writes were the cost.
 - Two-process correctness (`check-logs.ts`) was not repeated; the
   correctness audit covers the merged code.
 - Hot-instance throughput (`--hot`) was not rerun.
+
+## Cross-process stream wakes (2026-12-22)
+
+**Bug (on `main` as well as this branch).** A feed stream session woke only
+on its process's fact manager observers (`src/feeds/feed-stream-session.ts`,
+`registerInverseListeners`, `registerAnchorListeners`,
+`registerDenialWakeListeners`), which fire for saves made through that
+process's own `FactManager`. Nothing told a process of a save another process
+committed to the same database: the feed log's `LISTEN` only invalidated
+watermark cache entries. A stream held open on A therefore missed B's save
+until something else woke it (a save on A that its inverses matched) or the
+server closed the stream at its five-minute timeout (`src/http/router.ts`,
+`getOrStream`) and the client reconnected. A queue worker behind a load
+balancer waited up to five minutes for work another replica saved.
+
+**Fix.** Every save notifies, on channel `jinaga_save.<schema>`, the facts it
+added (`[type, hash]` pairs, split below Postgres's 8000-byte payload
+limit): inside the save's transaction without a feed log, and after the
+appends (and any recovery eviction) with one, so a woken read finds the log
+already holding the tuple. Each process listens on one connection for both
+this channel and the feed log's, so a log's invalidation arrives before the
+save's wake (`src/postgres/notification-listener.ts`). On a notification it
+runs the stream sessions' own specification listeners for those facts
+through an `ObservableSource` of its own (`src/postgres/fact-arrivals.ts`),
+exactly as its fact manager runs them for a local save, so a session wakes
+and reads from its bookmark. Whenever notifications may have been missed (the
+listener connects, reconnects, or is down) every session reads again from its
+bookmark: once on each `LISTEN`, and every 5 s while not listening.
+
+**Liveness bound.** With the listener up: the notification's delivery plus
+the listener's inverse reads plus one feed read. With it down: a closed
+connection is retried after 1 s, and a silent one is dropped after
+`maxSilenceMs` (5 s, heartbeat every 1 s); sessions re-read every 5 s
+meanwhile and once on reconnecting. Not covered: a process that crashes
+between a logged save's commit and its post-append notification (the same
+window in which the append itself is lost, jinaga-server#210's outbox); the
+stream then waits for its next wake or the five-minute reconnect.
+
+**Cost.** One `pg_notify` per save (more for a save of more than about 60
+facts); one more connection per process where no log was ready; and in
+every process, for each save anywhere on the database, the inverse reads of
+the stream listeners registered for the saved types. A process hears its own
+saves twice (fact manager and notification), so those reads run twice for a
+local save. Not measured.
+
+**Tests.** `integration-test/jinaga-test/cross-process-stream.test.js`: two
+`JinagaServer` instances on one database, a stream on A, a save on B, for
+the feed log off, ready with the cache off, and ready with the cache on, each
+for a positive feed and a queue's excluding feed; and a save on B while A's
+listening connection is terminated. At d944776 (and at `main`, log off) all
+fail: B's save is not delivered within the 10 s deadline (the listener test
+fails earlier, finding no listening connection to cut). After: all pass.
+`test/postgres/savePayloadsSpec.ts` checks the payload split.
+
