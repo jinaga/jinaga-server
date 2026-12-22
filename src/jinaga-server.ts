@@ -6,7 +6,6 @@ import {
     AuthorizationRules,
     ContentDeclarations,
     DistributionRules,
-    FactEnvelope,
     FactManager,
     FactReference,
     FeedCache,
@@ -51,6 +50,7 @@ import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
+import { NotifyingStore, StoreObservableSource } from "./notifying-store";
 import { FeedLogController } from "./postgres/feed-log";
 import { PostgresKeystore } from "./postgres/postgres-keystore";
 import { PostgresQueue } from "./postgres/postgres-queue";
@@ -206,8 +206,10 @@ export class JinagaServer {
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
         const schema = validateSchema(config.pgStoreSchema);
-        const store = createStore(pool, schema, feedStatements, feedLog);
-        const source = new ObservableSourceImpl(store);
+        const innerStore = createStore(pool, schema, feedStatements, feedLog);
+        const source = new StoreObservableSource(innerStore);
+        // Every save to the store notifies the source once, whatever made it.
+        const store = new NotifyingStore(innerStore, source);
         const webClient = createWebClient(config, syncStatusNotifier);
         const fork = createFork(config, webClient, store, pool, schema);
         const keystore = createKeystore(config, pools);
@@ -244,11 +246,11 @@ export class JinagaServer {
             j,
             factManager,
             withSession: (req, callback) => {
-                return withSession(store, source, keystore, authorizationRules, purgeConditions, req, callback);
+                return withSession(store, keystore, authorizationRules, purgeConditions, req, callback);
             },
             close,
-            ...(store instanceof PostgresStore && store.feedLogController
-                ? { feedLog: store.feedLogController }
+            ...(innerStore instanceof PostgresStore && innerStore.feedLogController
+                ? { feedLog: innerStore.feedLogController }
                 : {})
         }
     }
@@ -666,25 +668,12 @@ export function tracePool(postgresPool: Pool) {
 }
 
 /**
- * The observable source of a fact manager that `withSession` builds for one
- * request. Its own listeners are the request's; a save through it also
- * notifies the server's source, whose listeners are the server's observers
- * and its feed streams, so that a fact saved in a session wakes a stream as
- * a fact saved through the server's own fact manager does. Each listener is
- * in one source, so each hears a save once.
+ * Run a callback with a fact manager for one request's user. Its source's
+ * listeners are the request's own. Its saves reach the server's observers
+ * and feed streams through the store, which notifies the server's source of
+ * every save.
  */
-class SessionObservableSource extends ObservableSourceImpl {
-    constructor(store: Storage, private readonly server: ObservableSourceImpl) {
-        super(store);
-    }
-
-    async notify(saved: FactEnvelope[]): Promise<void> {
-        await super.notify(saved);
-        await this.server.notify(saved);
-    }
-}
-
-async function withSession(store: Storage, serverSource: ObservableSourceImpl, keystore: Keystore | null, authorizationRules: AuthorizationRules | null, purgeConditions: Specification[], req: Request, callback: ((j: Jinaga) => Promise<void>)) {
+async function withSession(store: Storage, keystore: Keystore | null, authorizationRules: AuthorizationRules | null, purgeConditions: Specification[], req: Request, callback: ((j: Jinaga) => Promise<void>)) {
     const user = <RequestUser>(req as any).user;
     const userIdentity: UserIdentity = {
         provider: user.provider,
@@ -693,7 +682,7 @@ async function withSession(store: Storage, serverSource: ObservableSourceImpl, k
     const authentication = keystore ? new AuthenticationSession(store, keystore, authorizationRules, userIdentity, user.profile.displayName, localDeviceIdentity) : new AuthenticationNoOp();
     const syncStatusNotifier = new SyncStatusNotifier();
     const fork = new PassThroughFork(store);
-    const observableSource = new SessionObservableSource(store, serverSource);
+    const observableSource = new ObservableSourceImpl(store);
     const network = new NetworkNoOp();
     const factManager = new FactManager(fork, observableSource, store, network, purgeConditions);
     const j = new Jinaga(authentication, factManager, syncStatusNotifier);

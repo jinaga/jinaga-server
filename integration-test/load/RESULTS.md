@@ -2121,7 +2121,7 @@ through the server's fact manager runs each of a stream's checks once (at
 7cb466d they ran twice: once through the fact manager, once on the
 notification the process heard of its own save). Saves made through the
 store directly (the user and device facts that authentication writes) wake
-no stream, as on `main`.
+no stream, as on `main` (since fixed: see [Every store save wakes streams](#every-store-save-wakes-streams-2026-12-22)).
 
 **Tests.** `integration-test/jinaga-test/stream-wake.test.js`:
 "wakes for a fact saved through withSession" fails at `main` (88fa984) and at
@@ -2195,4 +2195,55 @@ same: under the lock no route to a shared position remains. All three are
 kept as defense against a writer that bypasses the lock. The page's
 `position <= watermark` bound is likewise unreachable in the merged writer
 (`committed_visible`), and kept as the model's reader states it.
+
+## Every store save wakes streams (2026-12-22)
+
+After 3fc146d a save through a fact manager (the server's, or one
+`withSession` builds) woke feed streams, and a save written to the store
+directly did not. Those are: the user fact `AuthorizationKeystore` stores on
+a user's first request (`/login`, and `/read`, `/write` and `/feeds` through
+`getKnownFacts`), the user and device facts `AuthenticationSession` and
+`AuthenticationDevice` store, jinaga's single-use principal
+(`FactManager.createSingleUse`), and the facts a replicator with an upstream
+fetches on a load (`PersistentFork` and `TransientFork` save them to the
+store). Nothing else inserts into `fact`: `readAsIfSaved` rolls back, purge
+only removes, and content uploads write the content index.
+
+**Design.** The notification moved from the fact managers to the store. The
+server wraps its store in `NotifyingStore` (`src/notifying-store.ts`), whose
+`save` runs the inner store's save and then notifies the server's
+`StoreObservableSource` of the facts it added, once, before returning. The
+fact manager, the forks, authentication, authorization and `withSession` all
+get the wrapped store, so every save notifies exactly once whatever made it.
+A fact manager still calls its source's `notify` after its own saves; the
+server's source drops that call, since the store has already notified it.
+`withSession`'s fact manager gets a plain source of its own for the
+request's listeners, so `SessionObservableSource` is gone. The wake follows
+`PostgresStore.save`, which returns after the feed log's `afterSave`, so it
+still comes after the log append.
+
+**What a user fact can wake.** Every tuple of a feed given a user holds a
+successor of that user, which no replica stores before the user, and a feed
+that names the user only under a negative existential cannot be streamed
+(jinaga's `invertSpecification` refuses it: "the labels with types
+[Jinaga.User] are not connected", a 500 on the stream). So the checks a
+stream given a user registers (its anchor listener and its inverses) now run
+when authentication first stores the user, but nothing new reaches the wire
+from them. The upstream load is the store-level save whose wake a client
+sees.
+
+**Tests** (`stream-wake.test.js`; fail at 3fc146d, pass after):
+
+| test | 3fc146d | after |
+|---|---|---|
+| A feed stream given a user › runs each check once when the user's first request stores the user fact (`GET /login`) | fails: no check runs (0 reads from the user fact) | each check runs once |
+| … runs each check once when a session's login stores the user fact (`withSession`, `j.login()`) | fails: 0 reads | each once |
+| A feed stream on a replicator with an upstream › wakes for facts a load fetches from upstream, and runs each check once (two servers, the downstream in schema `alt`) | fails: no frame within 10 s | delivered; each check once |
+
+"delivers the user's first note" passes at both. The existing "runs each of
+its checks once for a save" tests (server fact manager, `withSession`) still
+pass; the first fails if the server's source stops dropping the fact
+manager's call (a check runs twice). The whole `jinaga-test` suite (40 files, 323
+tests) passes on a fresh database at this commit; at 3fc146d only the three
+tests above fail.
 
