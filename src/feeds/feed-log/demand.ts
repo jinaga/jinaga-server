@@ -46,10 +46,8 @@
  * no page of that feed. The estimate is therefore optimistic for negative
  * feeds until a log exists, and the exact count then corrects it.
  *
- * The counts are kept in this process. Several replicator processes sharing
- * one database each see only their own reads and saves, so each decides on
- * its share of the demand. The log itself is shared through the database and
- * stays correct whichever process initializes or evicts it.
+ * The counts are kept in this process, which the server assumes is the only
+ * one on its database, so they see every read and save.
  */
 
 export interface FeedLogTrigger {

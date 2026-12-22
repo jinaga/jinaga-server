@@ -9,6 +9,15 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
 
 ## Conclusions
 
+> **Deployment assumption (2026-12-22).** jinaga-server assumes one process
+> per database: the replicator's Docker image wraps the Postgres image, and
+> that is the intended deployment. The code that let several processes share
+> one database (a `NOTIFY` on every save, a listening connection with a
+> heartbeat, the `feed_log_shape` table, cross-process cache invalidation) is
+> removed; see [One process per database](#one-process-per-database-2026-12-22).
+> Sections below that measure or describe several processes are kept as the
+> record of what was measured, and are marked where they no longer apply.
+
 > **Stale (before #385).** Write latency, write throughput and the read rates of loaded cells in this file were measured with the save statement that scanned `fact` under the save lock; jinaga-server#385 replaced it. Read cost per read (the sweep) and the log's own write overhead still stand. See [After #385](#after-385-2026-12-22).
 
 **After #385, in short.** A comment or title save costs 2 ms of Postgres CPU
@@ -626,6 +635,8 @@ s comes from ~50-tuple instances.
 
 ## Shared shape set and one connection per save
 
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); the shared shape set (item 1, the race argument for any number of processes, what stays per process, and the two-process runs) describes the `feed_log_shape` table, now replaced by a set in the process's memory. One connection per save (item 2) still holds.
+
 > **Stale (before #385).** Matrix write latencies and pool waits are superseded. See [After #385](#after-385-2026-12-22).
 
 Measured 2026-12-21/22, same container, harness and method as above, with the
@@ -788,6 +799,8 @@ Means of 2 reps, ± half the range where it matters.
 
 ### Two processes sharing the database
 
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); two processes sharing a database is no longer a supported deployment. The rows are kept as measured.
+
 Two harness processes, each with half the readers, half the writers and a
 pool of 10 (20 in all, as in one process), the same instances and readers
 (`--seed`) and distinct writes (`--write-seed`), both with the log in `auto`.
@@ -835,7 +848,9 @@ ms of CPU per hit:
   once: its pool wait equals the fallback save's. What remains is the per hit
   work (≈ 18 round trips, three transactions), which fix 3 addresses.
 - **Deployment.** Any number of processes may share the database with the log
-  enabled; the multi-process caveat above no longer applies.
+  enabled; the multi-process caveat above no longer applies. *(No longer
+  applies: one process per database; see [One process per
+  database](#one-process-per-database-2026-12-22).)*
 
 Uncertainty: 2 repetitions; c_S is 0.15–0.4 ms, close to the `/proc`
 resolution; the comment figures rest on the statement model; the two-process
@@ -1056,7 +1071,8 @@ Means of 2 reps, ± half the range where it matters.
   R=10/W=1 and R=100/W=1, where reads/s fell 7% (4876 → 4548, 6258 → 5837
   ±292) and CPU per read rose 10% and 8%: those cells completed 24% and 30%
   more writes, each of which costs Postgres CPU. Not isolated.
-- **Two processes sharing the database** (R=100 and R=500, W=16, each process
+- **Two processes sharing the database** (no longer a supported deployment;
+  kept as measured) (R=100 and R=500, W=16, each process
   half the readers, writers and pool): after each run `check-logs.ts`
   compared every ready log with the feed query: **0 of 144 mismatched**
   (44 logs with 15,922 tuples; 100 with 19,329).
@@ -1187,7 +1203,10 @@ tuples and the same bookmark, with no connection.
   stale entry can delay a tuple, never skip one.
 - **Invalidation.** An append or an eviction in this process drops the
   instance's entry after its commit and before the save returns, so before
-  this process's observers wake a reader. One in another process sends
+  this process's observers wake a reader. *(What follows, about other
+  processes, the listener and its notifications, no longer applies: one
+  process per database, and the cache is invalidated by this process's own
+  commits only.)* One in another process sends
   `pg_notify('jinaga_feed_log.<schema>', ids)` in its transaction, delivered on
   commit to every process's listening connection (one per process, outside the
   pool, started with the first ready log). A read that raced an invalidation
@@ -1308,7 +1327,7 @@ Checked:
 
 Counts are per process. With several replicator processes each decides on
 its own share of the reads; the logs and the cache's invalidation are shared
-through the database.
+through the database. *(No longer applies: one process per database.)*
 
 ### Tests
 
@@ -1330,7 +1349,8 @@ through the database.
      `pool.connect`. **At 4a6cda5 it fails with 20 checkouts** (one per read);
      now 0.
   3. *never skips a tuple that another process appends behind a cached
-     watermark*: a reader with a warm cache and a writer on another pool; each
+     watermark* (removed with the cross-process code; one process per
+     database): a reader with a warm cache and a writer on another pool; each
      of 5 items is found from the reader's bookmark, every empty answer leaves
      the bookmark unchanged, and the log ends equal to the fallback. At
      4a6cda5 it fails only on reading `stats().watermarkCache`, which does not
@@ -1422,10 +1442,11 @@ by up to 10% between reps, write p50 by up to 15%.
   4 checkouts (2 per feed) and, at 50,000 items of history, 110 ms of
   connection time; with a log, 2 checkouts and 1–2 ms; with a log and the
   watermark cache, none while no write has landed since its last read.
-- **Deployment.** One listening connection per process, outside the pool,
-  from the first ready log or open feed stream, shared with the stream
-  sessions' wakes (see [Cross-process stream wakes](#cross-process-stream-wakes-2026-12-22)).
-  Demand is counted per process.
+- **Deployment.** One process per database. Every connection the server
+  uses is in its pool: the listening connection outside the pool, and its
+  heartbeat, are removed (see [One process per
+  database](#one-process-per-database-2026-12-22)). Demand is counted in the
+  process.
 
 ### Not done
 
@@ -1455,6 +1476,8 @@ remeasured in [After #385](#after-385-2026-12-22).
 
 ### Bugs found and fixed
 
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); the first, second and fourth rows fixed the cross-process notifications, which are removed with the code they fixed. Their tests are removed too. The sweep's unhandled rejection (third row) and its test stand.
+
 | Bug | Test (fails before, passes after) | Commit |
 |---|---|---|
 | A `NOTIFY` payload of 8000 bytes or more fails its transaction. An append landing in more than about 1500 logged instances rolled back; the eviction replacing it sent the same list and failed, as did its retry, so the logs stayed ready without the tuple and their readers never received it. `evictAll` (after a purge) failed the same way. Now a list past 7000 bytes is sent as `*`, and a listener drops its whole cache. | "appends a fact that lands in more instances than one notification can name" (before: the log read lacked the deletion the fallback returned); "evicts more logs at once than one notification can name" (before: `payload string too long`; also checks another process's cache lets go on `*`) | 528517e |
@@ -1463,6 +1486,8 @@ remeasured in [After #385](#after-385-2026-12-22).
 | The migration that builds `ux_feed_log_tuple_position` evicts logs without notifying, so a running process could keep a cached watermark for a log that will never be appended again. It now notifies `*`. | None automated (it needs the unique index dropped on the shared schema); checked by hand: a listener on a fresh database receives `*` when `setup.sql` runs the block. | d61918a |
 
 ### Candidates
+
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); candidates 1, 5 and 8, and the multi-process parts of 9 and 10, are about the listener and notifications, which are removed.
 
 1. **Listener reconnect.** Not a bug for a connection that closes: `fail`
    runs on `error` or `end`, calls `deaf()` (every entry dropped, no offer
@@ -1551,6 +1576,8 @@ remeasured in [After #385](#after-385-2026-12-22).
 
 ### Guards no test covers
 
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); the guards about the listener, its notification and its heartbeat are removed with them. The local invalidation after an eviction is now the only one, and "never skips a tuple after a log behind a cached watermark is evicted and rebuilt" reads the cache after an eviction.
+
 - The legacy switch guard (`next_position ≠ W + 1` evicts): removing it
   fails nothing, because `ux_feed_log_tuple_position` then rejects the
   append, and the failure evicts the instance.
@@ -1604,6 +1631,8 @@ below). `heartbeat.ts` is new.
 
 ### Two processes, and what saturates
 
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); these runs used two processes on one database, no longer a supported deployment. The per-read and per-write figures are kept as measured; the cross-process costs in them (each process's listener, a `NOTIFY` per append) are removed from the code.
+
 The matrix ran as two harness processes sharing the database (half the
 readers, half the writers and a pool of 10 each; at W = 1 the single writer
 is in process 1, which releases a write per 50 of its own reads), so the
@@ -1620,6 +1649,8 @@ process), so they are compared with each other; the one-process rerun is
 compared with the tables above.
 
 ### The reduced matrix (two processes)
+
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); measured with two processes on one database, as above; the log in these rows still notified on every append and its listener still heartbeated, which the code no longer does.
 
 R closed-loop readers × W writers, 100 reads per write released, 40 s after
 10 s warm-up, pool 10 per process, 2 reps interleaved. Medians, with the
@@ -1890,6 +1921,8 @@ reps' range:
 
 ### Listener and heartbeat
 
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); the listener and its heartbeat are removed. The server holds no connection outside its pool, and an append sends no notification. The measurements are kept as history.
+
 `heartbeat.ts` (`heartbeat.csv`), one process: 10 logged instances (or the
 fallback), 45 s idle, then 45 s with one writer saving 20 posts/s into the
 logged sites, 2 reps. The listening backend's CPU is read from `/proc`
@@ -1943,7 +1976,8 @@ the rule changes only where the writes were the cost.
   w · 2 ms, f and l its fallback and log hold per read: about **r ≥ 0.5 w**
   for the blog shapes, and for any instance whose fallback read walks a
   long history (a queue's completions feed: f = 17–49 ms) at r ≥ 0.04–0.12 w.
-  Plus one connection per process for the listener.
+  Plus one connection per process for the listener *(no longer: the listener
+  is removed)*.
 - **Demand.** The trigger's verdicts (6 h horizon, init repaid by observed
   saving) are unchanged: it logs every queue feed polled by five-minute
   workers from 100 items up, at writes from 1/day to 1/min, and leaves a
@@ -1978,6 +2012,8 @@ the rule changes only where the writes were the cost.
 - Hot-instance throughput (`--hot`) was not rerun.
 
 ## Cross-process stream wakes (2026-12-22)
+
+> **No longer applies.** The server now assumes one process per database (see [One process per database](#one-process-per-database-2026-12-22)); the mechanism below is removed: no save notifies, no process listens, and `cross-process-stream.test.js` and `savePayloadsSpec.ts` are removed. The part of the bug that holds in one process (a save through `withSession` did not wake a stream) is fixed in-process; see the next section.
 
 **Bug (on `main` as well as this branch).** A feed stream session woke only
 on its process's fact manager observers (`src/feeds/feed-stream-session.ts`,
@@ -2030,3 +2066,71 @@ fail: B's save is not delivered within the 10 s deadline (the listener test
 fails earlier, finding no listening connection to cut). After: all pass.
 `test/postgres/savePayloadsSpec.ts` checks the payload split.
 
+## One process per database (2026-12-22)
+
+The replicator's design is one process per database: its Docker image wraps
+the Postgres image, and much of jinaga-server already assumes it. The code
+that existed only so that several processes could share one database is
+removed rather than put behind a flag.
+
+**Removed.**
+
+- The `pg_notify` on every save (`jinaga_save.<schema>`), its payload
+  splitting, and `src/postgres/fact-arrivals.ts`.
+- `src/postgres/notification-listener.ts`: the listening connection outside
+  the pool, its heartbeat, reconnect, `maxSilenceMs`, and the sessions'
+  catch-up reads on (re)connect and every 5 s while it was down.
+- The feed log's cross-process invalidation: the `pg_notify` in the append
+  and the eviction, the `*` payload and its 7000-byte rule, the cache's
+  `listening`/`deaf`/`confirm` gating and epochs, and the `*` notification in
+  the `setup.sql` migration. `setWatermarkCache(enabled)` takes no timing.
+- The `feed_log_shape` table. The set of logged shapes is the process's
+  memory: a count per shape text, loaded once from `feed_log_instance` (the
+  logs an earlier run left live) and kept by the process's own
+  initializations and evictions. Step 1 of an initialization counts its
+  instance before the transaction that inserts the instance row; an eviction
+  uncounts its instances once its transaction has committed. The backfill
+  race argument is unchanged in shape: a save that commits after the
+  backfill's snapshot reads the set after that commit, so after the count,
+  and its lookup statement starts after step 1 committed. A save of a type no
+  logged shape pins now sends no statement at all.
+- Tests of the removed mechanisms: `cross-process-stream.test.js`, the
+  two-process feed-log tests, the listener-silence and listener-down tests,
+  the `*` payload tests, `savePayloadsSpec.ts`; `heartbeat.ts` in this
+  directory.
+
+**Kept, and why.** Saves, reads, initializations and evictions still run
+concurrently on the pool's connections, so the lock order, the unique keys,
+the backfill's ordering of count, instance row and snapshot, and the cache's
+token rule (a read whose snapshot predates an append's commit can finish
+after the append's invalidation) are all needed within one process. The
+cache is invalidated by this process's own appends, evictions and ready
+marks.
+
+**Wakes in one process.** A feed stream session listens on the server's
+fact manager. `withSession` used to build its own observable source, so a
+save through it woke no stream (on `main` too). Its source now notifies its
+own listeners and then the server's, so a stream hears such a save once, and
+the server's observers hear it as they hear the server's own saves. A save
+through the server's fact manager runs each of a stream's checks once (at
+7cb466d they ran twice: once through the fact manager, once on the
+notification the process heard of its own save). Saves made through the
+store directly (the user and device facts that authentication writes) wake
+no stream, as on `main`.
+
+**Tests.** `integration-test/jinaga-test/stream-wake.test.js`:
+"wakes for a fact saved through withSession" fails at `main` (88fa984) and at
+7cb466d with the notification route removed but no in-process channel: the
+stream never delivers the save within 10 s. It passes after. "runs each of
+its checks once for a save ... saved through the server's fact manager" fails
+at 7cb466d (two reads of an inverse from the saved fact) and passes after.
+In `feed-log.test.js`: "appends a save that commits after the backfill's
+snapshot is taken" pauses the backfill just after its snapshot and saves in
+the pause (fails with the count moved after the backfill); "keeps appending
+to a log that an earlier run of the server left ready" (fails with the set's
+load reading nothing).
+
+**Deployment.** One process per database. The server holds no connection
+outside its pool. A second process saving to the same database would not
+append to this one's logs nor invalidate its cache, and its saves would wake
+none of this one's streams.

@@ -15,50 +15,28 @@
  * delay a tuple but never skip one: whatever lies past the position is read
  * once the entry is gone.
  *
- * Liveness. An entry is dropped whenever the instance's watermark,
- * generation or state may have changed:
- *
- * - by an append or eviction in this process, after its commit and before
- *   the save that caused it returns, so before this process's observers
- *   wake any reader;
- * - by one in another process, when the notification its transaction sends
- *   on commit arrives on this process's listening connection.
+ * Liveness. The server assumes one process per database (the replicator's
+ * image wraps the Postgres image), so every change to a log's watermark,
+ * generation or state is committed by this process. An entry is dropped by
+ * each append or eviction after its commit and before the save that caused
+ * it returns, so before this process's observers wake any reader. A tuple
+ * committed past a reader's position is therefore served by the reader's
+ * first read after the commit, as it is without the cache.
  *
  * A removal changes neither: it marks a row at or below the watermark, or
  * leaves a tombstone with no position, so nothing appears past a position
- * the cache answers for. Marking a log ready needs no notification either:
- * it follows the eviction that notified and an initialization that reset
- * the watermark under a new generation, and no entry is taken from a log
- * that is not ready.
+ * the cache answers for. Marking a log ready invalidates too, though no
+ * entry is taken from a log that is not ready.
  *
- * A read that raced an invalidation does not refill the cache: each read
+ * A read that raced an invalidation does not refill the cache. Reads and
+ * commits run concurrently on different pooled connections, so a read whose
+ * snapshot was taken before an append committed can finish after the
+ * append's invalidation and offer the old watermark. Each read therefore
  * takes a token before its statement and offers what it read with that
  * token, and the offer is refused if the instance was invalidated after the
- * token was taken. Entries are kept only while the listening connection is
- * up; when it drops, every entry is dropped and none is accepted until it is
- * listening again, from a token taken after that. Postgres delivers to a
- * listening session every notification committed after its LISTEN, so while
- * it is up none is missed.
- *
- * A connection can also die without closing: a NAT or load balancer that
- * drops an idle connection leaves both ends open, and nothing more arrives.
- * So the listener sends a heartbeat query every `heartbeatMs`, and an
- * answer confirms that every notification committed before it was sent has
- * been delivered, since Postgres sends a pending notification before the
- * result of a later query on the same connection. The cache answers only
- * while its last confirmation was sent at most `maxSilenceMs` ago; a
- * heartbeat unanswered for that long drops the connection, which makes the
- * cache deaf until it listens again.
- *
- * A tuple committed at time t past a reader's position is therefore served
- * by the reader's first read after t (this process's write) or after t + δ,
- * δ the notification's delivery delay (another process's write), and δ is
- * at most about `maxSilenceMs`. Without the cache, the bound is t either way.
+ * token was taken.
  */
-export interface WatermarkToken {
-    seq: number;
-    epoch: number;
-}
+export type WatermarkToken = number;
 
 interface Entry {
     id: number;
@@ -66,47 +44,26 @@ interface Entry {
     watermark: number;
 }
 
-export interface WatermarkCacheTiming {
-    /** How often the listener proves it is still connected. Default 1000. */
-    heartbeatMs: number;
-    /** How long the cache answers after the last proof. Default 5000. */
-    maxSilenceMs: number;
-}
-
-export const defaultWatermarkCacheTiming: WatermarkCacheTiming = { heartbeatMs: 1000, maxSilenceMs: 5000 };
-
-export function validateWatermarkCacheTiming(timing: WatermarkCacheTiming): void {
-    if (!(timing.heartbeatMs > 0) || !(timing.maxSilenceMs > timing.heartbeatMs)) {
-        throw new RangeError(`The watermark cache needs heartbeatMs > 0 and maxSilenceMs > heartbeatMs, not ${JSON.stringify(timing)}.`);
-    }
-}
-
 export class WatermarkCache {
     private seq = 0;
-    private confirmedAt = -Infinity;
-    timing: WatermarkCacheTiming = { ...defaultWatermarkCacheTiming };
     private floor = 0;
-    private epoch = 0;
-    private live = false;
     private enabled = true;
     private readonly entries = new Map<string, Entry>();
     private readonly keysById = new Map<number, string>();
     private readonly invalidated = new Map<number, number>();
 
-    constructor(private readonly now: () => number = Date.now) { }
-
     /** Taken before a read's statement; passed back with what it read. */
     begin(): WatermarkToken {
-        return { seq: this.seq, epoch: this.epoch };
+        return this.seq;
     }
 
     /** What a read of the instance found, from a snapshot taken after `token`. */
     offer(token: WatermarkToken, key: string, id: number, generation: number, watermark: number): void {
-        if (!this.enabled || !this.live || token.epoch !== this.epoch || token.seq < this.floor) {
+        if (!this.enabled || token < this.floor) {
             return;
         }
         const invalidatedAt = this.invalidated.get(id);
-        if (invalidatedAt !== undefined && invalidatedAt > token.seq) {
+        if (invalidatedAt !== undefined && invalidatedAt > token) {
             return;
         }
         const prior = this.entries.get(key);
@@ -122,7 +79,7 @@ export class WatermarkCache {
 
     /** Whether a read of the instance from this log position is known to be empty. */
     answersEmpty(key: string, generation: number, position: number): boolean {
-        if (!this.enabled || !this.live || this.now() - this.confirmedAt > this.timing.maxSilenceMs) {
+        if (!this.enabled) {
             return false;
         }
         const entry = this.entries.get(key);
@@ -144,32 +101,10 @@ export class WatermarkCache {
 
     /** Drop every entry, and refuse offers from reads begun before now. */
     clear(): void {
-        this.epoch++;
         this.entries.clear();
         this.keysById.clear();
-        this.invalidated.clear();
-    }
-
-    /** The listening connection is up: entries may be kept from reads begun after now. */
-    listening(): void {
-        this.clear();
-        this.live = true;
-        this.confirmedAt = this.now();
-    }
-
-    /**
-     * A heartbeat sent at `sentAt` was answered: every notification
-     * committed before then has been delivered.
-     */
-    confirm(sentAt: number): void {
-        this.confirmedAt = Math.max(this.confirmedAt, sentAt);
-    }
-
-    /** The listening connection is down: no entry can be trusted. */
-    deaf(): void {
-        this.clear();
-        this.live = false;
-        this.confirmedAt = -Infinity;
+        this.seq++;
+        this.prune();
     }
 
     setEnabled(enabled: boolean): void {
@@ -188,7 +123,7 @@ export class WatermarkCache {
         this.invalidated.clear();
     }
 
-    stats(): { enabled: boolean; live: boolean; entries: number } {
-        return { enabled: this.enabled, live: this.live, entries: this.entries.size };
+    stats(): { enabled: boolean; entries: number } {
+        return { enabled: this.enabled, entries: this.entries.size };
     }
 }

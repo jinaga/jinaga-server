@@ -3,8 +3,9 @@
 // For each instance whose row is `ready`, a fresh store adopts the existing log
 // (force "log" finds the row ready and builds nothing) and pages it from the
 // start; a store without the log pages the feed query. The two sets of tuples
-// must be equal. Run it once writers have stopped, e.g. after a two-process
-// run, to show that saves from either process reached every process's logs.
+// must be equal. Run it once the run's process has stopped (one process per
+// database), to show that every save reached the logs; the fresh store
+// adopts them as a restarted server would.
 //
 //   npx ts-node --transpile-only check-logs.ts [--limit N] [--out results/x]
 //

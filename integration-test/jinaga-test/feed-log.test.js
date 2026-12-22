@@ -136,33 +136,6 @@ async function newSite(store) {
     return { site, start: [dehydrateReference(site)] };
 }
 
-// Polling the store for a state the listener reaches on its own
-// connection, which no event of the store's announces.
-async function listening(controller) {
-    for (let i = 0; i < 100 && !(controller.stats().watermarkCache || {}).live; i++) {
-        await new Promise(resolve => setTimeout(resolve, 50));
-    }
-}
-
-// Read until the tuple shows up. Another process's notification reaches this
-// one's listener in its own time, announced by no event this test can await,
-// so the reads are spaced by a short sleep. Every empty answer must keep the
-// bookmark, so that the read after it still finds the tuple.
-async function readUntil(store, feed, start, bookmark, found) {
-    for (let attempt = 0; attempt < 300; attempt++) {
-        const page = await store.feed(feed, start, bookmark);
-        if (page.tuples.some(found)) {
-            return page;
-        }
-        if (page.tuples.length === 0) {
-            expect(page.bookmark).toBe(bookmark);
-        }
-        bookmark = page.bookmark;
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    throw new Error("The tuple was never read.");
-}
-
 describe("feed log", () => {
     let logStore;
     let fallbackStore;
@@ -351,6 +324,98 @@ describe("feed log", () => {
         expect(Number(rows[0].n)).toBe(110);
     });
 
+    it("appends a save that commits after the backfill's snapshot is taken", async () => {
+        // The set of logged shapes is this process's memory. A save that
+        // commits after the backfill's snapshot is not in the backfill, so
+        // its own append must find the shape counted and the instance row.
+        // The pool pauses the backfill just after its snapshot is taken, and
+        // the save commits in the pause.
+        const gatedPool = new Pool({ connectionString, max: 5 });
+        const connect = gatedPool.connect.bind(gatedPool);
+        let armed = false;
+        let snapshotTaken;
+        let release;
+        const taken = new Promise(resolve => snapshotTaken = resolve);
+        const gate = new Promise(resolve => release = resolve);
+        gatedPool.connect = async (...args) => {
+            const client = await connect(...args);
+            if (!client.gated) {
+                client.gated = true;
+                const query = client.query.bind(client);
+                let afterBegin = false;
+                client.query = async (...q) => {
+                    const text = typeof q[0] === "string" ? q[0] : q[0].text;
+                    if (armed && text.startsWith("BEGIN ISOLATION LEVEL REPEATABLE READ")) {
+                        afterBegin = true;
+                        return query(...q);
+                    }
+                    if (afterBegin) {
+                        // The first statement takes the snapshot.
+                        afterBegin = false;
+                        armed = false;
+                        const result = await query(...q);
+                        snapshotTaken();
+                        await gate;
+                        return result;
+                    }
+                    return query(...q);
+                };
+            }
+            return client;
+        };
+        const store = new PostgresStore(gatedPool, "public", "named", thresholds);
+        try {
+            const { site, start } = await newSite(store);
+            const before = new Post(site, "before");
+            await store.save([...envelopes(before), ...envelopes(new Title(before, "before"))]);
+
+            armed = true;
+            const initialized = store.feedLogController.force(excludingFeed, start, "log");
+            await taken;
+            const during = new Post(site, "during");
+            await store.save([...envelopes(during), ...envelopes(new Title(during, "during"))]);
+            release();
+            expect(await initialized).toBe(true);
+
+            const expected = await fullRead(fallbackStore, excludingFeed, start);
+            expect(expected.size).toBe(2);
+            const page = await drain(store, excludingFeed, start, "");
+            expect(page.bookmark).toMatch(/^L/);
+            expect(sorted(page.delivered)).toEqual(sorted(expected));
+        }
+        finally {
+            release();
+            await store.feedLogController.idle();
+            await store.close();
+            await gatedPool.end();
+        }
+    });
+
+    it("keeps appending to a log that an earlier run of the server left ready", async () => {
+        const earlier = new PostgresStore(pool, "public", "named", thresholds);
+        const { site, start } = await newSite(earlier);
+        const first = new Post(site, "first");
+        await earlier.save([...envelopes(first), ...envelopes(new Title(first, "first"))]);
+        expect(await earlier.feedLogController.force(excludingFeed, start, "log")).toBe(true);
+        await earlier.close();
+
+        // A later run: a store with no memory of the log, on the same database.
+        const later = new PostgresStore(pool, "public", "named", thresholds);
+        try {
+            const added = new Post(site, "added-later");
+            await later.save([...envelopes(added), ...envelopes(new Title(added, "added-later"))]);
+            expect(await later.feedLogController.force(excludingFeed, start, "log")).toBe(true);
+            const page = await drain(later, excludingFeed, start, "");
+            expect(page.bookmark).toMatch(/^L/);
+            const expected = await fullRead(fallbackStore, excludingFeed, start);
+            expect(expected.size).toBe(2);
+            expect(sorted(page.delivered)).toEqual(sorted(expected));
+        }
+        finally {
+            await later.close();
+        }
+    });
+
     it("removes a tuple when its negative condition becomes true, leaving its position a gap", async () => {
         const { site, start } = await newSite(logStore);
         const kept = new Post(site, "kept");
@@ -476,15 +541,13 @@ describe("feed log", () => {
         expect(afterSite.lookupRows - after.lookupRows).toBe(0);
     });
 
-    it("agrees with the fallback when a save's predecessors commit in another process while it waits for the save lock", async () => {
+    it("agrees with the fallback when a save's predecessors commit in another transaction while it waits for the save lock", async () => {
         // jinaga-server#385 resolves a reference to a stored predecessor
         // inside the insert statement, so that a predecessor another save
         // commits while this one waits for the save lock still gets its edge
         // and ancestors. The log's inverses read those edges after the commit,
         // on the same connection; this checks they see them, for an add and
         // for a removal, by holding the save lock while both saves queue.
-        const otherPool = new Pool({ connectionString, max: 5 });
-        const other = new PostgresStore(otherPool, "public", "named", thresholds);
         const holder = await pool.connect();
         try {
             const { site, start } = await newSite(logStore);
@@ -510,7 +573,7 @@ describe("feed log", () => {
                 }
                 throw new Error(`${n} saves never queued on the save lock.`);
             };
-            const predecessors = other.save([...envelopes(kept), ...envelopes(excluded)]);
+            const predecessors = logStore.save([...envelopes(kept), ...envelopes(excluded)]);
             await waiting(1);
             // The successors' own existence check runs now, before their
             // predecessors commit; only the insert statement can find them.
@@ -532,8 +595,6 @@ describe("feed log", () => {
         }
         finally {
             holder.release();
-            await other.close();
-            await otherPool.end();
         }
     });
 
@@ -647,44 +708,6 @@ describe("feed log", () => {
             await store.feedLogController.evictAll();
             await store.close();
             await failingPool.end();
-        }
-    });
-
-    it("appends a save committed by another process to this process's log", async () => {
-        // Two stores on two pools: two processes sharing the database, each
-        // with its own demand, routing and caches.
-        const otherPool = new Pool({ connectionString, max: 5 });
-        // The same feed under its own label names, so a shape no other test
-        // has logged: the other process has never seen it logged when it
-        // first saves.
-        const feed = buildFeeds(parse(`(s: ${siteType}) {
-            p: ${postType} [
-                p->site: ${siteType} = s
-                !E { del: ${deletedType} [ del->post: ${postType} = p ] }
-            ]
-            t: ${titleType} [ t->post: ${postType} = p ]
-        } => { p = p t = t }`)).find(f =>
-            f.matches.some(match => match.conditions.some(c => c.type === "existential")));
-        try {
-            const other = new PostgresStore(otherPool, "public", "named", thresholds);
-            const { site, start } = await newSite(logStore);
-            // The other process saves before the log exists, and again after.
-            const early = new Post(site, "early");
-            await other.save([...envelopes(early), ...envelopes(new Title(early, "early"))]);
-            expect(await logStore.feedLogController.force(feed, start, "log")).toBe(true);
-
-            const added = new Post(site, "added-elsewhere");
-            await other.save([...envelopes(added), ...envelopes(new Title(added, "added-elsewhere"))]);
-            await other.save(envelopes(new PostDeleted(early)));
-
-            const page = await drain(logStore, feed, start, "");
-            expect(page.bookmark).toMatch(/^L1:/);
-            expect(sorted(page.delivered)).toEqual(sorted(await fullRead(fallbackStore, feed, start)));
-            expect(page.delivered.size).toBe(1);
-            expect([...page.delivered][0].startsWith(dehydrateReference(added).hash)).toBe(true);
-        }
-        finally {
-            await otherPool.end();
         }
     });
 
@@ -931,103 +954,6 @@ function describe_(feed) {
     return require('jinaga').describeSpecification(feed, 0);
 }
 
-// A commit that changes logs notifies the other processes with the ids of
-// the instances it changed, and PostgreSQL refuses a notification payload of
-// 8000 bytes or more, failing the transaction that sends it.
-describe("feed log notifications naming many instances", () => {
-    // Deletions of the post a title is about: each title is the given of an
-    // instance, so one deletion lands in the log of every title of its post.
-    const fanOut = buildFeeds(parse(`(title: ${titleType}) {
-        d: ${deletedType} [ d->post: ${postType} = title->post: ${postType} ]
-    } => d`))[0];
-
-    it("appends a fact that lands in more instances than one notification can name", async () => {
-        const store = new PostgresStore(pool, "public", "named", thresholds);
-        const fallback = new PostgresStore(pool, "public", "named");
-        try {
-            const { site } = await newSite(store);
-            const post = new Post(site, "fan-out");
-            await store.save(envelopes(post));
-            const titles = [];
-            for (let i = 0; i < 2500; i++) {
-                titles.push(new Title(post, `t-${i}`));
-            }
-            await store.save(titles.flatMap(t => envelopes(t).slice(-1)));
-            const starts = titles.map(t => [dehydrateReference(t)]);
-            // More than 8000 bytes of instance ids, at five or more digits each.
-            for (let i = 0; i < starts.length; i += 50) {
-                const forced = await Promise.all(starts.slice(i, i + 50).map(start =>
-                    store.feedLogController.force(fanOut, start, "log")));
-                expect(forced.every(f => f)).toBe(true);
-            }
-
-            await store.save(envelopes(new PostDeleted(post)).slice(-1));
-
-            for (const start of [starts[0], starts[starts.length - 1]]) {
-                const expected = await fullRead(fallback, fanOut, start);
-                expect(expected.size).toBe(1);
-                expect((await store.feed(fanOut, start, "")).bookmark).toMatch(/^L/);
-                expect(sorted(await fullRead(store, fanOut, start))).toEqual(sorted(expected));
-            }
-        }
-        finally {
-            // Leave no live instance for other tests' saves to visit. The
-            // next test checks that this eviction succeeds.
-            await store.feedLogController.evictAll().catch(() => undefined);
-            await store.close();
-        }
-    }, 120000);
-
-    it("evicts more logs at once than one notification can name", async () => {
-        // The reader's process, with a warm watermark cache, and the
-        // evicting process's store.
-        const readerPool = new Pool({ connectionString, max: 5 });
-        const reader = new PostgresStore(readerPool, "public", "named", thresholds);
-        const store = new PostgresStore(pool, "public", "named", thresholds);
-        const fallback = new PostgresStore(pool, "public", "named");
-        const admin = await pool.connect();
-        try {
-            const { site, start } = await newSite(store);
-            const post = new Post(site, "evicted");
-            await store.save([...envelopes(post), ...envelopes(new Title(post, "evicted"))]);
-            expect(await reader.feedLogController.force(excludingFeed, start, "log")).toBe(true);
-            await listening(reader.feedLogController);
-            const { bookmark } = await drain(reader, excludingFeed, start, "");
-            await reader.feed(excludingFeed, start, bookmark);
-            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
-            // Live instances of a shape no process reads, enough that their
-            // ids together pass 8000 bytes.
-            await admin.query(
-                `INSERT INTO public.feed_log_instance` +
-                ` (instance_key, shape_key, specification, givens, labels, fact_types, generation, state, next_position, watermark)` +
-                ` SELECT 'filler-' || $1 || '-' || n, 'filler', 'filler', '[]', '[]', '{}', 1, 'ready', 1, 0` +
-                ` FROM generate_series(1, 3000) AS n`,
-                [suffix]);
-
-            await store.feedLogController.evictAll();
-
-            const { rows } = await admin.query(
-                `SELECT count(*)::integer AS n FROM public.feed_log_instance WHERE state <> 'evicted'`);
-            expect(rows[0].n).toBe(0);
-            // The log is gone, and no append will ever notify for it again.
-            // The reader's cache must have let go of it on the eviction's
-            // notification, so that the next tuple is read from the fallback.
-            const late = new Post(site, "late");
-            await store.save([...envelopes(late), ...envelopes(new Title(late, "late"))]);
-            const lateHash = dehydrateReference(late).hash;
-            await readUntil(reader, excludingFeed, start, bookmark, t => t.facts.some(f => f.hash === lateHash));
-            expect(sorted(await fullRead(reader, excludingFeed, start)))
-                .toEqual(sorted(await fullRead(fallback, excludingFeed, start)));
-        }
-        finally {
-            admin.release();
-            await store.close();
-            await reader.close();
-            await readerPool.end();
-        }
-    });
-});
-
 describe("feed log configuration", () => {
     it("exposes the controls only when the log is enabled", async () => {
         const { JinagaServer } = require('./jinaga-server');
@@ -1157,7 +1083,6 @@ describe("feed log for workers polling a queue", () => {
             for (const feed of queueFeeds) {
                 expect(await store.feedLogController.force(feed, start, "log")).toBe(true);
             }
-            await listening(store.feedLogController);
             for (const feed of queueFeeds) {
                 bookmarks.push((await drain(store, feed, start, "")).bookmark);
             }
@@ -1179,148 +1104,18 @@ describe("feed log for workers polling a queue", () => {
         }
     });
 
-    it("never skips a tuple that another process appends behind a cached watermark", async () => {
-        // Two stores on two pools: the reader's process, with a warm cache,
-        // and a writer's, whose save appends to the same log and notifies.
-        const writerPool = new Pool({ connectionString, max: 5 });
-        const reader = new PostgresStore(pool, "public", "named", thresholds);
-        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
-        try {
-            const { site, start } = await completedQueue(reader, 20);
-            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
-            await listening(reader.feedLogController);
-            let { bookmark } = await drain(reader, openFeed, start, "");
-            await reader.feed(openFeed, start, bookmark);
-            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
-
-            for (let i = 0; i < 5; i++) {
-                const item = new Post(site, `late-${i}`);
-                await writer.save(envelopes(item));
-                const hash = dehydrateReference(item).hash;
-                // Until the writer's notification arrives, the reader's cache
-                // may answer empty; such an answer must leave the bookmark
-                // where it was, so the next read still finds the item.
-                let found = false;
-                for (let attempt = 0; attempt < 200 && !found; attempt++) {
-                    const page = await reader.feed(openFeed, start, bookmark);
-                    if (page.tuples.length === 0) {
-                        expect(page.bookmark).toBe(bookmark);
-                        await new Promise(resolve => setTimeout(resolve, 10));
-                    }
-                    else {
-                        expect(page.tuples.map(t => t.facts[0].hash)).toEqual([hash]);
-                        bookmark = page.bookmark;
-                        found = true;
-                    }
-                }
-                expect(found).toBe(true);
-                // Completed: the item leaves the queue, and no read returns it.
-                await writer.save(envelopes(new PostDeleted(item)));
-            }
-            const rest = await drain(reader, openFeed, start, bookmark);
-            expect(rest.delivered.size).toBe(0);
-            expect(sorted((await drain(reader, openFeed, start, "")).delivered))
-                .toEqual(sorted(await fullRead(fallbackStoreFor(pool), openFeed, start)));
-        }
-        finally {
-            await reader.close();
-            await writer.close();
-            await writerPool.end();
-        }
-    });
-
-    // A TCP proxy to the database that can black-hole the connection that
-    // sent LISTEN: no byte passes in either direction and neither end sees it
-    // close, as when a NAT or a load balancer drops an idle connection.
-    async function blackHoleProxy() {
-        const net = require('net');
-        const target = new URL(connectionString);
-        const connections = new Set();
-        const server = net.createServer(client => {
-            const upstream = net.connect(Number(target.port || 5432), target.hostname);
-            const connection = { client, upstream, listens: false, frozen: false };
-            connections.add(connection);
-            client.on("data", d => {
-                if (d.includes("LISTEN ")) connection.listens = true;
-                if (!connection.frozen) upstream.write(d);
-            });
-            upstream.on("data", d => { if (!connection.frozen) client.write(d); });
-            const close = () => { client.destroy(); upstream.destroy(); connections.delete(connection); };
-            client.on("error", close); upstream.on("error", close);
-            client.on("close", close); upstream.on("close", close);
-        });
-        await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-        const proxied = new URL(connectionString);
-        proxied.hostname = "127.0.0.1";
-        proxied.port = String(server.address().port);
-        return {
-            connectionString: proxied.toString(),
-            killListeners() {
-                const listeners = [...connections].filter(c => c.listens);
-                listeners.forEach(c => { c.client.destroy(); c.upstream.destroy(); });
-                return listeners.length;
-            },
-            freezeListeners() {
-                const listeners = [...connections].filter(c => c.listens);
-                listeners.forEach(c => c.frozen = true);
-                return listeners.length;
-            },
-            async close() {
-                for (const c of connections) { c.client.destroy(); c.upstream.destroy(); }
-                await new Promise(resolve => server.close(resolve));
-            }
-        };
-    }
-
-    it("stops answering from the watermark cache when its listener goes silent without closing", async () => {
-        const proxy = await blackHoleProxy();
-        const readerPool = new Pool({ connectionString: proxy.connectionString, max: 5 });
-        const writerPool = new Pool({ connectionString, max: 5 });
-        const reader = new PostgresStore(readerPool, "public", "named", thresholds);
-        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
-        try {
-            reader.feedLogController.setWatermarkCache(true, { heartbeatMs: 50, maxSilenceMs: 200 });
-            const { site, start } = await completedQueue(writer, 5);
-            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
-            await listening(reader.feedLogController);
-            const { bookmark } = await drain(reader, openFeed, start, "");
-            await reader.feed(openFeed, start, bookmark);
-            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
-
-            // The listener's connection stays open but carries nothing more:
-            // the writer's notification never arrives.
-            expect(proxy.freezeListeners()).toBe(1);
-            const item = new Post(site, "unheard");
-            await writer.save(envelopes(item));
-            const hash = dehydrateReference(item).hash;
-            await readUntil(reader, openFeed, start, bookmark, t => t.facts[0].hash === hash);
-        }
-        finally {
-            await reader.close();
-            await writer.close();
-            await readerPool.end();
-            await writerPool.end();
-            await proxy.close();
-        }
-    });
-
-    it("serves this process's own save to the read after it, with no notification", async () => {
-        // An observer of this process wakes a reader as soon as the save
-        // returns, and may not read again. The save's append must have
-        // released the cached watermark by then, without waiting for its
-        // notification to come back on the listener, which here never does.
-        const proxy = await blackHoleProxy();
-        const storePool = new Pool({ connectionString: proxy.connectionString, max: 5 });
-        const store = new PostgresStore(storePool, "public", "named", thresholds);
+    it("serves a save to the read after it, past a cached watermark", async () => {
+        // An observer wakes a reader as soon as the save returns, and may not
+        // read again. The save's append must have released the cached
+        // watermark by then.
+        const store = new PostgresStore(pool, "public", "named", thresholds);
         try {
             const { site, start } = await completedQueue(store, 5);
             expect(await store.feedLogController.force(openFeed, start, "log")).toBe(true);
-            await listening(store.feedLogController);
             const { bookmark } = await drain(store, openFeed, start, "");
             await store.feed(openFeed, start, bookmark);
             expect(store.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
 
-            expect(proxy.freezeListeners()).toBe(1);
             const item = new Post(site, "own");
             await store.save(envelopes(item));
             const page = await store.feed(openFeed, start, bookmark);
@@ -1328,86 +1123,30 @@ describe("feed log for workers polling a queue", () => {
         }
         finally {
             await store.close();
-            await storePool.end();
-            await proxy.close();
         }
     });
 
-    it("reads from the database while its listener is down, and caches again once it listens", async () => {
-        const proxy = await blackHoleProxy();
-        const readerPool = new Pool({ connectionString: proxy.connectionString, max: 5 });
-        const writerPool = new Pool({ connectionString, max: 5 });
-        const reader = new PostgresStore(readerPool, "public", "named", thresholds);
-        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
-        const isLive = () => reader.feedLogController.stats().watermarkCache.live;
+    it("never skips a tuple after a log behind a cached watermark is evicted and rebuilt", async () => {
+        const store = new PostgresStore(pool, "public", "named", thresholds);
         try {
-            const { site, start } = await completedQueue(writer, 5);
-            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
-            await listening(reader.feedLogController);
-            let { bookmark } = await drain(reader, openFeed, start, "");
-            await reader.feed(openFeed, start, bookmark);
-            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+            const { site, start } = await completedQueue(store, 5);
+            expect(await store.feedLogController.force(openFeed, start, "log")).toBe(true);
+            const { bookmark } = await drain(store, openFeed, start, "");
+            await store.feed(openFeed, start, bookmark);
+            expect(store.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
 
-            expect(proxy.killListeners()).toBe(1);
-            // The client reports the closed socket in its own time; no event
-            // of the store's announces it.
-            for (let i = 0; i < 200 && isLive(); i++) {
-                await new Promise(resolve => setTimeout(resolve, 10));
-            }
-            expect(isLive()).toBe(false);
-            // Notifications sent now reach nobody, so the cache must not
-            // answer: the first read after the save finds the item.
-            const unheard = new Post(site, "while-down");
-            await writer.save(envelopes(unheard));
-            const page = await reader.feed(openFeed, start, bookmark);
-            expect(page.tuples.map(t => t.facts[0].hash)).toEqual([dehydrateReference(unheard).hash]);
-            bookmark = page.bookmark;
-
-            // It reconnects, listens, and serves from the cache again, and a
-            // later save still reaches the reader.
-            await listening(reader.feedLogController);
-            expect(isLive()).toBe(true);
-            await reader.feed(openFeed, start, bookmark);
-            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
-            const heard = new Post(site, "after-reconnect");
-            await writer.save(envelopes(heard));
-            const hash = dehydrateReference(heard).hash;
-            await readUntil(reader, openFeed, start, bookmark, t => t.facts[0].hash === hash);
-        }
-        finally {
-            await reader.close();
-            await writer.close();
-            await readerPool.end();
-            await writerPool.end();
-            await proxy.close();
-        }
-    });
-
-    it("never skips a tuple after another process evicts a log behind a cached watermark", async () => {
-        const writerPool = new Pool({ connectionString, max: 5 });
-        const reader = new PostgresStore(pool, "public", "named", thresholds);
-        const writer = new PostgresStore(writerPool, "public", "named", thresholds);
-        try {
-            const { site, start } = await completedQueue(writer, 5);
-            expect(await reader.feedLogController.force(openFeed, start, "log")).toBe(true);
-            await listening(reader.feedLogController);
-            const { bookmark } = await drain(reader, openFeed, start, "");
-            await reader.feed(openFeed, start, bookmark);
-            expect(reader.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
-
-            // The writer's process evicts this one instance. No append will
-            // notify for it again, so only the eviction's notification can
-            // release the reader's entry.
-            await writer.feedLogController.force(openFeed, start, "fallback");
+            await store.feedLogController.force(openFeed, start, "fallback");
+            expect(store.feedLogController.stats().watermarkCache.entries).toBe(0);
+            expect(await store.feedLogController.force(openFeed, start, "log")).toBe(true);
             const item = new Post(site, "after-evict");
-            await writer.save(envelopes(item));
-            const hash = dehydrateReference(item).hash;
-            await readUntil(reader, openFeed, start, bookmark, t => t.facts[0].hash === hash);
+            await store.save(envelopes(item));
+            const page = await store.feed(openFeed, start, bookmark);
+            expect(page.tuples.map(t => t.facts[0].hash)).toContain(dehydrateReference(item).hash);
+            expect(sorted((await drain(store, openFeed, start, "")).delivered))
+                .toEqual(sorted(await fullRead(fallbackStoreFor(pool), openFeed, start)));
         }
         finally {
-            await reader.close();
-            await writer.close();
-            await writerPool.end();
+            await store.close();
         }
     });
 

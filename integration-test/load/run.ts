@@ -57,21 +57,16 @@ const O = {
     logWindowMs: opt(["--log-window-ms"], ""),
     logEvictReads: opt(["--log-evict-reads"], ""),
     seed: num(["--seed"], 7),
-    // Writes draw from their own generator when given, so two harness
-    // processes can read the same instances (same --seed) and write distinct
-    // facts. Unset, writes share the readers' generator, as before.
-    writeSeed: opt(["--write-seed"], ""),
     out: opt(["--out"], `${__dirname}/results`),
     label: opt(["--label"], ""),
-    // The watermark cache (checkouts that have one): 1 on, 0 off. Off, the
-    // log still notifies on append and its listener still heartbeats.
+    // The watermark cache (checkouts that have one): 1 on, 0 off.
     cache: opt(["--cache"], "1") !== "0",
     // Sample pg_stat_activity every this many ms in the measured window (0: off).
     sampleWaitsMs: num(["--sample-waits-ms"], 0),
     // Also count backends idle in a transaction (waiting on their client).
     sampleIdleInTxn: opt(["--sample-idle-in-txn"], "0") === "1",
     // Writers save back to back instead of one per --ratio reads (a
-    // diagnostic: closed-loop writers beside readers of another process).
+    // diagnostic).
     ungated: opt(["--ungated"], "0") === "1",
 };
 
@@ -97,7 +92,6 @@ interface ReaderClient { bookmarks: string[]; feed: number; busy: boolean; }
 interface WorldPost { hash: string; site: number; live: boolean; lastTitle: string | null; }
 
 const rng = new Rng(O.seed);
-const wrng = O.writeSeed === "" ? rng : new Rng(Number(O.writeSeed));
 let measuring = false;
 let stopped = false;
 const metrics = {
@@ -270,21 +264,21 @@ function writeTitle(p: number) {
     return title;
 }
 function writeComment(p: number) {
-    const author = { type: T.user, hash: manifest.users[wrng.int(manifest.users.length)] };
+    const author = { type: T.user, hash: manifest.users[rng.int(manifest.users.length)] };
     return mk.comment({ type: T.post, hash: world[p].hash }, author, `comment w${writeCounter}`, freshDate());
 }
 function writeDelete(site: number) {
     const live = liveBySite[site];
     if (live.length === 0) return writePost(site);
-    const p = live.splice(wrng.int(live.length), 1)[0];
+    const p = live.splice(rng.int(live.length), 1)[0];
     world[p].live = false;
     return mk.postDeleted({ type: T.post, hash: world[p].hash });
 }
 
 function writeFor(inst: Instance | null) {
-    const r = wrng.next();
+    const r = rng.next();
     if (inst === null) {                     // background noise anywhere
-        const p = wrng.int(world.length);
+        const p = rng.int(world.length);
         return r < 0.5 ? writeComment(p) : r < 0.8 ? writeTitle(p) : writePost(world[p].site);
     }
     if (inst.post !== undefined) {
@@ -294,7 +288,7 @@ function writeFor(inst: Instance | null) {
     if (r < 0.6) return writePost(site);
     if (r < 0.85) return writeDelete(site);
     const live = liveBySite[site];
-    return live.length ? writeTitle(live[wrng.int(live.length)]) : writePost(site);
+    return live.length ? writeTitle(live[rng.int(live.length)]) : writePost(site);
 }
 
 async function writerLoop(pickTarget: () => Instance | null) {
@@ -446,8 +440,7 @@ function startWaitSampler(admin: Client, everyMs: number) {
         : /feed_log_tuple|feed_log_instance/.test(q) ? (/INSERT|UPDATE|DELETE/i.test(q) ? "log-write" : "log-read")
             : /INSERT INTO\s+\S*fact\b|inserted_fact/i.test(q) ? "save"
                 : /pg_advisory/i.test(q) ? "save-lock"
-                    : /^\s*SELECT\s+1\s*$/i.test(q) ? "heartbeat"
-                        : /^\s*(BEGIN|ROLLBACK)/i.test(q) ? "txn" : "other";
+                    : /^\s*(BEGIN|ROLLBACK)/i.test(q) ? "txn" : "other";
     const loop = (async () => {
         while (!stop) {
             const t = performance.now();
@@ -474,23 +467,6 @@ function startWaitSampler(admin: Client, everyMs: number) {
     };
 }
 
-/** CPU seconds of the backends that hold a LISTEN (the feed log's listeners). */
-async function listenerPids(admin: Client): Promise<number[]> {
-    const { rows } = await admin.query(`SELECT pid FROM pg_stat_activity
-        WHERE datname = current_database() AND (query ILIKE 'LISTEN%' OR query = 'SELECT 1') AND pid <> pg_backend_pid()`);
-    return rows.map(r => Number(r.pid));
-}
-function pidCpuSeconds(pids: number[]): number {
-    let ticks = 0;
-    for (const pid of pids) {
-        try {
-            const f = readFileSync(`/proc/${pid}/stat`, "utf8");
-            const rest = f.slice(f.lastIndexOf(")") + 2).split(" ");
-            ticks += Number(rest[11]) + Number(rest[12]);
-        } catch { /* exited */ }
-    }
-    return ticks / 100;
-}
 
 // ---------------------------------------------------------------- CSV
 
@@ -579,7 +555,7 @@ async function main() {
                 }
             })());
         }
-        pickTarget = () => wrng.next() < O.writeNoise ? null : assignment[wrng.int(assignment.length)];
+        pickTarget = () => rng.next() < O.writeNoise ? null : assignment[rng.int(assignment.length)];
     }
     else {
         // Open-loop Poisson arrivals at each instance's target rate.
@@ -626,8 +602,6 @@ async function main() {
     const log0 = mech.stats();
     const pgCpu0 = postgresCpuSeconds();
     const cpu0 = process.cpuUsage();
-    const listeners0 = await listenerPids(admin);
-    const listenerCpu0 = pidCpuSeconds(listeners0);
     const samplerClient = O.sampleWaitsMs > 0 ? new Client({ connectionString: ADMIN_URI }) : null;
     if (samplerClient) await samplerClient.connect();
     const sampler = samplerClient ? startWaitSampler(samplerClient, O.sampleWaitsMs) : null;
@@ -640,7 +614,6 @@ async function main() {
     heldChange(0);
     measuring = false;
     const elapsed = (performance.now() - t0) / 1000;
-    const listenerCpu = pidCpuSeconds(listeners0) - listenerCpu0;
     const cpu1 = process.cpuUsage(cpu0);
     const pgCpu = postgresCpuSeconds() - pgCpu0;
     eld.disable();
@@ -711,7 +684,6 @@ async function main() {
         read_hold_ms_per_read: round(poolUse.read.holdMs / Math.max(1, metrics.clientReads), 4),
         write_hold_ms_per_save: round(poolUse.write.holdMs / Math.max(1, metrics.writes), 3),
         conns_held_mean: round(heldIntegral / (elapsed * 1000), 2), conns_held_max: heldMax,
-        listeners: listeners0.length, listener_cpu_ms: round(listenerCpu * 1000, 1),
         pss_commit_calls: pss.commitCalls, pss_commit_ms: round(pss.commitMs, 1),
         pss_save_calls: pss.saveCalls, pss_save_ms: round(pss.saveMs, 1),
         pss_append_calls: pss.appendCalls, pss_append_ms: round(pss.appendMs, 1),

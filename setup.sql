@@ -333,26 +333,6 @@ IF (SELECT to_regclass('public.feed_log_instance') IS NULL) THEN
 
 END IF;
 
-IF (SELECT to_regclass('public.feed_log_shape') IS NULL) THEN
-
-    -- The shapes with a feed log initializing or ready, in any process, with
-    -- the number of such instances. A save reads it to decide which inverses
-    -- to run; step 1 of an initialization counts its instance in the same
-    -- transaction that inserts the instance row, and an eviction uncounts it
-    -- in the transaction that marks the row evicted.
-    CREATE TABLE public.feed_log_shape (
-        text_md5 text PRIMARY KEY,
-        specification text NOT NULL,
-        fact_types text[] NOT NULL,
-        instances integer NOT NULL,
-        CONSTRAINT ck_feed_log_shape_instances
-            CHECK (instances >= 0)
-    );
-
-    ALTER TABLE public.feed_log_shape OWNER TO postgres;
-
-END IF;
-
 IF (SELECT to_regclass('public.feed_log_reservation') IS NULL) THEN
 
     -- Reservations of #158's three-transaction append. The append in one
@@ -403,25 +383,17 @@ IF (SELECT to_regclass('public.ux_feed_log_tuple_position') IS NULL) THEN
     -- tombstone has no position until an append gives it one. Replaces the
     -- non-unique index of the same columns. An instance that holds two rows
     -- at one position, which neither protocol writes, is evicted first so
-    -- that the index can be built; its log is rebuilt on demand.
+    -- that the index can be built; its log is rebuilt on demand. This file
+    -- runs before the server starts (one process per database), and the
+    -- server reads the logs it finds live when it first needs them.
     WITH dup AS (
         SELECT DISTINCT instance_id FROM public.feed_log_tuple
         WHERE position IS NOT NULL
         GROUP BY instance_id, position HAVING count(*) > 1),
     evicted AS (
         UPDATE public.feed_log_instance i SET state = 'evicted'
-        FROM dup WHERE i.instance_id = dup.instance_id AND i.state <> 'evicted'
-        RETURNING md5(i.specification) AS text_md5),
-    released AS (
-        UPDATE public.feed_log_shape sh SET instances = sh.instances - e.n
-        FROM (SELECT text_md5, count(*)::integer AS n FROM evicted GROUP BY text_md5) e
-        WHERE sh.text_md5 = e.text_md5)
+        FROM dup WHERE i.instance_id = dup.instance_id AND i.state <> 'evicted')
     DELETE FROM public.feed_log_tuple t USING dup WHERE t.instance_id = dup.instance_id;
-
-    -- A running server may hold an evicted log's watermark in its cache, and
-    -- no append will ever notify for an evicted log. Tell every listener to
-    -- drop its whole cache when this commits.
-    PERFORM pg_notify('jinaga_feed_log.public', '*');
 
     CREATE UNIQUE INDEX ux_feed_log_tuple_position ON public.feed_log_tuple USING btree (instance_id, position)
         WHERE position IS NOT NULL;

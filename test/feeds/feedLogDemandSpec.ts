@@ -170,7 +170,6 @@ describe("feed log trigger", () => {
 describe("watermark cache", () => {
     it("answers empty only at or past a watermark a read offered, in the same generation", () => {
         const cache = new WatermarkCache();
-        cache.listening();
         cache.offer(cache.begin(), "k", 7, 2, 40);
         expect(cache.answersEmpty("k", 2, 40)).toBe(true);
         expect(cache.answersEmpty("k", 2, 39)).toBe(false);
@@ -180,7 +179,6 @@ describe("watermark cache", () => {
 
     it("drops an entry when its instance is invalidated, and refuses an offer from a read that raced it", () => {
         const cache = new WatermarkCache();
-        cache.listening();
         cache.offer(cache.begin(), "k", 7, 2, 40);
         const racing = cache.begin();           // a read begins, and sees W = 40
         cache.invalidate([7]);                   // an append commits W = 41
@@ -192,27 +190,24 @@ describe("watermark cache", () => {
         expect(cache.answersEmpty("k", 2, 41)).toBe(true);
     });
 
-    it("keeps nothing while it is not listening, nor from a read begun before it listened", () => {
+    it("keeps nothing while disabled, nor from a read that an invalidation while disabled raced", () => {
         const cache = new WatermarkCache();
         cache.offer(cache.begin(), "k", 7, 2, 40);
-        expect(cache.answersEmpty("k", 2, 40)).toBe(false);
-        const before = cache.begin();
-        cache.listening();
-        cache.offer(before, "k", 7, 2, 40);
-        expect(cache.answersEmpty("k", 2, 40)).toBe(false);
-        cache.offer(cache.begin(), "k", 7, 2, 40);
         expect(cache.answersEmpty("k", 2, 40)).toBe(true);
-        cache.deaf();
-        expect(cache.answersEmpty("k", 2, 40)).toBe(false);
-        cache.listening();
-        cache.offer(cache.begin(), "k", 7, 2, 40);
         cache.setEnabled(false);
         expect(cache.answersEmpty("k", 2, 40)).toBe(false);
+        const racing = cache.begin();
+        cache.offer(racing, "k", 7, 2, 40);
+        cache.invalidate([7]);
+        cache.setEnabled(true);
+        cache.offer(racing, "k", 7, 2, 40);
+        expect(cache.answersEmpty("k", 2, 40)).toBe(false);
+        cache.offer(cache.begin(), "k", 7, 2, 41);
+        expect(cache.answersEmpty("k", 2, 41)).toBe(true);
     });
 
     it("after pruning, refuses offers from reads begun before", () => {
         const cache = new WatermarkCache();
-        cache.listening();
         const old = cache.begin();
         cache.invalidate([7]);
         cache.prune();

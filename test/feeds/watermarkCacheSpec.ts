@@ -1,17 +1,13 @@
 import { WatermarkCache } from "../../src/feeds/feed-log/watermark-cache";
-import { notificationLimit, notificationPayload } from "../../src/postgres/feed-log";
 
 // The watermark cache answers a caught-up reader's read with an empty page.
 // Each guard below keeps it from answering when the database might hold a
 // tuple past the reader's position.
 describe("watermark cache", () => {
-    let clock: number;
     let cache: WatermarkCache;
 
     beforeEach(() => {
-        clock = 1000;
-        cache = new WatermarkCache(() => clock);
-        cache.listening();
+        cache = new WatermarkCache();
     });
 
     it("answers a bookmark at or past the watermark of the same generation", () => {
@@ -57,23 +53,12 @@ describe("watermark cache", () => {
         expect(cache.answersEmpty("k", 1, 5)).toBe(false);
     });
 
-    it("drops every entry, and refuses reads begun before, when every instance is invalidated", () => {
+    it("drops every entry, and refuses reads begun before, when cleared", () => {
         const token = cache.begin();
         cache.offer(cache.begin(), "k", 1, 1, 5);
         cache.clear();
         expect(cache.answersEmpty("k", 1, 5)).toBe(false);
         cache.offer(token, "k", 1, 1, 5);
-        expect(cache.answersEmpty("k", 1, 5)).toBe(false);
-    });
-
-    it("keeps nothing while the listener is down, nor from reads begun before it listened again", () => {
-        cache.offer(cache.begin(), "k", 1, 1, 5);
-        cache.deaf();
-        expect(cache.answersEmpty("k", 1, 5)).toBe(false);
-        const before = cache.begin();
-        cache.offer(before, "k", 1, 1, 5);
-        cache.listening();
-        cache.offer(before, "k", 1, 1, 5);
         expect(cache.answersEmpty("k", 1, 5)).toBe(false);
     });
 
@@ -85,34 +70,9 @@ describe("watermark cache", () => {
         expect(cache.answersEmpty("k", 1, 5)).toBe(false);
     });
 
-    it("stops answering once its listener has not been heard from for maxSilenceMs", () => {
-        cache.timing = { heartbeatMs: 100, maxSilenceMs: 300 };
-        cache.offer(cache.begin(), "k", 1, 1, 5);
-        clock += 300;
-        expect(cache.answersEmpty("k", 1, 5)).toBe(true);
-        clock += 1;
-        expect(cache.answersEmpty("k", 1, 5)).toBe(false);
-        // A heartbeat sent at 1250 and answered confirms up to then.
-        cache.confirm(1250);
-        expect(cache.answersEmpty("k", 1, 5)).toBe(true);
-    });
-
     it("answers nothing while disabled", () => {
         cache.offer(cache.begin(), "k", 1, 1, 5);
         cache.setEnabled(false);
         expect(cache.answersEmpty("k", 1, 5)).toBe(false);
-    });
-});
-
-describe("feed log notification payload", () => {
-    it("names the instances while the list fits", () => {
-        expect(notificationPayload([3, 17, 42])).toBe("3,17,42");
-    });
-
-    it("names every instance once the list would pass the limit PostgreSQL allows", () => {
-        const ids = Array.from({ length: 2000 }, (_, i) => 100000 + i);
-        expect(ids.join(",").length).toBeGreaterThan(notificationLimit);
-        expect(notificationLimit).toBeLessThan(8000);
-        expect(notificationPayload(ids)).toBe("*");
     });
 });

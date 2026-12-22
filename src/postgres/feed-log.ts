@@ -17,11 +17,10 @@ import { performance } from "perf_hooks";
 import { DemandTracker, FeedLogMode, FeedLogTrigger } from "../feeds/feed-log/demand";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../feeds/feed-log/log-bookmark";
 import { pageOf } from "../feeds/feed-log/log-page";
-import { validateWatermarkCacheTiming, WatermarkCache, WatermarkCacheTiming, WatermarkToken } from "../feeds/feed-log/watermark-cache";
+import { WatermarkCache, WatermarkToken } from "../feeds/feed-log/watermark-cache";
 import { instanceKeyer, shapeKey } from "../feeds/feed-identity";
 import { parseBookmarkPositions } from "../util/bookmark";
 import { ConnectionFactory } from "./connection";
-import { NotificationListener } from "./notification-listener";
 import { FactTypeMap, RoleMap } from "./maps";
 import type { FeedStatementMode } from "./postgres-store";
 import { sqlFromFeed } from "./specification-sql";
@@ -58,14 +57,14 @@ import { sqlFromFeed } from "./specification-sql";
  *   order. See {@link PostgresFeedLog.initialize} for why no concurrent save
  *   is missed or doubled.
  * - **Append.** After a save commits, on the save's own connection,
- *   `afterSave` reads from `feed_log_shape` the shapes that have an instance
- *   initializing or ready in any process and pin one of the saved types, and
- *   runs their inverses (jinaga's `invertSpecification`) from each new fact
- *   they pin. An `add` inverse yields the tuples the fact completes, and a
- *   `remove` inverse the tuples it excludes. A result names the instance it
+ *   `afterSave` takes from this process's set of logged shapes those that
+ *   have an instance initializing or ready and pin one of the saved types,
+ *   and runs their inverses (jinaga's `invertSpecification`) from each new
+ *   fact they pin. An `add` inverse yields the tuples the fact completes, and
+ *   a `remove` inverse the tuples it excludes. A result names the instance it
  *   belongs to by its given labels, so by its instance key, and only the
  *   instances so named are read. A save of a type no logged shape pins sends
- *   that one read and nothing else.
+ *   no statement.
  * - **Removal.** A feed from `buildFeeds` carries at most one, unnested,
  *   negative level, so a tuple it excludes stays excluded. The tuple's row is
  *   marked removed; it keeps its position, which readers pass over (#158
@@ -77,16 +76,16 @@ import { sqlFromFeed } from "./specification-sql";
  * ## Lock order
  *
  * Every transaction that writes a log's rows takes the rows of
- * `feed_log_instance` it needs first, in `instance_id` order, then the rows
- * of `feed_log_shape` in `text_md5` order, then rows of `feed_log_tuple` in
- * `(instance_id, hashes)` order (an eviction locks them so before its
- * delete).
- * An append, a removal and an eviction all hold an instance's row lock
- * before they touch its tuples, so two of them never wait for one another
- * on a tuple, and no cycle of waits can form (jinaga-spec's
- * `ordered_no_cycle`). Step 1 of an initialization takes one instance row,
- * then one shape row. The save's advisory lock plays no part: `afterSave`
- * runs after the save has committed and released it.
+ * `feed_log_instance` it needs first, in `instance_id` order, then rows of
+ * `feed_log_tuple` in `(instance_id, hashes)` order (an eviction locks them
+ * so before its delete). Saves, reads, initializations and evictions run
+ * concurrently on the pool's connections, so the order matters within one
+ * process. An append, a removal and an eviction all hold an instance's row
+ * lock before they touch its tuples, so two of them never wait for one
+ * another on a tuple, and no cycle of waits can form (jinaga-spec's
+ * `ordered_no_cycle`). Step 1 of an initialization takes one instance row.
+ * The save's advisory lock plays no part: `afterSave` runs after the save
+ * has committed and released it.
  *
  * ## Which reads it serves
  *
@@ -123,13 +122,13 @@ import { sqlFromFeed } from "./specification-sql";
  *
  * ## Limits
  *
- * - Which logs a save keeps is decided in the database, so a save in any
- *   process appends to the logs of every process. Demand and the routing of
- *   reads are per process. Each is safe on its own: a process serves a page
- *   from a log only after reading the log's row as `ready` in the same
- *   statement as the page, and an eviction by another process makes that
- *   read fall back. Processes with different demand can evict and rebuild
- *   one another's logs, which costs initializations but loses no tuple.
+ * - One process per database. The server assumes it, as the replicator's
+ *   image (which wraps the Postgres image) deploys it. The set of logged
+ *   shapes and the watermark cache are this process's memory, kept by its
+ *   own commits: a second process saving to the same database would not
+ *   append to this one's logs, nor drop its cached watermarks. Logs an
+ *   earlier run left are found again: the shape set is loaded from
+ *   `feed_log_instance` on first use.
  * - Appends happen after the save commits, in the process that saved. A
  *   crash between the commit and the append leaves the log without the tuple
  *   (#210's outbox closes that). A failed append evicts the instance, so a
@@ -163,13 +162,6 @@ export interface FeedLogHost {
     loadFactTypesFromFeed(feed: Specification, connection?: PoolClient): Promise<FactTypeMap>;
     loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap, connection?: PoolClient): Promise<RoleMap>;
     idOrderValidated(): Promise<boolean>;
-    /**
-     * The connection that listens for other processes' changes to logs,
-     * shared with whatever else the store listens for so that notifications
-     * on all its channels arrive in one commit order. Without one, the
-     * watermark cache is off.
-     */
-    listener?: NotificationListener;
 }
 
 /** The control surface a host or a load harness uses. */
@@ -196,12 +188,8 @@ export interface FeedLogController {
     sweep(): Promise<void>;
     /** Resolves when every initialization and eviction started so far has finished. */
     idle(): Promise<void>;
-    /**
-     * Turn the watermark cache on or off in this process (on by default), and
-     * optionally change how often its listener proves it is connected and
-     * how long the cache answers after the last proof.
-     */
-    setWatermarkCache(enabled: boolean, timing?: Partial<WatermarkCacheTiming>): void;
+    /** Turn the watermark cache on or off (on by default). */
+    setWatermarkCache(enabled: boolean): void;
     stats(): FeedLogStats;
 }
 
@@ -227,7 +215,7 @@ export interface FeedLogStats {
     initMsMax: number;
     /** Where the write path spends its time; cumulative. */
     write: FeedLogWriteStats;
-    watermarkCache: { enabled: boolean; live: boolean; entries: number };
+    watermarkCache: { enabled: boolean; entries: number };
     /**
      * Per instance this process knows: decayed reads and landing writes, the
      * observed connection time of one read on each path, and the net saving
@@ -249,17 +237,19 @@ export interface FeedLogWriteStats {
     /** Calls of `afterSave` with at least one new fact. */
     saves: number;
     /**
-     * Saves of which no fact has a type that a logged shape pins, in any
-     * process. They send the read of the shape set and nothing else.
+     * Saves of which no fact has a type that a logged shape pins. They send
+     * no statement.
      */
     savesSkipped: number;
     /** Saves whose inverses named at least one logged instance. */
     savesWithLogged: number;
     /** Wall time of every `afterSave`, end to end. */
     totalMs: number;
-    /** The read of the logged shapes that pin a saved type, one per save. */
+    /**
+     * The lookup of the logged shapes that pin a saved type, in this
+     * process's memory (and, for the first save, the load of the set).
+     */
     shapesMs: number;
-    shapesStatements: number;
     /**
      * The query for the logged instances the inverses' results name, by
      * instance key. It runs only when an inverse returned a row.
@@ -308,7 +298,7 @@ export interface FeedLogInverseStats {
 function emptyWriteStats(): FeedLogWriteStats {
     return {
         saves: 0, savesSkipped: 0, savesWithLogged: 0, totalMs: 0,
-        shapesMs: 0, shapesStatements: 0,
+        shapesMs: 0,
         lookupMs: 0, lookupStatements: 0, lookupRows: 0, lookupKeys: 0,
         factIdMs: 0, factIdStatements: 0,
         inverses: {},
@@ -373,6 +363,12 @@ interface Candidate {
     tupleOf: (labels: LogLabel[], pinId: number) => LogTuple;
 }
 
+/** What an eviction moved out of a live state: the instances, and the text of each one's shape. */
+interface Evicted {
+    ids: number[];
+    specifications: string[];
+}
+
 interface AppendBatch {
     instanceId: number;
     tuples: LogTuple[];
@@ -407,8 +403,21 @@ export class PostgresFeedLog implements FeedLogController {
         initMsMax: 0
     };
     private write = emptyWriteStats();
+    /**
+     * Invalidated by this process's own commits only (appends, evictions,
+     * ready), because the server assumes one process per database: no other
+     * process changes a log.
+     */
     private readonly watermarks: WatermarkCache;
-    private closed = false;
+    /**
+     * The number of instances initializing or ready in the database, by
+     * shape text: the shapes whose inverses a save runs. See `initialize`
+     * for why a save that commits during a backfill finds its shape here.
+     * Read once from `feed_log_instance`, for the logs an earlier run of the
+     * server left, and kept by this process from then on.
+     */
+    private loggedShapes: Map<string, number> | null = null;
+    private loadingShapes: Promise<Map<string, number>> | null = null;
 
     constructor(
         private readonly host: FeedLogHost,
@@ -416,36 +425,7 @@ export class PostgresFeedLog implements FeedLogController {
         private readonly now: () => number = Date.now
     ) {
         this.demand = new DemandTracker(trigger, now);
-        this.watermarks = new WatermarkCache(now);
-        host.listener?.subscribe(feedLogChannel(host.schema), {
-            notification: payload => {
-                if (this.closed) {
-                    return;
-                }
-                if (payload === everyInstance) {
-                    this.watermarks.clear();
-                }
-                else {
-                    this.watermarks.invalidate(payload.split(",").map(Number));
-                }
-            },
-            listening: () => {
-                if (!this.closed) {
-                    this.watermarks.listening();
-                }
-            },
-            deaf: () => this.watermarks.deaf(),
-            confirm: at => {
-                if (!this.closed) {
-                    this.watermarks.confirm(at);
-                }
-            }
-        });
-    }
-
-    /** How often the shared listener proves it is connected, and how long the cache trusts it. */
-    get listenerTiming(): WatermarkCacheTiming {
-        return this.watermarks.timing;
+        this.watermarks = new WatermarkCache();
     }
 
     // ---- Controller ----
@@ -486,19 +466,8 @@ export class PostgresFeedLog implements FeedLogController {
         await this.evictWhere("true", [], this.host.connectionFactory);
     }
 
-    setWatermarkCache(enabled: boolean, timing?: Partial<WatermarkCacheTiming>): void {
-        if (timing) {
-            const next = { ...this.watermarks.timing, ...timing };
-            validateWatermarkCacheTiming(next);
-            this.watermarks.timing = next;
-        }
+    setWatermarkCache(enabled: boolean): void {
         this.watermarks.setEnabled(enabled);
-    }
-
-    /** Stop hearing other processes' changes. The store closes the listener itself. */
-    async close(): Promise<void> {
-        this.closed = true;
-        this.watermarks.deaf();
     }
 
     async sweep(): Promise<void> {
@@ -716,7 +685,7 @@ export class PostgresFeedLog implements FeedLogController {
             }
         });
         if (outcome === "absent") {
-            // Another process evicted it, or it never finished here.
+            // Evicted since this process found it ready, or never ready.
             instance.status = "none";
             return null;
         }
@@ -785,7 +754,6 @@ export class PostgresFeedLog implements FeedLogController {
                 if (ready) {
                     const elapsed = performance.now() - began;
                     this.demand.recordInit(instance.key, elapsed);
-                    this.host.listener?.start();
                     this.counters.initializations++;
                     this.counters.initMsTotal += elapsed;
                     this.counters.initMsMax = Math.max(this.counters.initMsMax, elapsed);
@@ -804,41 +772,42 @@ export class PostgresFeedLog implements FeedLogController {
     }
 
     /**
-     * Build the instance's log from history, while saves keep committing, in
-     * this process or in any other process sharing the database.
+     * Build the instance's log from history, while saves keep committing on
+     * other pooled connections.
      *
      * Every tuple must land in the log exactly once: either the backfill
      * snapshot sees it, or a writer appends it. The order of the steps is
      * what guarantees that.
      *
-     * 1. In one transaction, insert the instance row, in state
-     *    `initializing`, and count it in its shape's row of
-     *    `feed_log_shape`. From that commit on, every writer in every
-     *    process finds the shape in the shape set and the instance in its
-     *    lookup.
+     * 1. Count the instance in its shape's entry of `loggedShapes`, then, in
+     *    one transaction, insert the instance row in state `initializing`.
+     *    From that commit on, every writer finds the shape in the shape set
+     *    and the instance in its lookup.
      * 2. Only then take the backfill snapshot.
      *
      * A tuple comes to exist when the save holding its last fact commits.
-     * After its save has committed, on the same connection, a writer (in
-     * whichever process saved) reads the shape set, runs the inverses of the
-     * shapes it holds, and looks up the instances they name, each in a
-     * statement that starts after the commit and after the one before it.
+     * After its save has committed, a writer reads the shape set, runs the
+     * inverses of the shapes it holds, and looks up the instances they name,
+     * each after the commit and after the one before it.
      *
      * - If that save committed before the snapshot was taken, the snapshot
      *   sees the tuple, and the backfill appends it.
      * - If it committed after the snapshot was taken, then the writer's read
-     *   of the shape set started after that commit, so after the snapshot,
-     *   so after step 1 committed. A statement sees every transaction that
-     *   committed before it started, so the read finds the shape counted,
-     *   whatever process ran step 1. The writer runs the shape's inverse,
-     *   which names the instance, and its lookup, later still, sees the
+     *   of the shape set came after that commit, so after the snapshot, so
+     *   after step 1. The set is this process's memory, and this process
+     *   runs one turn at a time, so the read finds the shape counted. The
+     *   writer runs the shape's inverse, which names the instance, and its
+     *   lookup, a statement that starts after step 1 committed, sees the
      *   instance row. The writer appends the tuple.
      *
-     * The count of a shape falls only in the transaction that marks one of
-     * its instances evicted, so it stays above zero while any instance of the
-     * shape is initializing or ready, in any process. No process keeps a copy
-     * of the set, so no copy can be stale. The cost is one statement per
-     * save, on the connection the save already holds.
+     * The count of a shape falls only once the transaction that marks one of
+     * its instances evicted has committed, so it stays above zero while any
+     * instance of the shape is initializing or ready. The count may run
+     * above the truth (a step 1 that failed in a way that leaves its commit
+     * unknown keeps its count), which costs a save inverses that name no
+     * instance; it never runs below. This rests on the server's assumption
+     * of one process per database: an instance another process initialized
+     * would be in no count here.
      *
      * Saves take their fact ids under the save lock, in commit order, but the
      * argument does not lean on that: it reads only the order of commits and
@@ -878,8 +847,10 @@ export class PostgresFeedLog implements FeedLogController {
             : feed.matches.map(m => ({ name: m.unknown.name, type: m.unknown.type }));
         const givens = instance.start.map(r => ({ type: r.type, hash: r.hash }));
 
-        // Step 1: the instance row and its shape's count, visible to writers
-        // in every process once this commits.
+        // Step 1: the shape's count, then the instance row, visible to
+        // writers once it commits.
+        const counts = await this.shapeCounts(this.host.connectionFactory);
+        counts.set(instance.shape.text, (counts.get(instance.shape.text) ?? 0) + 1);
         const created = await this.host.connectionFactory.withTransaction(async connection => {
             const { rows } = await connection.query(
                 `INSERT INTO ${s}.feed_log_instance` +
@@ -894,20 +865,13 @@ export class PostgresFeedLog implements FeedLogController {
                 ` RETURNING instance_id, generation`,
                 [instance.key, instance.shape.shapeKey, instance.shape.text, JSON.stringify(givens),
                     JSON.stringify(labels), instance.shape.factTypes]);
-            if (rows.length === 0) {
-                return undefined;
-            }
-            // After the instance row, as every eviction locks the instance
-            // before the shape, so the two cannot deadlock.
-            await connection.query(
-                `INSERT INTO ${s}.feed_log_shape (text_md5, specification, fact_types, instances)` +
-                ` VALUES (md5($1), $1, $2::text[], 1)` +
-                ` ON CONFLICT (text_md5) DO UPDATE SET instances = ${s}.feed_log_shape.instances + 1`,
-                [instance.shape.text, instance.shape.factTypes]);
-            return rows[0] as { instance_id: number; generation: number };
+            return rows.length === 0 ? undefined : rows[0] as { instance_id: number; generation: number };
         });
         if (!created) {
-            // Another process is initializing it or has it ready.
+            // Already initializing or ready, and counted when that began:
+            // left by an earlier run of the server, or by an eviction that
+            // failed.
+            this.release([instance.shape.text]);
             return await this.isReady(instance.key);
         }
         const instanceId = created.instance_id;
@@ -1005,35 +969,43 @@ export class PostgresFeedLog implements FeedLogController {
     }
 
     /**
-     * Mark the instances the condition selects evicted, uncount them from
-     * their shapes in the same transaction, and drop their rows. The rows of
-     * `alsoIds` are dropped even when they were evicted already.
+     * Mark the instances the condition selects evicted and drop their rows,
+     * then, once that has committed, uncount them from their shapes. The rows
+     * of `alsoIds` are dropped even when they were evicted already.
      */
     private async evictWhere(condition: string, parameters: any[], connections: Connections, alsoIds: number[] = []): Promise<void> {
-        const ids = await connections.withTransaction(connection =>
+        // Loaded before the eviction, so that the load counts the instances
+        // as they stand before it, and the release below uncounts them once.
+        await this.shapeCounts(connections);
+        const evicted = await connections.withTransaction(connection =>
             this.evictLocked(connection, condition, parameters, alsoIds));
-        this.watermarks.invalidate(ids);
+        this.evicted(evicted);
+    }
+
+    /** After an eviction commits: drop the cached watermarks and uncount the shapes. */
+    private evicted(evicted: Evicted): void {
+        this.watermarks.invalidate(evicted.ids);
+        this.release(evicted.specifications);
     }
 
     /**
      * The body of an eviction, in a transaction the caller holds. It takes
      * the instance rows first, in `instance_id` order, before it changes any
      * row, so that it waits for an append or a removal holding one of them
-     * rather than holding a tuple that one waits for. Then the shape rows,
-     * in `text_md5` order. A shape's count drops by the number of its
-     * instances this transaction moved out of a live state, so a concurrent
-     * initialization's increment is never lost.
+     * rather than holding a tuple that one waits for. It returns the
+     * instances it moved out of a live state, with their shapes' texts, for
+     * the caller to pass to `evicted` once the transaction has committed.
      *
      * Deleting the instances' reservations is for a writer of the earlier
      * three-transaction protocol, which may still run in another process
      * during an upgrade: it fences that writer, whose insert must update its
      * reservation row to commit and finds none.
      */
-    private async evictLocked(connection: PoolClient, condition: string, parameters: any[], alsoIds: number[] = []): Promise<number[]> {
+    private async evictLocked(connection: PoolClient, condition: string, parameters: any[], alsoIds: number[] = []): Promise<Evicted> {
         const s = this.host.schema;
         const also = `$${parameters.length + 1}::integer[]`;
         const { rows: locked } = await connection.query(
-            `SELECT instance_id, state, md5(specification) AS text_md5 FROM ${s}.feed_log_instance` +
+            `SELECT instance_id, state, specification FROM ${s}.feed_log_instance` +
             ` WHERE ((${condition}) AND state <> 'evicted') OR instance_id = ANY(${also})` +
             ` ORDER BY instance_id FOR UPDATE`,
             [...parameters, alsoIds]);
@@ -1042,22 +1014,6 @@ export class PostgresFeedLog implements FeedLogController {
             await connection.query(
                 `UPDATE ${s}.feed_log_instance SET state = 'evicted' WHERE instance_id = ANY($1::integer[])`,
                 [live.map(r => r.instance_id)]);
-            // Delivered to every listening process when this commits.
-            await connection.query(`SELECT pg_notify($1, $2)`,
-                [this.channel, notificationPayload(live.map(r => r.instance_id))]);
-            const released = new Map<string, number>();
-            for (const r of live) {
-                released.set(r.text_md5, (released.get(r.text_md5) ?? 0) + 1);
-            }
-            const md5s = [...released.keys()].sort();
-            await connection.query(
-                `SELECT 1 FROM ${s}.feed_log_shape WHERE text_md5 = ANY($1::text[]) ORDER BY text_md5 FOR UPDATE`,
-                [md5s]);
-            await connection.query(
-                `UPDATE ${s}.feed_log_shape sh SET instances = sh.instances - x.n` +
-                ` FROM unnest($1::text[], $2::integer[]) AS x (text_md5, n)` +
-                ` WHERE sh.text_md5 = x.text_md5`,
-                [md5s, md5s.map(m => released.get(m)!)]);
         }
         const ids = locked.map(r => r.instance_id as number);
         if (ids.length > 0) {
@@ -1072,14 +1028,17 @@ export class PostgresFeedLog implements FeedLogController {
                 [ids]);
             await connection.query(`DELETE FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])`, [ids]);
         }
-        return live.map(r => r.instance_id as number);
+        return {
+            ids: live.map(r => r.instance_id as number),
+            specifications: live.map(r => r.specification as string)
+        };
     }
 
     // ---- Write path ----
 
     /**
      * Append the tuples that newly saved facts complete, and remove those they
-     * exclude, in every log of every process. Called after the save commits,
+     * exclude, in every log. Called after the save commits,
      * on the save's connection: every statement runs on it, so a logged save
      * checks out no connection beyond the save's own. A removal and an
      * append are one transaction each.
@@ -1115,19 +1074,16 @@ export class PostgresFeedLog implements FeedLogController {
         const removes = new Map<number, Map<string, LogTuple>>();
         const affected = new Set<number>();
         try {
-            // The shapes with an instance initializing or ready in any
-            // process that pin a saved type. See `initialize` for why a save
-            // that commits after a backfill snapshot finds its shape here.
+            // The shapes with an instance initializing or ready that pin a
+            // saved type. See `initialize` for why a save that commits after
+            // a backfill snapshot finds its shape here.
             let t = performance.now();
-            const { rows: shapeRows } = await this.statement(connection,
-                `SELECT specification FROM ${s}.feed_log_shape` +
-                ` WHERE instances > 0 AND fact_types && $1::text[]`,
-                [types]);
+            const counts = await this.shapeCounts(held);
+            const shapes = [...counts]
+                .filter(([, n]) => n > 0)
+                .map(([text]) => this.shapeOfText(text))
+                .filter(shape => shape.refusal === null && shape.factTypes.some(type => types.includes(type)));
             w.shapesMs += performance.now() - t;
-            w.shapesStatements++;
-            const shapes = shapeRows
-                .map(row => this.shapeOfText(row.specification))
-                .filter(shape => shape.refusal === null);
             if (shapes.length === 0) {
                 w.savesSkipped++;
                 return null;
@@ -1390,6 +1346,7 @@ export class PostgresFeedLog implements FeedLogController {
         const w = this.write;
         w.appends++;
         const t = performance.now();
+        let evicted: Evicted | null = null;
         try {
             const appended = await connections.with(connection => inTransaction(connection, appendSettings, async () => {
                 const { rows: locked } = await this.statement(connection,
@@ -1401,8 +1358,9 @@ export class PostgresFeedLog implements FeedLogController {
                 const legacy = locked
                     .filter(r => Number(r.next_position) !== Number(r.watermark) + 1)
                     .map(r => r.instance_id as number);
+                evicted = null;
                 if (legacy.length > 0) {
-                    await this.evictLocked(connection, "false", [], legacy);
+                    evicted = await this.evictLocked(connection, "false", [], legacy);
                     w.legacyEvictions += legacy.length;
                 }
                 const ready = new Set(locked
@@ -1445,13 +1403,10 @@ export class PostgresFeedLog implements FeedLogController {
                     ` moved AS (` +
                     `   UPDATE ${s}.feed_log_instance i SET watermark = i.watermark + c.n, next_position = i.watermark + c.n + 1` +
                     `   FROM counted c WHERE i.instance_id = c.instance_id` +
-                    `   RETURNING i.instance_id),` +
-                    // Delivered to every listening process when this commits.
-                    ` agg AS (SELECT string_agg(instance_id::text, ',') AS ids FROM moved HAVING count(*) > 0),` +
-                    ` notified AS (SELECT pg_notify($2, CASE WHEN length(ids) <= ${notificationLimit} THEN ids ELSE '${everyInstance}' END) FROM agg)` +
+                    `   RETURNING i.instance_id)` +
                     ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted,` +
-                    ` (SELECT count(*) FROM notified) AS notified`,
-                    [JSON.stringify(rows), this.channel]);
+                    ` (SELECT count(*) FROM moved) AS moved`,
+                    [JSON.stringify(rows)]);
                 w.appendStatements++;
                 const fresh = Number(counts[0].fresh);
                 if (Number(counts[0].inserted) !== fresh) {
@@ -1463,6 +1418,9 @@ export class PostgresFeedLog implements FeedLogController {
                 return fresh;
             }));
             this.counters.appendedTuples += appended;
+            if (evicted) {
+                this.evicted(evicted);
+            }
         }
         finally {
             // After the commit (or the rollback), before the save returns.
@@ -1520,9 +1478,46 @@ export class PostgresFeedLog implements FeedLogController {
         return instance.mode !== "auto" ? instance.mode : this.defaultMode;
     }
 
-    /** The channel on which a commit that changes a log's watermark, generation or state notifies. */
-    private get channel(): string {
-        return feedLogChannel(this.host.schema);
+    /**
+     * The shape counts, loaded on the first call from the instances an
+     * earlier run of the server left live. Every caller that changes a count
+     * awaits this before the transaction it counts, so the load and this
+     * process's own changes never count one instance twice.
+     */
+    private shapeCounts(connections: Connections): Promise<Map<string, number>> {
+        if (this.loggedShapes) {
+            return Promise.resolve(this.loggedShapes);
+        }
+        if (!this.loadingShapes) {
+            this.loadingShapes = connections.with(connection => connection.query(
+                `SELECT specification, count(*)::integer AS n FROM ${this.host.schema}.feed_log_instance` +
+                ` WHERE state <> 'evicted' GROUP BY specification`))
+                .then(({ rows }) => {
+                    this.loggedShapes = new Map(rows.map(row => [row.specification as string, row.n as number]));
+                    return this.loggedShapes;
+                }, error => {
+                    this.loadingShapes = null;
+                    throw error;
+                });
+        }
+        return this.loadingShapes;
+    }
+
+    /** Uncount one instance of each shape text given. */
+    private release(specifications: string[]): void {
+        const counts = this.loggedShapes;
+        if (!counts) {
+            return;
+        }
+        for (const text of specifications) {
+            const n = (counts.get(text) ?? 0) - 1;
+            if (n > 0) {
+                counts.set(text, n);
+            }
+            else {
+                counts.delete(text);
+            }
+        }
     }
 
     /** Sweep at most once per `sweepMs`, from the read path, so that no timer is needed. */
@@ -1658,27 +1653,6 @@ function validateMode(mode: FeedLogMode): void {
  */
 export function logStatementName(sql: string): string {
     return `flog_${createHash('sha1').update(sql, 'utf8').digest('hex')}`;
-}
-
-/**
- * The longest list of instance ids a notification carries. PostgreSQL refuses
- * a payload of 8000 bytes or more, and the refusal fails the transaction that
- * sends it: an append naming that many instances would roll back, and so
- * would the eviction meant to replace it, leaving logs served without the
- * tuples. Past this length a commit notifies `everyInstance` instead, and a
- * listening process drops every entry of its watermark cache.
- */
-export const notificationLimit = 7000;
-const everyInstance = "*";
-
-/** The channel on which a commit that changes a log's watermark, generation or state notifies. */
-export function feedLogChannel(schema: string): string {
-    return `jinaga_feed_log.${schema}`;
-}
-
-export function notificationPayload(ids: number[]): string {
-    const payload = ids.join(",");
-    return payload.length <= notificationLimit ? payload : everyInstance;
 }
 
 /** Planner settings for the append's transaction; see `append`. */
