@@ -1264,14 +1264,11 @@ async function loadRoles(roles: { role: string; successor_type_id: number; }[], 
 }
 
 async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, connection: PoolClient, schema: string) {
-    return await lookUpFactIds(facts.flatMap(fact => [
-        ...predecessorsOf(fact),
-        fact
-    ]), factTypes, connection, schema);
-}
-
-async function lookUpFactIds(factReferences: FactReference[], factTypes: FactTypeMap, connection: PoolClient, schema: string) {
-    if (factReferences.length > 0) {
+    if (facts.length > 0) {
+        const factReferences: FactReference[] = facts.flatMap(fact => [
+            ...predecessorsOf(fact),
+            fact
+        ]);
         const factValues = factReferences.map((f, i) =>
             `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
         const factParameters = factReferences.flatMap((f) =>
@@ -1337,24 +1334,7 @@ async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: Fact
         return emptyFactMap();
     }
 
-    // `existingFacts` was read before the save lock. A predecessor outside
-    // the batch that it did not find may have been committed by another save
-    // since, and the insert resolves such a reference only by the id given
-    // here. Look the unresolved ones up again, now that this save holds the
-    // lock; there are none unless a predecessor was missing or raced.
-    const batch = new Set<string>(facts.map(factKey));
-    const unresolved = facts
-        .flatMap(predecessorsOf)
-        .filter(reference => !batch.has(factKey(reference)) &&
-            !hasFact(existingFacts, reference.hash, ensureGetFactTypeId(factTypes, reference.type)))
-        .filter((reference, index, all) => all.findIndex(factReferenceEquals(reference)) === index);
-    if (unresolved.length > 0) {
-        const found = await lookUpFactIds(unresolved, factTypes, connection, schema);
-        found.forEach((typeMap, hash) => typeMap.forEach((factId, factTypeId) =>
-            addFact(existingFacts, hash, factTypeId, factId)));
-    }
-
-    const { sql, parameters } = sqlInsertFacts(facts, roles, factTypes, existingFacts, schema);
+    const { sql, parameters } = sqlInsertFacts(facts, roles, factTypes, schema);
 
     const { rows }: FactResult = await connection.query(sql, parameters);
     if (rows.length !== facts.length) {
@@ -1367,7 +1347,7 @@ async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: Fact
     return allFacts;
 }
 
-export function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: FactTypeMap, existingFacts: FactMap, schema: string) {
+function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: FactTypeMap, schema: string) {
     const factValues = facts.map((f, i) => `(\$${i * 3 + 1}, \$${i * 3 + 2}::integer, \$${i * 3 + 3}::jsonb)`);
     const factParameters = flatten(facts, (f) => [f.hash, ensureGetFactTypeId(factTypes, f.type), {
         fields: f.fields,
@@ -1384,7 +1364,7 @@ export function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: F
         // parameter numbering of the rest of the statement is unchanged.
         const orderedFactValues = facts.map((f, i) =>
             `(\$${i * 3 + 1}, \$${i * 3 + 2}::integer, \$${i * 3 + 3}::jsonb, ${i})`);
-        return sqlInsertFactsEdgesAndAncestors(facts, factParameters, edgeRecords, factTypes, roles, existingFacts, orderedFactValues, schema);
+        return sqlInsertFactsEdgesAndAncestors(facts, factParameters, edgeRecords, factTypes, roles, orderedFactValues, schema);
     }
     else {
         return {
@@ -1399,26 +1379,28 @@ export function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: F
 /**
  * Inserts a batch of facts with their edges and ancestors in one statement.
  *
- * A predecessor or ancestor outside the batch is already in the database, and
- * `findExistingFacts` has found its `fact_id` through the
- * `(hash, fact_type_id)` index, before the save lock, or
- * `insertFactsEdgesAndAncestors` has found it after the lock when that check
- * missed it. That id is sent as a parameter, and only a
- * reference to a fact of this batch is resolved by hash, against
- * `inserted_fact`. The statement therefore never reads `fact` itself.
+ * Each predecessor or ancestor reference names either a fact of this batch,
+ * found in `inserted_fact`, or a fact already in the store, found in `fact`.
+ * Each is resolved by a scalar subquery correlated on `(hash, fact_type_id)`,
+ * which PostgreSQL runs once per reference as a probe of the unique index on
+ * those columns, however many references the batch carries.
  *
- * It used to resolve every reference against `inserted_fact UNION ALL fact`.
- * With two or more edges or ancestors the planner hash-joined the VALUES list
- * to that union and scanned all of `fact`, once for the edges and once for
- * the ancestors, under the save lock. A save of a fact with two predecessors
- * then cost time linear in the size of the store.
+ * These were a join of the VALUES list to `inserted_fact UNION ALL fact`.
+ * With two or more references the planner hash-joined the list to that union
+ * and scanned all of `fact`, once for the edges and once for the ancestors,
+ * under the save lock, so a save of a fact with two predecessors cost time
+ * linear in the size of the store.
  *
- * A reference that is neither in the batch nor found by `findExistingFacts`
- * resolves to no id, and its edge or ancestor row is not inserted, as before.
+ * The lookup stays inside this statement, rather than taking ids found by an
+ * earlier one, so that it sees every fact committed before the statement
+ * starts: a predecessor another save commits while this one waits for the
+ * save lock, or one committed during `readAsIfSaved`, which takes no lock.
+ *
+ * A reference that resolves to neither inserts no row, as before.
  */
-function sqlInsertFactsEdgesAndAncestors(facts: FactRecord[], factParameters: (string | number | { fields: {}; predecessors: PredecessorCollection; })[], edgeRecords: EdgeRecord[], factTypes: FactTypeMap, roles: RoleMap, existingFacts: FactMap, factValues: string[], schema: string) {
+function sqlInsertFactsEdgesAndAncestors(facts: FactRecord[], factParameters: (string | number | { fields: {}; predecessors: PredecessorCollection; })[], edgeRecords: EdgeRecord[], factTypes: FactTypeMap, roles: RoleMap, factValues: string[], schema: string) {
     let parameterOffset = factParameters.length;
-    const edgeValues = edgeRecords.map((e, i) => `(\$${i * 6 + 1 + parameterOffset}, \$${i * 6 + 2 + parameterOffset}::integer, \$${i * 6 + 3 + parameterOffset}, \$${i * 6 + 4 + parameterOffset}::integer, \$${i * 6 + 5 + parameterOffset}::integer, \$${i * 6 + 6 + parameterOffset}::integer)`);
+    const edgeValues = edgeRecords.map((e, i) => `(\$${i * 5 + 1 + parameterOffset}, \$${i * 5 + 2 + parameterOffset}::integer, \$${i * 5 + 3 + parameterOffset}, \$${i * 5 + 4 + parameterOffset}::integer, \$${i * 5 + 5 + parameterOffset}::integer)`);
     const edgeParameters = flatten(edgeRecords, (e) => {
         const successor_fact_type_id = ensureGetFactTypeId(factTypes, e.successor_type);
         const predecessor_fact_type_id = ensureGetFactTypeId(factTypes, e.predecessor_type);
@@ -1427,24 +1409,19 @@ function sqlInsertFactsEdgesAndAncestors(facts: FactRecord[], factParameters: (s
             successor_fact_type_id,
             e.predecessor_hash,
             predecessor_fact_type_id,
-            getRoleId(roles, successor_fact_type_id, e.role),
-            getFactId(existingFacts, e.predecessor_hash, predecessor_fact_type_id) ?? null
+            getRoleId(roles, successor_fact_type_id, e.role)
         ];
     });
 
     parameterOffset += edgeParameters.length;
     const ancestors = ancestorRecords(facts);
-    const ancestorValues = ancestors.map((a, i) => `(\$${i * 5 + 1 + parameterOffset}, \$${i * 5 + 2 + parameterOffset}::integer, \$${i * 5 + 3 + parameterOffset}, \$${i * 5 + 4 + parameterOffset}::integer, \$${i * 5 + 5 + parameterOffset}::integer)`);
-    const ancestorParameters = flatten(ancestors, (a) => {
-        const ancestor_fact_type_id = ensureGetFactTypeId(factTypes, a.ancestor.type);
-        return [
-            a.fact.hash,
-            ensureGetFactTypeId(factTypes, a.fact.type),
-            a.ancestor.hash,
-            ancestor_fact_type_id,
-            getFactId(existingFacts, a.ancestor.hash, ancestor_fact_type_id) ?? null
-        ];
-    });
+    const ancestorValues = ancestors.map((a, i) => `(\$${i * 4 + 1 + parameterOffset}, \$${i * 4 + 2 + parameterOffset}::integer, \$${i * 4 + 3 + parameterOffset}, \$${i * 4 + 4 + parameterOffset}::integer)`);
+    const ancestorParameters = flatten(ancestors, (a) => [
+        a.fact.hash,
+        factTypes.get(a.fact.type),
+        a.ancestor.hash,
+        factTypes.get(a.ancestor.type)
+    ]);
 
     const sql =
 `WITH new_fact AS (
@@ -1453,14 +1430,14 @@ function sqlInsertFactsEdgesAndAncestors(facts: FactRecord[], factParameters: (s
         AS fv (hash, fact_type_id, data, ordinal)
 ),
 new_edge AS (
-    SELECT successor_hash, successor_fact_type_id, predecessor_hash, predecessor_fact_type_id, role_id, predecessor_fact_id
+    SELECT successor_hash, successor_fact_type_id, predecessor_hash, predecessor_fact_type_id, role_id
     FROM (VALUES ${edgeValues.join(', ')})
-        AS ev (successor_hash, successor_fact_type_id, predecessor_hash, predecessor_fact_type_id, role_id, predecessor_fact_id)
+        AS ev (successor_hash, successor_fact_type_id, predecessor_hash, predecessor_fact_type_id, role_id)
 ),
 new_ancestor AS (
-    SELECT hash, fact_type_id, ancestor_hash, ancestor_fact_type_id, ancestor_fact_id
+    SELECT hash, fact_type_id, ancestor_hash, ancestor_fact_type_id
     FROM (VALUES ${ancestorValues.join(', ')})
-        AS ev (hash, fact_type_id, ancestor_hash, ancestor_fact_type_id, ancestor_fact_id)
+        AS ev (hash, fact_type_id, ancestor_hash, ancestor_fact_type_id)
 ),
 inserted_fact AS (
     INSERT INTO ${schema}.fact (hash, fact_type_id, data)
@@ -1472,34 +1449,50 @@ inserted_fact AS (
 inserted_edge AS (
     INSERT INTO ${schema}.edge
         (role_id, successor_fact_id, predecessor_fact_id)
-    SELECT
-        new_edge.role_id,
-        successor.fact_id,
-        COALESCE(new_edge.predecessor_fact_id, predecessor.fact_id)
-    FROM new_edge
-    JOIN inserted_fact AS successor
-        ON successor.hash = new_edge.successor_hash
-        AND successor.fact_type_id = new_edge.successor_fact_type_id
-    LEFT JOIN inserted_fact AS predecessor
-        ON new_edge.predecessor_fact_id IS NULL
-        AND predecessor.hash = new_edge.predecessor_hash
-        AND predecessor.fact_type_id = new_edge.predecessor_fact_type_id
-    WHERE COALESCE(new_edge.predecessor_fact_id, predecessor.fact_id) IS NOT NULL
+    SELECT role_id, successor_fact_id, predecessor_fact_id
+    FROM (
+        SELECT
+            new_edge.role_id,
+            successor.fact_id AS successor_fact_id,
+            COALESCE(
+                (SELECT batch.fact_id
+                    FROM inserted_fact AS batch
+                    WHERE batch.hash = new_edge.predecessor_hash
+                    AND batch.fact_type_id = new_edge.predecessor_fact_type_id),
+                (SELECT stored.fact_id
+                    FROM ${schema}.fact AS stored
+                    WHERE stored.hash = new_edge.predecessor_hash
+                    AND stored.fact_type_id = new_edge.predecessor_fact_type_id)
+            ) AS predecessor_fact_id
+        FROM new_edge
+        JOIN inserted_fact AS successor
+            ON successor.hash = new_edge.successor_hash
+            AND successor.fact_type_id = new_edge.successor_fact_type_id
+    ) AS resolved_edge
+    WHERE predecessor_fact_id IS NOT NULL
     ON CONFLICT DO NOTHING
 ),
 ancestor_id AS (
-    SELECT
-        fact.fact_id,
-        COALESCE(new_ancestor.ancestor_fact_id, ancestor.fact_id) AS ancestor_fact_id
-    FROM new_ancestor
-    JOIN inserted_fact AS fact
-        ON fact.hash = new_ancestor.hash
-        AND fact.fact_type_id = new_ancestor.fact_type_id
-    LEFT JOIN inserted_fact AS ancestor
-        ON new_ancestor.ancestor_fact_id IS NULL
-        AND ancestor.hash = new_ancestor.ancestor_hash
-        AND ancestor.fact_type_id = new_ancestor.ancestor_fact_type_id
-    WHERE COALESCE(new_ancestor.ancestor_fact_id, ancestor.fact_id) IS NOT NULL
+    SELECT fact_id, ancestor_fact_id
+    FROM (
+        SELECT
+            fact.fact_id,
+            COALESCE(
+                (SELECT batch.fact_id
+                    FROM inserted_fact AS batch
+                    WHERE batch.hash = new_ancestor.ancestor_hash
+                    AND batch.fact_type_id = new_ancestor.ancestor_fact_type_id),
+                (SELECT stored.fact_id
+                    FROM ${schema}.fact AS stored
+                    WHERE stored.hash = new_ancestor.ancestor_hash
+                    AND stored.fact_type_id = new_ancestor.ancestor_fact_type_id)
+            ) AS ancestor_fact_id
+        FROM new_ancestor
+        JOIN inserted_fact AS fact
+            ON fact.hash = new_ancestor.hash
+            AND fact.fact_type_id = new_ancestor.fact_type_id
+    ) AS resolved_ancestor
+    WHERE ancestor_fact_id IS NOT NULL
 ),
 inserted_ancestor AS (
     INSERT INTO ${schema}.ancestor
