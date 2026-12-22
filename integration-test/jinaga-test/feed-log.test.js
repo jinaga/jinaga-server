@@ -537,6 +537,119 @@ describe("feed log", () => {
         }
     });
 
+    it("keeps a tuple removed when its removal commits between the inverse that found it and its append", async () => {
+        // The titles of a post, a second logged shape that pins titles. Its
+        // instance is created first, so its id is lower, and an append to
+        // both instances locks it first.
+        const titlesFeed = buildFeeds(parse(`(post: ${postType}) {
+            title: ${titleType} [ title->post: ${postType} = post ]
+        } => title`))[0];
+        const holder = await pool.connect();
+        try {
+            const { site, start } = await newSite(logStore);
+            const post = new Post(site, "raced");
+            await logStore.save(envelopes(post));
+            const postStart = [dehydrateReference(post)];
+            expect(await logStore.feedLogController.force(titlesFeed, postStart, "log")).toBe(true);
+            expect(await logStore.feedLogController.force(excludingFeed, start, "log")).toBe(true);
+
+            // Hold the titles instance's row, so that the title's append,
+            // after its inverses have found the tuple, waits before it locks
+            // the site's instance.
+            await holder.query("BEGIN");
+            const { rows } = await holder.query(
+                `SELECT instance_id FROM public.feed_log_instance WHERE givens = $1::jsonb AND state = 'ready' FOR UPDATE`,
+                [JSON.stringify(postStart.map(r => ({ type: r.type, hash: r.hash })))]);
+            expect(rows.length).toBe(1);
+            const { rows: [{ pid }] } = await holder.query("SELECT pg_backend_pid() AS pid");
+            const titled = logStore.save(envelopes(new Title(post, "raced")).slice(-1));
+            // Polls pg_stat_activity, which announces no event, until the
+            // append waits on the held row.
+            let waiting = false;
+            for (let i = 0; i < 500 && !waiting; i++) {
+                const { rows } = await pool.query(
+                    "SELECT count(*)::integer AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid]);
+                waiting = rows[0].n > 0;
+                if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            expect(waiting).toBe(true);
+
+            // The deletion's removal finds no positioned row and leaves a
+            // tombstone, which the title's append then meets.
+            await logStore.save(envelopes(new PostDeleted(post)).slice(-1));
+            await holder.query("COMMIT");
+            await titled;
+
+            const expected = await fullRead(fallbackStore, excludingFeed, start);
+            expect(expected.size).toBe(0);
+            expect((await logStore.feed(excludingFeed, start, "")).bookmark).toMatch(/^L/);
+            expect(sorted(await fullRead(logStore, excludingFeed, start))).toEqual(sorted(expected));
+        }
+        finally {
+            await holder.query("ROLLBACK").catch(() => undefined);
+            holder.release();
+        }
+    });
+
+    it("does not log an instance whose given is not stored", async () => {
+        // A given saved later is not an output of its feed, so no inverse
+        // appends what its arrival completes (jinaga-spec#146).
+        const creator = new User(`creator-${Math.random()}`);
+        const site = new Site(creator, `unsaved-${Math.random()}`);
+        const start = [dehydrateReference(site)];
+        expect(await logStore.feedLogController.force(excludingFeed, start, "log")).toBe(false);
+        const page = await logStore.feed(excludingFeed, start, "");
+        expect(page.bookmark).not.toMatch(/^L/);
+    });
+
+    it("survives an eviction that fails during a sweep", async () => {
+        // A sweep starts its evictions without awaiting them. One that
+        // rejected with nothing to handle it was an unhandled rejection,
+        // which ends a Node process by default.
+        const failingPool = new Pool({ connectionString, max: 5 });
+        const connect = failingPool.connect.bind(failingPool);
+        let failing = false;
+        failingPool.connect = (...args) => failing
+            ? Promise.reject(new Error("injected connection failure"))
+            : connect(...args);
+        const store = new PostgresStore(failingPool, "public", "named", thresholds);
+        const unhandled = [];
+        const onUnhandled = reason => unhandled.push(reason);
+        process.on("unhandledRejection", onUnhandled);
+        try {
+            const { site, start } = await newSite(store);
+            const post = new Post(site, "swept");
+            await store.save([...envelopes(post), ...envelopes(new Title(post, "swept"))]);
+            const controller = store.feedLogController;
+            expect(await controller.force(excludingFeed, start, "log")).toBe(true);
+            await controller.force(excludingFeed, start, "auto");
+            // A read starts a sweep once sweepMs has passed, and the sweep
+            // evicts the log, which is over the budget of none.
+            controller.setTrigger({ maxLogs: 0, sweepMs: 1 });
+            await new Promise(resolve => setTimeout(resolve, 5)); // past sweepMs
+
+            failing = true;
+            await expect(store.feed(excludingFeed, start, "")).rejects.toThrow("injected");
+            // Node reports an unhandled rejection once the microtask queue
+            // has drained.
+            await new Promise(resolve => setImmediate(resolve));
+            await new Promise(resolve => setImmediate(resolve));
+            failing = false;
+            await controller.idle();
+            expect(unhandled).toEqual([]);
+            // The reads that follow are still exact.
+            expect(sorted(await fullRead(store, excludingFeed, start)))
+                .toEqual(sorted(await fullRead(fallbackStore, excludingFeed, start)));
+        }
+        finally {
+            process.off("unhandledRejection", onUnhandled);
+            failing = false;
+            await store.feedLogController.evictAll();
+            await store.close();
+            await failingPool.end();
+        }
+    });
+
     it("appends a save committed by another process to this process's log", async () => {
         // Two stores on two pools: two processes sharing the database, each
         // with its own demand, routing and caches.
@@ -1187,6 +1300,35 @@ describe("feed log for workers polling a queue", () => {
             await writer.close();
             await readerPool.end();
             await writerPool.end();
+            await proxy.close();
+        }
+    });
+
+    it("serves this process's own save to the read after it, with no notification", async () => {
+        // An observer of this process wakes a reader as soon as the save
+        // returns, and may not read again. The save's append must have
+        // released the cached watermark by then, without waiting for its
+        // notification to come back on the listener, which here never does.
+        const proxy = await blackHoleProxy();
+        const storePool = new Pool({ connectionString: proxy.connectionString, max: 5 });
+        const store = new PostgresStore(storePool, "public", "named", thresholds);
+        try {
+            const { site, start } = await completedQueue(store, 5);
+            expect(await store.feedLogController.force(openFeed, start, "log")).toBe(true);
+            await listening(store.feedLogController);
+            const { bookmark } = await drain(store, openFeed, start, "");
+            await store.feed(openFeed, start, bookmark);
+            expect(store.feedLogController.stats().watermarkCache.entries).toBeGreaterThan(0);
+
+            expect(proxy.freezeListeners()).toBe(1);
+            const item = new Post(site, "own");
+            await store.save(envelopes(item));
+            const page = await store.feed(openFeed, start, bookmark);
+            expect(page.tuples.map(t => t.facts[0].hash)).toEqual([dehydrateReference(item).hash]);
+        }
+        finally {
+            await store.close();
+            await storePool.end();
             await proxy.close();
         }
     });

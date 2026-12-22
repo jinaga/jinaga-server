@@ -516,7 +516,10 @@ export class PostgresFeedLog implements FeedLogController {
                 .forEach(i => evict.add(i));
         }
         for (const instance of evict) {
-            this.startEvict(instance);
+            // Nothing awaits a sweep's evictions when a read started it. One
+            // that fails leaves the log ready in the database, which is safe:
+            // this process reads it again only after finding it ready.
+            this.startEvict(instance).catch(error => Trace.error(error));
         }
         // Forget what has decayed to nothing and holds no log, pin or work.
         const keep = (key: string) => {
