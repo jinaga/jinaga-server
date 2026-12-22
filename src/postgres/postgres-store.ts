@@ -1376,6 +1376,30 @@ function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: FactType
     }
 }
 
+/**
+ * Inserts a batch of facts with their edges and ancestors in one statement.
+ *
+ * Each predecessor or ancestor reference names either a fact of this batch,
+ * found in `inserted_fact`, or a fact already in the store, found in `fact`.
+ * The batch is joined set-wise, so the planner can hash it. A reference the
+ * batch does not hold is looked up in `fact` by a lateral subquery correlated
+ * on `(hash, fact_type_id)`, which PostgreSQL runs once per such reference as
+ * a probe of the unique index on those columns, however many references the
+ * batch carries.
+ *
+ * These were a join of the VALUES list to `inserted_fact UNION ALL fact`.
+ * With two or more references the planner hash-joined the list to that union
+ * and scanned all of `fact`, once for the edges and once for the ancestors,
+ * under the save lock, so a save of a fact with two predecessors cost time
+ * linear in the size of the store.
+ *
+ * The lookup stays inside this statement, rather than taking ids found by an
+ * earlier one, so that it sees every fact committed before the statement
+ * starts: a predecessor another save commits while this one waits for the
+ * save lock, or one committed during `readAsIfSaved`, which takes no lock.
+ *
+ * A reference that resolves to neither inserts no row, as before.
+ */
 function sqlInsertFactsEdgesAndAncestors(facts: FactRecord[], factParameters: (string | number | { fields: {}; predecessors: PredecessorCollection; })[], edgeRecords: EdgeRecord[], factTypes: FactTypeMap, roles: RoleMap, factValues: string[], schema: string) {
     let parameterOffset = factParameters.length;
     const edgeValues = edgeRecords.map((e, i) => `(\$${i * 5 + 1 + parameterOffset}, \$${i * 5 + 2 + parameterOffset}::integer, \$${i * 5 + 3 + parameterOffset}, \$${i * 5 + 4 + parameterOffset}::integer, \$${i * 5 + 5 + parameterOffset}::integer)`);
@@ -1430,39 +1454,43 @@ inserted_edge AS (
     SELECT
         new_edge.role_id,
         successor.fact_id,
-        predecessor.fact_id
+        COALESCE(batch.fact_id, stored.fact_id)
     FROM new_edge
     JOIN inserted_fact AS successor
         ON successor.hash = new_edge.successor_hash
         AND successor.fact_type_id = new_edge.successor_fact_type_id
-    JOIN (
-        SELECT fact_id, fact_type_id, hash
-        FROM inserted_fact
-        UNION ALL
-        SELECT fact_id, fact_type_id, hash
-        FROM ${schema}.fact
-    ) AS predecessor
-        ON predecessor.hash = new_edge.predecessor_hash
-        AND predecessor.fact_type_id = new_edge.predecessor_fact_type_id
+    LEFT JOIN inserted_fact AS batch
+        ON batch.hash = new_edge.predecessor_hash
+        AND batch.fact_type_id = new_edge.predecessor_fact_type_id
+    LEFT JOIN LATERAL (
+        SELECT stored_fact.fact_id
+        FROM ${schema}.fact AS stored_fact
+        WHERE batch.fact_id IS NULL
+            AND stored_fact.hash = new_edge.predecessor_hash
+            AND stored_fact.fact_type_id = new_edge.predecessor_fact_type_id
+    ) AS stored ON true
+    WHERE COALESCE(batch.fact_id, stored.fact_id) IS NOT NULL
     ON CONFLICT DO NOTHING
 ),
 ancestor_id AS (
     SELECT
         fact.fact_id,
-        ancestor.fact_id AS ancestor_fact_id
+        COALESCE(batch.fact_id, stored.fact_id) AS ancestor_fact_id
     FROM new_ancestor
     JOIN inserted_fact AS fact
         ON fact.hash = new_ancestor.hash
         AND fact.fact_type_id = new_ancestor.fact_type_id
-    JOIN (
-        SELECT fact_id, fact_type_id, hash
-        FROM inserted_fact
-        UNION ALL
-        SELECT fact_id, fact_type_id, hash
-        FROM ${schema}.fact
-    ) AS ancestor
-        ON ancestor.hash = new_ancestor.ancestor_hash
-        AND ancestor.fact_type_id = new_ancestor.ancestor_fact_type_id
+    LEFT JOIN inserted_fact AS batch
+        ON batch.hash = new_ancestor.ancestor_hash
+        AND batch.fact_type_id = new_ancestor.ancestor_fact_type_id
+    LEFT JOIN LATERAL (
+        SELECT stored_fact.fact_id
+        FROM ${schema}.fact AS stored_fact
+        WHERE batch.fact_id IS NULL
+            AND stored_fact.hash = new_ancestor.ancestor_hash
+            AND stored_fact.fact_type_id = new_ancestor.ancestor_fact_type_id
+    ) AS stored ON true
+    WHERE COALESCE(batch.fact_id, stored.fact_id) IS NOT NULL
 ),
 inserted_ancestor AS (
     INSERT INTO ${schema}.ancestor
