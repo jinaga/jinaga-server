@@ -418,6 +418,11 @@ IF (SELECT to_regclass('public.ux_feed_log_tuple_position') IS NULL) THEN
         WHERE sh.text_md5 = e.text_md5)
     DELETE FROM public.feed_log_tuple t USING dup WHERE t.instance_id = dup.instance_id;
 
+    -- A running server may hold an evicted log's watermark in its cache, and
+    -- no append will ever notify for an evicted log. Tell every listener to
+    -- drop its whole cache when this commits.
+    PERFORM pg_notify('jinaga_feed_log.public', '*');
+
     CREATE UNIQUE INDEX ux_feed_log_tuple_position ON public.feed_log_tuple USING btree (instance_id, position)
         WHERE position IS NOT NULL;
 

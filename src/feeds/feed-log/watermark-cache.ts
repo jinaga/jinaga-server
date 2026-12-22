@@ -18,11 +18,18 @@
  * Liveness. An entry is dropped whenever the instance's watermark,
  * generation or state may have changed:
  *
- * - by an append, removal or eviction in this process, after its commit and
- *   before the save that caused it returns, so before this process's
- *   observers wake any reader;
+ * - by an append or eviction in this process, after its commit and before
+ *   the save that caused it returns, so before this process's observers
+ *   wake any reader;
  * - by one in another process, when the notification its transaction sends
  *   on commit arrives on this process's listening connection.
+ *
+ * A removal changes neither: it marks a row at or below the watermark, or
+ * leaves a tombstone with no position, so nothing appears past a position
+ * the cache answers for. Marking a log ready needs no notification either:
+ * it follows the eviction that notified and an initialization that reset
+ * the watermark under a new generation, and no entry is taken from a log
+ * that is not ready.
  *
  * A read that raced an invalidation does not refill the cache: each read
  * takes a token before its statement and offers what it read with that
