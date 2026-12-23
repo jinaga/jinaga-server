@@ -83,7 +83,7 @@ function recordingPool(existing: FactRecord[], inserted: FactRecord[]) {
                     rows: existing.map((fact, i) => ({ fact_id: 70001 + i, fact_type_id: factTypeIds.get(fact.type), hash: fact.hash }))
                 };
             }
-            if (/^WITH new_fact AS/.test(sql)) {
+            if (/jinaga_insert_under_save_lock/.test(sql)) {
                 return {
                     rows: inserted.map(f => ({ fact_id: nextFactId++, fact_type_id: factTypeIds.get(f.type), hash: f.hash }))
                 };
@@ -103,10 +103,14 @@ async function saveAndRecord(existing: FactRecord[], batch: FactRecord[]) {
     return statements;
 }
 
+// The insert runs inside the call that takes the save lock, which passes it
+// the statement's text and the one array of values it reads.
 function insertStatement(statements: Statement[]): Statement {
-    const inserts = statements.filter(s => /^WITH new_fact AS/.test(s.sql));
-    expect(inserts).toHaveLength(1);
-    return inserts[0];
+    const calls = statements.filter(s => /jinaga_insert_under_save_lock/.test(s.sql));
+    expect(calls).toHaveLength(1);
+    const [, , sql, parameters] = calls[0].parameters;
+    expect(sql).toMatch(/^WITH new_fact AS/);
+    return { sql, parameters };
 }
 
 // The SQL that follows each mention of the `fact` table itself (not of
@@ -136,23 +140,29 @@ describe("PostgresStore.save resolves each predecessor by an index lookup", () =
         ]);
     });
 
-    it("sends nothing between the save lock and the insert", async () => {
+    it("takes the save lock in the call that runs the insert, outside a transaction block", async () => {
         // The lookup is part of the insert, so it sees every predecessor
         // committed before the insert starts, including one another save
         // committed while this one waited for the lock. The post is absent
         // from the existence check, as it is when that other save has not yet
         // committed it, so no answer to that check can stand in for the lookup.
+        //
+        // The function takes the lock and then runs the insert as a query of
+        // its own, so the insert's snapshot follows the lock. No statement
+        // opens a transaction block, so the call commits as it completes and
+        // no statement of this save is sent while the lock is held.
         const statements = await saveAndRecord([user], [comment]);
 
-        const lock = statements.findIndex(s => /pg_advisory_xact_lock/.test(s.sql));
-        expect(lock).toBeGreaterThanOrEqual(0);
-        expect(statements[lock + 1].sql).toMatch(/^WITH new_fact AS/);
+        insertStatement(statements);
+        expect(statements.filter(s => /pg_advisory_xact_lock/.test(s.sql))).toEqual([]);
+        expect(statements.filter(s => /^\s*(BEGIN|START|COMMIT|END|ROLLBACK)\b/i.test(s.sql))).toEqual([]);
+        expect(statements[statements.length - 1].sql).toMatch(/jinaga_insert_under_save_lock/);
     });
 
-    it("binds three parameters per fact, five per edge and four per ancestor", async () => {
-        // PostgreSQL accepts at most 65,535 bind parameters in one statement,
-        // and ancestors grow with the square of a chain's length, so the
-        // count per ancestor bounds the largest batch a save accepts.
+    it("passes three values per fact, five per edge and four per ancestor", async () => {
+        // The values travel as one array parameter, so they are not bound by
+        // the 65,535 bind parameters one statement accepts; their count still
+        // grows with the square of a chain's length through its ancestors.
         const statements = await saveAndRecord([user], [post, comment]);
 
         // Facts: post, comment. Edges: comment->post, comment->author.

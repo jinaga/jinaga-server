@@ -369,4 +369,43 @@ IF EXISTS (SELECT 1
 END IF;
 
 END
-$do$
+$do$;
+
+--
+-- The statement that inserts a save's facts, run under the save lock.
+--
+-- `fact.fact_id` is a SERIAL, handed out when a save inserts rather than when
+-- it commits, so the saves that insert facts take a transaction-scoped
+-- advisory lock first, which puts their ids in commit order
+-- (`PostgresStore.save`). The lock is keyed by the schema, folded to lower
+-- case as PostgreSQL folds the unquoted identifier every statement names it
+-- by.
+--
+-- One call takes the lock and runs the insert, so the client sends both in
+-- one message. Called outside a transaction block, the call is its own
+-- transaction, which commits when the call completes, so the lock is held
+-- only while PostgreSQL works: never while the backend waits on its client.
+--
+-- The insert is a separate query of this VOLATILE function, so under
+-- READ COMMITTED it takes a snapshot of its own when it starts, after the lock
+-- is granted, and sees every fact a save holding the lock before it
+-- committed. A lock taken inside the insert statement would wait within a
+-- snapshot taken before that commit.
+--
+-- `statement` reads its values from `parameters`, its `$1`. The function
+-- runs with its caller's privileges.
+--
+CREATE OR REPLACE FUNCTION public.jinaga_insert_under_save_lock(
+    lock_key integer,
+    lock_schema text,
+    statement text,
+    parameters text[])
+RETURNS TABLE (fact_id integer, fact_type_id integer, hash character varying)
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+BEGIN
+    PERFORM pg_advisory_xact_lock(lock_key, hashtext(lower(lock_schema)));
+    RETURN QUERY EXECUTE statement USING parameters;
+END
+$function$;

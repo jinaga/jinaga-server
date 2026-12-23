@@ -166,6 +166,15 @@ would be served one. `JinagaServer.create` refuses a configuration that names
 `contentDirectory` or `contentDeclarations` without it, rather than starting a
 server that serves content to anyone.
 
+## Upgrading the database
+
+Run `upgrade.sh` (or `setup.sql` and `grant.sql`, as `setup.sh` does) against
+an existing database before a new version of this server uses it. The
+schema of a release can add objects the server needs: saves call
+`public.jinaga_insert_under_save_lock`, which takes the save lock and inserts
+the facts in one call, and fail against a database that lacks it. A store on
+a schema other than `public` calls the same function in `public`.
+
 ## Migrating from version 2
 
 If you are already running a Jinaga database, whether in a container or on your own PostgreSQL server, you will need to upgrade to get it to work with version 3.

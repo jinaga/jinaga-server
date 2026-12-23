@@ -28,31 +28,23 @@ export class ConnectionFactory {
     }
 
     /**
-     * Run a transaction, then, once it has committed, run `then` on the same
-     * connection before releasing it, so that the work after the commit
-     * checks out no second connection. A transient error retries the
-     * transaction until it commits; `then` runs once per commit, and an error
-     * it throws is the caller's.
+     * Run `callback` outside a transaction block, so that each statement it
+     * sends commits on its own, then run `then` on the same connection before
+     * releasing it, so that the work after it checks out no second
+     * connection. A transient error retries `callback` until it succeeds;
+     * `then` runs once, after the success, and an error it throws is the
+     * caller's.
      */
-    async withTransactionThen<T, U>(
+    async withThen<T, U>(
         callback: (connection: PoolClient) => Promise<T>,
         then: (connection: PoolClient, result: T) => Promise<U>
     ): Promise<U> {
-        let committed: { result: T } | null = null;
+        let succeeded: { result: T } | null = null;
         return this.with(async connection => {
-            if (committed === null) {
-                try {
-                    await connection.query('BEGIN');
-                    const result = await callback(connection);
-                    await connection.query('COMMIT');
-                    committed = { result };
-                }
-                catch (e) {
-                    await connection.query('ROLLBACK');
-                    throw e;
-                }
+            if (succeeded === null) {
+                succeeded = { result: await callback(connection) };
             }
-            return await then(connection, committed.result);
+            return await then(connection, succeeded.result);
         });
     }
 
