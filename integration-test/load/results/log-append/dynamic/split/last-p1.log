@@ -1,0 +1,129 @@
+run 2026-12-23T03-13-05-687Z_matrix_log_R500_W16_base-log-nocache_beside_rep2: 100 instances, warm-up 10s, measure 30s
+{
+ "run_id": "2026-12-23T03-13-05-687Z_matrix_log_R500_W16_base-log-nocache_beside_rep2",
+ "timestamp": "2026-12-23T03:13:46.117Z",
+ "mode": "matrix",
+ "mechanism": "log",
+ "readers": 500,
+ "writers": 16,
+ "label": "base-log-nocache_beside_rep2",
+ "rates": "",
+ "pool": 20,
+ "duration_s": 30,
+ "warmup_s": 10,
+ "ratio": 100,
+ "coalesce": 1,
+ "churn": 0.02,
+ "poll_ms": 0,
+ "instances": 100,
+ "log_init_reads": "",
+ "log_window_ms": "",
+ "log_evict_reads": "",
+ "log_trigger": "{}",
+ "client_reads": 346765,
+ "store_reads": 75373,
+ "reads_per_s": 11558.9,
+ "writes": 5645,
+ "writes_per_s": 188.17,
+ "achieved_ratio": 61.4,
+ "read_errors": 0,
+ "write_errors": 0,
+ "tuples_returned": 2238857,
+ "empty_pages": 242500,
+ "read_p50_ms": 40.391,
+ "read_p95_ms": 55.228,
+ "read_p99_ms": 66.575,
+ "read_max_ms": 97.256,
+ "read_mean_ms": 40.976,
+ "write_p50_ms": 84.89,
+ "write_p95_ms": 120.397,
+ "write_p99_ms": 140.98,
+ "write_max_ms": 177.142,
+ "pg_cpu_s": 50.81,
+ "pg_cpu_ms_per_read": 0.1465,
+ "loadgen_cpu_s": 34.85,
+ "loadgen_cpu_pct": 116.2,
+ "eventloop_p99_ms": 18.92,
+ "db_blks_read": 25,
+ "db_blks_hit": 2827470,
+ "db_tup_returned": 1823254,
+ "db_tup_fetched": 1686384,
+ "db_xact_commit": 118844,
+ "pss_calls": 217289,
+ "pss_exec_ms": 35395.9,
+ "pss_plan_ms": 0,
+ "pss_blks_hit": 3737744,
+ "pss_blks_read": 49,
+ "pss_rows": 1584455,
+ "log_inits": 0,
+ "log_inits_total": 114,
+ "log_init_failed": 0,
+ "log_evictions": 0,
+ "log_ready_instances": 114,
+ "log_reads": 75398,
+ "log_fallback_reads": 0,
+ "log_appended": 5352,
+ "log_removed": 741,
+ "log_init_ms_total": 29687.4,
+ "log_init_ms_max": 424.7,
+ "log_init_ms_window": 0,
+ "log_backfilled_total": 18466,
+ "log_pin_pg_cpu_s": "",
+ "log_backfilled_window": 0,
+ "write_conns_per_save": 1.001,
+ "write_pool_wait_ms_per_save": 36.569,
+ "aftersave_ms_per_save": 28.067,
+ "aftersave_conns_per_save": 0,
+ "aftersave_pool_wait_ms_per_save": 0,
+ "log_rel_bytes": 12271616,
+ "log_rels": "feed_log_instance=253952;feed_log_tuple=12017664",
+ "db_bytes": 145349655,
+ "cache": 0,
+ "read_checkouts": 75352,
+ "read_hold_ms": 326295.4,
+ "read_pool_wait_ms": 2816173.3,
+ "write_checkouts": 5648,
+ "write_hold_ms": 272992.9,
+ "write_pool_wait_ms": 206433.9,
+ "read_checkouts_per_read": 0.2173,
+ "read_hold_ms_per_read": 0.941,
+ "write_hold_ms_per_save": 48.36,
+ "conns_held_mean": 19.97,
+ "conns_held_max": 20,
+ "pss_commit_calls": 4902,
+ "pss_commit_ms": 6.5,
+ "pss_save_calls": 5666,
+ "pss_save_ms": 2799.7,
+ "pss_append_calls": 4900,
+ "pss_append_ms": 1032,
+ "pss_lock_calls": 5666,
+ "pss_lock_ms": 17097.9,
+ "pss_call_calls": 5666,
+ "pss_call_ms": 27380,
+ "wait_samples": 296,
+ "waits": "log-write@idle-in-txn=1.321;log-read@cpu=0.851;txn@idle-in-txn=0.615;lock-holder@active=0.615;save@Lock:advisory=0.497;save@cpu=0.257;save@IO:WALSync=0.189;log-read@Client:ClientRead=0.142;log-write@Lock:transactionid=0.135;other@cpu=0.118;log-write@cpu=0.081;commit@LWLock:WALWrite=0.078;commit@IO:WALSync=0.057;other@Client:ClientRead=0.030;log-write@Lock:tuple=0.024;save@LWLock:WALWrite=0.024;save@Client:ClientRead=0.014;txn@Client:ClientRead=0.007;other@Timeout:SpinDelay=0.003;commit@cpu=0.003;log-write@Client:ClientRead=0.003;lock-holder@idle=0.003",
+ "top_statement": "SELECT fact_id, fact_type_id, hash FROM public.jinaga_insert_under_save_lock($1::integer, $2::text, $3::text, $4::text[])",
+ "error_sample": ""
+}
+[log] instances by status: {"ready":114}; harness feed instances: 133
+[log] sitePosts #0: log
+[log] siteLivePosts #1: log,log
+[log] postComments #2: log
+[log] sitePosts #3: log
+[log] siteLivePosts #4: log,log
+[log] postComments #5: log
+[log] sitePosts #42: fallback
+[log] sitePosts #45: fallback
+[log] postComments #50: fallback
+[log] sitePosts #51: fallback
+[log] postComments #56: fallback
+[log] siteLivePosts #58: fallback,fallback
+[log] postComments #59: fallback
+[log] siteLivePosts #64: fallback,fallback
+[log] siteLivePosts #70: fallback,fallback
+[log] siteLivePosts #76: fallback,fallback
+[log] postComments #77: fallback
+[log] sitePosts #84: fallback
+[log] sitePosts #90: fallback
+[log] sitePosts #96: fallback
+[log] postComments #98: fallback

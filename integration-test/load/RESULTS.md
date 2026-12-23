@@ -2502,3 +2502,206 @@ changes are harness only.
 - A database that has not run this `setup.sql` fails every save that
   inserts, with `function public.jinaga_insert_under_save_lock(...) does not
   exist`. The server does not check for it at start.
+
+## Feed-log append in one call (2026-12-23)
+
+[Save lock in one round trip](#save-lock-in-one-round-trip-2026-12-23) left
+the feed log's writes holding their instance row locks across round trips to
+Node. At d2e19af (the startup check, the save lock already one call):
+
+| write | statements, one round trip each | client waits with instance rows locked |
+|---|---|---|
+| append | `BEGIN`; `SET LOCAL` ×3; lock (`SELECT … ORDER BY instance_id FOR UPDATE`); insert CTE; `COMMIT` | 2 (after the lock, after the insert) |
+| removal | `BEGIN`; lock (with the generation); tombstone insert; `COMMIT` | 2 |
+| eviction | `BEGIN`; lock; mark evicted; delete tuples; `COMMIT` | 3 |
+| initialization, step 1 | `BEGIN`; insert the instance row; `COMMIT` | 1 (the new row's lock) |
+
+Under cached readers on the writers' event loop, those waits were the largest
+remaining wait in the database: `log-write@idle-in-txn` 1.9 backends per
+sample, `txn@idle-in-txn` 1.0 more (the append's `BEGIN` and `SET LOCAL`), and
+`log-write@Lock:transactionid` 0.15 behind them.
+
+**The change.** `setup.sql` (and `integration-test/postgres/1-setup.sql`)
+defines `public.jinaga_feed_log_append(log_schema, instance_ids, tuples)`,
+`jinaga_feed_log_remove(log_schema, instance_ids, tuples)` and
+`jinaga_feed_log_evict(log_schema, instance_ids, fact_types, also_ids)`,
+`VOLATILE` plpgsql functions. Each locks the instance rows in one query
+(`SELECT … ORDER BY instance_id FOR UPDATE`, live rows only, or for an
+eviction the selected rows) and writes in a second, which touches only the
+instances the first locked. `FeedLog` calls each with one statement outside
+a transaction block, so the call is its own transaction and commits at the
+protocol's `Sync`, sent in the same write: no instance lock is held while
+PostgreSQL waits for Node, and an error anywhere in the call, the append's
+inserted-count check included (`RAISE EXCEPTION`), rolls all of it back.
+Initialization's step 1 is one statement and no longer opens a transaction.
+`grant.sql` grants `EXECUTE` on the three, and the startup check requires
+them (with their result types) when `feedLog.enabled`.
+
+**What it keeps, and why.** jinaga-spec's `FeedLog.lean` step is: lock the
+instance rows in order, compute from the committed state, commit. Under
+`READ COMMITTED` a statement's snapshot is taken when it starts, and
+PostgreSQL's documentation (*Function Volatility Categories*) says a
+`VOLATILE` function takes "a fresh snapshot at the start of each query [it
+executes]". So the write's snapshot follows the lock: it reads `W`, the tuple
+rows (for `NOT EXISTS`) and the instance state as every earlier holder of
+the lock committed them. The call returns nothing between the two queries,
+and its writes are invisible to others until it commits, so nothing between
+lock and commit is observable: it is the model's atomic step, as the
+multi-statement transaction was (recorded in jinaga-spec's
+`docs/findings.md`). Kept as they were: the instance locks in `instance_id`
+order held to commit, then tuple rows (the global lock order; the removal and
+the eviction now take their instance locks in order in the call, as they did
+in their transactions); the tombstone rule (`ON CONFLICT … DO UPDATE SET
+position … WHERE t.position IS NULL`, and the removal's `DO UPDATE SET removed
+= true`); `DISTINCT ON`; `NOT EXISTS`; `state <> 'evicted'`; `W += |fresh|`;
+the inserted-count check; nothing published on error (the watermark cache
+entry is dropped in `finally` after the call, and a notification is sent only
+by a commit); the cache token rule and the wake order, which never depended
+on the statements inside the transaction.
+
+**Plans.** The planner settings are the append function's `SET` clauses
+(sequential scans, hash joins and merge joins off), applied on entry and
+restored on exit. The first draft built its queries with `EXECUTE
+format('%I', …)`, which PostgreSQL plans on every call: a call cost 0.77 ms
+on one pgbench connection against 0.14 ms for the old lock and insert, and
+the locks were held for that planning (1.2–1.3 ms per append call under
+load). The functions now put `log_schema` alone on the search path for the
+call and name the tables unqualified, so their queries are static SQL that
+plpgsql prepares once per connection and keeps, as the named statements
+were; a plan is remade only when the search path differs from the one it was
+made under, and the caller's search path is restored before return (on an
+error, the transaction-local setting rolls back with the call). A call now
+costs 0.21 ms on pgbench (1,806 calls/s against 1,039 for the old
+transaction on one connection). With `auto_explain` (nested statements) on a
+5,000-tuple log, the seventh call on a connection, after the generic plan is
+chosen, runs: `LockRows` over an index scan of `feed_log_instance_pkey`; for
+the insert a `Nested Loop Anti Join` with index scans of `ux_feed_log_tuple`
+and `feed_log_instance_pkey`, `Conflict Arbiter Indexes: ux_feed_log_tuple`,
+no sequential scan: node for node the old generic plan under `SET LOCAL`
+(less the `moved` count, no longer selected). So no stale generic plan comes
+back.
+
+**Rejected.** One statement that locks and writes (a `FOR UPDATE` CTE before
+the insert): its snapshot is from before the lock wait, so it misses a
+concurrent writer's tuples and `W`; the mutation check below shows it failing
+three tests (the append raises its count check or places a tuple twice), and
+for an eviction it leaves the previous holder's tuples behind. A
+multi-statement simple-protocol query (`BEGIN; SET LOCAL …; lock; insert;
+COMMIT`): every value inlined as a literal, and no clean way to roll back on
+the count check without a function anyway. One generic function running
+client-sent SQL: the count check would need a raise in the client's SQL, and
+the server's SQL would no longer be in `setup.sql` for the startup check to
+verify. `EXECUTE format('%I')`: the per-call planning above.
+
+### Tests
+
+- New, `feed-log.test.js`, "holds a log's instance locks only while
+  PostgreSQL works" (3 tests): a store whose pool's client stops reading its
+  socket after each statement (a stand-in for a busy event loop); at each
+  stop, once the backend is idle, an append and a removal to the same log run
+  on another connection and must settle. At d2e19af all three fail: the
+  append stops after the lock and after the insert, the removal after its
+  lock and its insert, the eviction after its lock, update and delete, each
+  idle in its transaction with the other writers blocked on it
+  (`pg_blocking_pids`). They pass now.
+- New: "appends after a writer that held the lock, seeing what it committed"
+  and "evicts every tuple of a log, including those of a writer that held the
+  lock": a blocker appends under the instance lock and commits once the call
+  is waiting for it. They pass at d2e19af and now, and fail if the lock and
+  the write are one statement.
+- Mutation check, each guard removed alone from the function, the feed-log
+  suite run once (`integration-test/load/results/log-append/`):
+
+| mutation | tests that fail |
+|---|---|
+| append: no `FOR UPDATE` | 5 and a suite error |
+| append: lock not in `instance_id` order | none: equivalent, the lock is an index scan of the primary key, in id order |
+| append: no `state <> 'evicted'` | writes nothing to a log evicted before … |
+| append: writes instances it did not lock | the same |
+| append: no `DISTINCT ON` | appends a tuple that one batch names twice … |
+| append: no `NOT EXISTS` | positions dense; appends after a writer that held the lock |
+| append: tombstone rule → `DO NOTHING` | keeps a tuple removed when its removal commits between … |
+| append: no `WHERE position IS NULL` | none: masked by the lock and `NOT EXISTS`, as before |
+| append: `W` not moved | 19 |
+| append: no inserted-count check | none: masked, as before |
+| append: lock and insert in one statement | reader bookmark; positions dense; appends after a writer that held the lock |
+| removal: no `FOR UPDATE` | evicts and removes overlapping tuples … without a deadlock |
+| removal: no `state <> 'evicted'` | writes nothing to a log evicted … |
+| removal: writes instances it did not lock | the same |
+| removal: `DO NOTHING` | 3 |
+| eviction: no `FOR UPDATE` | 3, both deadlock tests among them |
+| eviction: lock not in order | evicts several logs while an append to them waits … |
+| eviction: lock and delete in one statement | evicts every tuple of a log, including … |
+
+- `npm run build`, `npm test`; the feed-log, stream-wake, save-commit-order
+  and schema-check suites 5 runs in a row (54 tests each); the whole
+  `integration-test/jinaga-test` suite on a fresh database with the `alt`
+  schema (41 suites, 337 tests).
+
+### Measured
+
+`results/log-append/`: `split.sh` and `matrix.sh` run this checkout ("head",
+9a35deb, static-SQL functions) and d2e19af ("base", a worktree with head's
+`run.ts` copied in) interleaved run by run, 2 reps; `campaign.sh` sets
+`pg_stat_statements.track = all` for the campaign and resets it after.
+`python3 ana.py split|matrix` prints `ana-*.md`; `dynamic/` holds the same
+campaign run against the first draft (the `EXECUTE format` functions).
+"afterSave" is the time a save spends in the log's work after its commit;
+"idle in txn" is the mean number of backends per 100 ms sample idle in a
+transaction whose last statement was a log write, i.e. holding instance
+locks while waiting for Node.
+
+The split (one process, 16 writers back to back, 16 light readers *alone* or
+500 closed-loop readers *beside* on the writers' event loop, 30 s after 10 s
+warm-up):
+
+| setup | mechanism | writes/s base → head | write p50 / p99 ms | afterSave ms | idle in txn holding log locks | reads/s |
+|---|---|---|---|---|---|---|
+| alone | log + cache | 446 → 448 | 35.0 / 58.8 → 35.1 / 51.9 | 4.94 → 3.72 | 0.44 → 0 | 497 → 495 |
+| alone | log − cache | 444 → 435 | 35.4 / 55.5 → 36.1 / 53.2 | 4.96 → 3.70 | 0.45 → 0 | 483 → 485 |
+| beside | log + cache | 111 → **135** | 147 / 246 → **122 / 176** | 68.5 → 42.8 | 1.88 → 0 | 19,013 → 17,955 |
+| beside | log − cache | 181 → **206** | 88.8 / 146 → **77.3 / 119** | 29.8 → 19.4 | 1.32 → 0 | 11,101 → 11,542 |
+
+The W = 16 matrix cells, log + cache, 100 reads per write released, pool 20,
+40 s after 10 s warm-up:
+
+| cell | writes/s base → head | write p50 / p99 ms | afterSave ms | idle in txn holding log locks | reads/s |
+|---|---|---|---|---|---|
+| R=10 | 77.0 → 75.5 | 12.6 / 29.8 → **10.8 / 22.5** | 7.06 → 5.16 | 0.13 → 0 | 7,703 → 7,549 |
+| R=100 | 93.6 → 98.7 | 51.3 / 138 → **35.1 / 72.1** | 35.7 → 20.7 | 0.90 → 0 | 9,360 → 9,871 |
+| R=500 | 124 → **150** | 132 / 222 → **108 / 171** | 60.1 → 37.9 | 1.92 → 0 | 21,365 → 20,175 |
+
+- **No backend holds a log lock waiting for Node** in any head cell; the
+  append's `BEGIN`/`SET LOCAL` phase (`txn@idle-in-txn`, 1.0 backend beside
+  the cache) is gone with it. Waiting on a log lock fell from 0.15 backends to
+  0.002.
+- **Beside the cache**, writes per second rose 22% and p50 fell 17% (p99
+  28%); at R=100 write p50 fell 32% and p99 48%; at R=500 writes rose 21%.
+  `afterSave` fell 37–42% wherever readers load the loop. Reads per second
+  fell 6% beside the cache and at R=500, the same trade as before: the loop
+  at 120–123% of a core now completes more writes. Without the cache, reads
+  and writes both rose.
+- **Alone**, writes per second are unchanged: the queue there is the save
+  lock (11.5 backends waiting on it), not the log. `afterSave` fell 25%.
+- **In the database**, an append call runs 0.58 ms (0.65 beside), lock wait
+  included, against the old lock statement plus insert 0.31 ms alone and
+  2.1 ms beside, where the old lock statement waited 1.85 ms for holders idle
+  in their transactions. The function's own overhead is about 0.25 ms per
+  call (the search-path switch and plpgsql); the round trips it removes are
+  worth more wherever the loop is busy. The first draft's calls ran 1.2–1.3
+  ms (`dynamic/`), with writes per second and p50 within the spread of the
+  static version's.
+- These sessions measured base at 446 writes/s alone where the save-lock
+  section measured head at 767: the container differs between sessions, so
+  compare within a table, not across sections.
+
+### Not done
+
+- The append function's queries are planned with custom plans for the first
+  five calls on a connection, as named statements are; a database whose log
+  tables are empty at the sixth call still gets index probes, from the `SET`
+  clauses.
+- The append's lock-order mutation survives because, with sequential scans
+  off, the lock is an index scan of the primary key and returns ids in order
+  anyway. If the planner settings were dropped, the `ORDER BY` would matter
+  again, and no test of the append alone would notice its removal.
