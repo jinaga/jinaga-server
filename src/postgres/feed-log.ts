@@ -262,12 +262,12 @@ export interface FeedLogWriteStats {
     factIdStatements: number;
     /** Inverse queries, by shape key. */
     inverses: { [shapeKey: string]: FeedLogInverseStats };
-    /** Removals: one transaction, the instance locks and the tombstones. */
+    /** Removals: one call each, the instance locks and the tombstones. */
     removeMs: number;
     removeStatements: number;
     /**
-     * Appends: one transaction each, the instance locks, the insert and the
-     * move of the watermark.
+     * Appends: one call each, the instance locks, the insert and the move of
+     * the watermark.
      */
     appendMs: number;
     appendStatements: number;
@@ -334,10 +334,12 @@ interface InstanceState {
     work: Promise<unknown> | null;
 }
 
-/** The two ways the log checks out a pooled connection. */
+/**
+ * How the log checks out a pooled connection. Every write it makes is one
+ * call that is its own transaction, so it opens no transaction block.
+ */
 interface Connections {
     with<T>(callback: (connection: PoolClient) => Promise<T>): Promise<T>;
-    withTransaction<T>(callback: (connection: PoolClient) => Promise<T>): Promise<T>;
 }
 
 interface LogTuple {
@@ -352,6 +354,15 @@ interface Candidate {
     operation: "add" | "remove";
     fact: FactRecord;
     tupleOf: (labels: LogLabel[], pinId: number) => LogTuple;
+}
+
+/**
+ * The live instances an eviction selects: every one, unless `instanceIds`
+ * names them or `factTypes` names a type they pin (both, if both are given).
+ */
+interface EvictionSelection {
+    instanceIds?: number[];
+    factTypes?: string[];
 }
 
 /** What an eviction moved out of a live state: the instances, and the text of each one's shape. */
@@ -454,7 +465,7 @@ export class PostgresFeedLog implements FeedLogController {
         for (const instance of this.instances.values()) {
             instance.status = "none";
         }
-        await this.evictWhere("true", [], this.host.connectionFactory);
+        await this.evictWhere({}, this.host.connectionFactory);
     }
 
     setWatermarkCache(enabled: boolean): void {
@@ -839,10 +850,12 @@ export class PostgresFeedLog implements FeedLogController {
         const givens = instance.start.map(r => ({ type: r.type, hash: r.hash }));
 
         // Step 1: the shape's count, then the instance row, visible to
-        // writers once it commits.
+        // writers once it commits. One statement outside a transaction
+        // block, so the row lock it takes on an evicted row it reuses is
+        // held only while PostgreSQL works.
         const counts = await this.shapeCounts(this.host.connectionFactory);
         counts.set(instance.shape.text, (counts.get(instance.shape.text) ?? 0) + 1);
-        const created = await this.host.connectionFactory.withTransaction(async connection => {
+        const created = await this.host.connectionFactory.with(async connection => {
             const { rows } = await connection.query(
                 `INSERT INTO ${s}.feed_log_instance` +
                 ` (instance_key, shape_key, specification, givens, labels, fact_types, generation, state, watermark)` +
@@ -956,64 +969,40 @@ export class PostgresFeedLog implements FeedLogController {
     }
 
     private async evictRow(instanceId: number, connections: Connections = this.host.connectionFactory): Promise<void> {
-        await this.evictWhere("instance_id = ANY($1::integer[])", [[instanceId]], connections, [instanceId]);
+        await this.evictWhere({ instanceIds: [instanceId] }, connections, [instanceId]);
     }
 
     /**
-     * Mark the instances the condition selects evicted and drop their rows,
-     * then, once that has committed, uncount them from their shapes. The rows
-     * of `alsoIds` are dropped even when they were evicted already.
+     * Mark the live instances the selection names evicted and drop their
+     * rows, then, once that has committed, uncount them from their shapes.
+     * The rows of `alsoIds` are dropped even when they were evicted already.
+     *
+     * One call, `jinaga_feed_log_evict` (`setup.sql`), which is its own
+     * transaction. It takes the instance rows first, in `instance_id` order,
+     * before it changes any row, so that it waits for an append or a removal
+     * holding one of them rather than holding a tuple that one waits for; and
+     * it holds them only while PostgreSQL works. The update and the delete
+     * run in a query after the lock, whose snapshot sees every tuple an
+     * append that held the lock before it committed.
      */
-    private async evictWhere(condition: string, parameters: any[], connections: Connections, alsoIds: number[] = []): Promise<void> {
+    private async evictWhere(selection: EvictionSelection, connections: Connections, alsoIds: number[] = []): Promise<void> {
         // Loaded before the eviction, so that the load counts the instances
         // as they stand before it, and the release below uncounts them once.
         await this.shapeCounts(connections);
-        const evicted = await connections.withTransaction(connection =>
-            this.evictLocked(connection, condition, parameters, alsoIds));
-        this.evicted(evicted);
+        const { rows } = await connections.with(connection => connection.query(
+            `SELECT instance_id, specification` +
+            ` FROM public.jinaga_feed_log_evict($1::text, $2::integer[], $3::text[], $4::integer[])`,
+            [this.host.schema, selection.instanceIds ?? null, selection.factTypes ?? null, alsoIds]));
+        this.evicted({
+            ids: rows.map(r => r.instance_id as number),
+            specifications: rows.map(r => r.specification as string)
+        });
     }
 
     /** After an eviction commits: drop the cached watermarks and uncount the shapes. */
     private evicted(evicted: Evicted): void {
         this.watermarks.invalidate(evicted.ids);
         this.release(evicted.specifications);
-    }
-
-    /**
-     * The body of an eviction, in a transaction the caller holds. It takes
-     * the instance rows first, in `instance_id` order, before it changes any
-     * row, so that it waits for an append or a removal holding one of them
-     * rather than holding a tuple that one waits for. It returns the
-     * instances it moved out of a live state, with their shapes' texts, for
-     * the caller to pass to `evicted` once the transaction has committed.
-     *
-     * The delete takes the tuple rows in whatever order it scans them. That
-     * cannot deadlock: every other writer of a tuple row (an append, a
-     * removal) holds its instance's row lock first, and this transaction
-     * holds it now, so none of them holds a tuple it would wait for.
-     */
-    private async evictLocked(connection: PoolClient, condition: string, parameters: any[], alsoIds: number[] = []): Promise<Evicted> {
-        const s = this.host.schema;
-        const also = `$${parameters.length + 1}::integer[]`;
-        const { rows: locked } = await connection.query(
-            `SELECT instance_id, state, specification FROM ${s}.feed_log_instance` +
-            ` WHERE ((${condition}) AND state <> 'evicted') OR instance_id = ANY(${also})` +
-            ` ORDER BY instance_id FOR UPDATE`,
-            [...parameters, alsoIds]);
-        const live = locked.filter(r => r.state !== "evicted");
-        if (live.length > 0) {
-            await connection.query(
-                `UPDATE ${s}.feed_log_instance SET state = 'evicted' WHERE instance_id = ANY($1::integer[])`,
-                [live.map(r => r.instance_id)]);
-        }
-        const ids = locked.map(r => r.instance_id as number);
-        if (ids.length > 0) {
-            await connection.query(`DELETE FROM ${s}.feed_log_tuple WHERE instance_id = ANY($1::integer[])`, [ids]);
-        }
-        return {
-            ids: live.map(r => r.instance_id as number),
-            specifications: live.map(r => r.specification as string)
-        };
     }
 
     // ---- Write path ----
@@ -1023,7 +1012,7 @@ export class PostgresFeedLog implements FeedLogController {
      * exclude, in every log. Called after the save commits,
      * on the save's connection: every statement runs on it, so a logged save
      * checks out no connection beyond the save's own. A removal and an
-     * append are one transaction each.
+     * append are one call each, and each call is its own transaction.
      *
      * A failure here does not fail the save, whose facts are already
      * committed. It evicts the logs it could not keep, so that none is served
@@ -1176,7 +1165,7 @@ export class PostgresFeedLog implements FeedLogController {
                 t = performance.now();
                 await this.remove(removes, held);
                 w.removeMs += performance.now() - t;
-                w.removeStatements += 4;
+                w.removeStatements++;
             }
             if (adds.size > 0) {
                 await this.append([...adds.entries()].map(([instanceId, tuples]) => ({
@@ -1191,8 +1180,8 @@ export class PostgresFeedLog implements FeedLogController {
             // The instances it reached, or, if it failed before it knew
             // them, every live instance of every shape a saved type pins.
             const evict = (connections: Connections) => affected.size > 0
-                ? this.evictWhere("instance_id = ANY($1::integer[])", [[...affected]], connections, [...affected])
-                : this.evictWhere("fact_types && $1::text[]", [types], connections);
+                ? this.evictWhere({ instanceIds: [...affected] }, connections, [...affected])
+                : this.evictWhere({ factTypes: types }, connections);
             try {
                 await evict(held);
                 return null;
@@ -1233,41 +1222,27 @@ export class PostgresFeedLog implements FeedLogController {
      * removed. The instance rows are locked first, in `instance_id` order, as
      * every writer of a log locks them; the removal then waits for an append
      * or an eviction of the same instance rather than racing it on a tuple.
+     *
+     * One call, `jinaga_feed_log_remove` (`setup.sql`), which is its own
+     * transaction, as `append` is, so the locks are held only while
+     * PostgreSQL works.
      */
     private async remove(removes: Map<number, Map<string, LogTuple>>, connections: Connections): Promise<void> {
-        const s = this.host.schema;
         const ids = [...removes.keys()].sort((a, b) => a - b);
-        let removed = 0;
-        await connections.withTransaction(async connection => {
-            const { rows: locked } = await connection.query(
-                `SELECT instance_id, generation FROM ${s}.feed_log_instance` +
-                ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
-                ` ORDER BY instance_id FOR UPDATE`,
-                [ids]);
-            const rows = locked.flatMap(row => [...removes.get(row.instance_id)!.values()].map(t => ({
-                instance_id: row.instance_id,
-                generation: row.generation,
-                hashes: t.hashes,
-                fact_bookmark: t.factBookmark
-            })));
-            if (rows.length === 0) {
-                return;
-            }
-            await connection.query(
-                `INSERT INTO ${s}.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark, removed)` +
-                ` SELECT instance_id, generation, NULL, hashes, fact_bookmark, true` +
-                ` FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, generation integer, hashes text[], fact_bookmark integer[])` +
-                ` ORDER BY instance_id, hashes` +
-                ` ON CONFLICT (instance_id, hashes) DO UPDATE SET removed = true`,
-                [JSON.stringify(rows)]);
-            removed = rows.length;
-        });
-        this.counters.removedTuples += removed;
+        const tuples = ids.flatMap(instanceId => [...removes.get(instanceId)!.values()].map(t => ({
+            instance_id: instanceId,
+            hashes: t.hashes,
+            fact_bookmark: t.factBookmark
+        })));
+        const { rows } = await connections.with(connection => this.statement(connection,
+            `SELECT public.jinaga_feed_log_remove($1::text, $2::integer[], $3::jsonb) AS removed`,
+            [this.host.schema, ids, JSON.stringify(tuples)]));
+        this.counters.removedTuples += Number(rows[0].removed);
     }
 
     /**
-     * Append tuples to several instances' logs, in one transaction, on the
-     * connection given (jinaga-spec's `FeedLog.lean`):
+     * Append tuples to several instances' logs, in one transaction
+     * (jinaga-spec's `FeedLog.lean`):
      *
      *     lock the instance rows, in instance_id order, FOR UPDATE   -- to COMMIT
      *     for each locked instance i:
@@ -1283,28 +1258,32 @@ export class PostgresFeedLog implements FeedLogController {
      * everything, `W` included: nothing is stranded and no position is
      * skipped. The caller evicts what it could not keep.
      *
-     * Both statements are sent named, as the rest of the write path's are,
-     * and run with sequential scans, hash joins and merge joins off for the
-     * transaction (set in the same round trip as BEGIN). A connection keeps
-     * the generic plan it first makes, and one made while the log tables
-     * are nearly empty scans them whole: measured, an append's insert took
-     * 2–6 ms instead of 0.15 once a hot log had grown, until autovacuum's
-     * ANALYZE replaced the plan. With those settings the plan probes the
-     * unique indexes whatever the tables' size. Sent unnamed instead, an
-     * append would pay about 0.35 ms of planning.
+     * The transaction is one call, `jinaga_feed_log_append` (`setup.sql`),
+     * sent outside a transaction block on the connection given, so it
+     * commits as it completes. The locks are held only while PostgreSQL
+     * works, never while the backend waits for this process: an append that
+     * sent its lock, its insert and its COMMIT as statements of their own
+     * held the locks idle for every turn of this process's event loop, and
+     * every other writer of those logs waited that long. The function takes
+     * the locks in a query of its own; the insert is a second query, whose
+     * snapshot is taken after the locks are granted, so it sees the rows and
+     * the watermark of every append that held a lock before. The inserted
+     * count is checked inside the call, which raises, and so rolls back,
+     * when it falls short.
      *
-     * The lock is taken in a statement of its own. A READ COMMITTED
-     * statement that waits for a row lock re-reads that row, but nothing
-     * else, once it is granted; the insert's snapshot is taken after the
-     * lock, so it sees the rows and the watermark of every append that held
-     * the lock before.
+     * The function runs its queries with sequential scans, hash joins and
+     * merge joins off. A plan made while the log tables are nearly empty
+     * scans them whole: measured, an append's insert took 2–6 ms instead of
+     * 0.15 once a hot log had grown, until autovacuum's ANALYZE replaced the
+     * plan. With those settings the plan probes the unique indexes whatever
+     * the tables' size. The function plans its queries on each call, with
+     * the call's values, so no plan outlives the statistics it was made from.
      *
      * `ux_feed_log_tuple_position`, unique on `(instance_id, position)`,
      * makes any route to a duplicate position other than this one an error,
      * and so an eviction, rather than a skipped tuple.
      */
     private async append(batches: AppendBatch[], connections: Connections): Promise<void> {
-        const s = this.host.schema;
         const nonEmpty = batches
             .filter(b => b.tuples.length > 0)
             .sort((a, b) => a.instanceId - b.instanceId);
@@ -1315,66 +1294,19 @@ export class PostgresFeedLog implements FeedLogController {
         w.appends++;
         const t = performance.now();
         try {
-            const appended = await connections.with(connection => inTransaction(connection, appendSettings, async () => {
-                const { rows: locked } = await this.statement(connection,
-                    `SELECT instance_id FROM ${s}.feed_log_instance` +
-                    ` WHERE instance_id = ANY($1::integer[]) AND state <> 'evicted'` +
-                    ` ORDER BY instance_id FOR UPDATE`,
-                    [nonEmpty.map(b => b.instanceId)]);
-                w.appendStatements += 3;
-                const ready = new Set(locked.map(r => r.instance_id as number));
-                const rows = nonEmpty
-                    .filter(b => ready.has(b.instanceId))
-                    .flatMap(b => b.tuples.map((tuple, ordinal) => ({
-                        instance_id: b.instanceId,
-                        ordinal,
-                        hashes: tuple.hashes,
-                        fact_bookmark: tuple.factBookmark
-                    })));
-                if (rows.length === 0) {
-                    return 0;
-                }
-                // Fresh tuples take the next positions in the order given
-                // (fact-id order for a backfill). A tombstone of a tuple
-                // removed before its append is the only row the insert can
-                // meet; it takes the position and stays removed.
-                const { rows: counts } = await this.statement(connection,
-                    `WITH x AS (` +
-                    `   SELECT DISTINCT ON (instance_id, hashes) instance_id, ordinal, hashes, fact_bookmark` +
-                    `   FROM jsonb_to_recordset($1::jsonb) AS x(instance_id integer, ordinal integer, hashes text[], fact_bookmark integer[])` +
-                    `   ORDER BY instance_id, hashes, ordinal),` +
-                    ` fresh AS (` +
-                    `   SELECT x.instance_id, i.generation, x.hashes, x.fact_bookmark,` +
-                    `     i.watermark + row_number() OVER (PARTITION BY x.instance_id ORDER BY x.ordinal) AS position` +
-                    `   FROM x JOIN ${s}.feed_log_instance i ON i.instance_id = x.instance_id` +
-                    `   WHERE NOT EXISTS (SELECT 1 FROM ${s}.feed_log_tuple t` +
-                    `     WHERE t.instance_id = x.instance_id AND t.hashes = x.hashes AND t.position IS NOT NULL)),` +
-                    ` inserted AS (` +
-                    `   INSERT INTO ${s}.feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark)` +
-                    `   SELECT instance_id, generation, position, hashes, fact_bookmark FROM fresh` +
-                    `   ORDER BY instance_id, hashes` +
-                    `   ON CONFLICT (instance_id, hashes) DO UPDATE SET position = EXCLUDED.position` +
-                    `   WHERE t.position IS NULL` +
-                    `   RETURNING t.instance_id),` +
-                    ` counted AS (SELECT instance_id, count(*) AS n FROM inserted GROUP BY instance_id),` +
-                    ` moved AS (` +
-                    `   UPDATE ${s}.feed_log_instance i SET watermark = i.watermark + c.n` +
-                    `   FROM counted c WHERE i.instance_id = c.instance_id` +
-                    `   RETURNING i.instance_id)` +
-                    ` SELECT (SELECT count(*) FROM fresh) AS fresh, (SELECT coalesce(sum(n), 0) FROM counted) AS inserted,` +
-                    ` (SELECT count(*) FROM moved) AS moved`,
-                    [JSON.stringify(rows)]);
-                w.appendStatements++;
-                const fresh = Number(counts[0].fresh);
-                if (Number(counts[0].inserted) !== fresh) {
-                    // Only a positioned row could have refused a fresh
-                    // tuple, and the lock rules that out. Roll back rather
-                    // than leave a hole below the watermark.
-                    throw new Error(`The feed log inserted ${counts[0].inserted} of ${fresh} fresh tuples.`);
-                }
-                return fresh;
-            }));
-            this.counters.appendedTuples += appended;
+            // Fresh tuples take the next positions in the order given
+            // (fact-id order for a backfill).
+            const tuples = nonEmpty.flatMap(b => b.tuples.map((tuple, ordinal) => ({
+                instance_id: b.instanceId,
+                ordinal,
+                hashes: tuple.hashes,
+                fact_bookmark: tuple.factBookmark
+            })));
+            const { rows } = await connections.with(connection => this.statement(connection,
+                `SELECT public.jinaga_feed_log_append($1::text, $2::integer[], $3::jsonb) AS fresh`,
+                [this.host.schema, nonEmpty.map(b => b.instanceId), JSON.stringify(tuples)]));
+            w.appendStatements++;
+            this.counters.appendedTuples += Number(rows[0].fresh);
         }
         finally {
             // After the commit (or the rollback), before the save returns.
@@ -1609,45 +1541,9 @@ export function logStatementName(sql: string): string {
     return `flog_${createHash('sha1').update(sql, 'utf8').digest('hex')}`;
 }
 
-/** Planner settings for the append's transaction; see `append`. */
-const appendSettings = "SET LOCAL enable_seqscan = off; SET LOCAL enable_hashjoin = off; SET LOCAL enable_mergejoin = off";
-
-/**
- * Run the callback in a transaction on the connection, sending `settings`
- * (statements without parameters) in the same round trip as BEGIN.
- */
-async function inTransaction<T>(connection: PoolClient, settings: string, callback: () => Promise<T>): Promise<T> {
-    await connection.query(`BEGIN; ${settings}`);
-    try {
-        const result = await callback();
-        await connection.query('COMMIT');
-        return result;
-    }
-    catch (e) {
-        await connection.query('ROLLBACK');
-        throw e;
-    }
-}
-
-/**
- * One connection already checked out, offered through the factory's two
- * calls: `with` runs on it, and `withTransaction` runs BEGIN, the callback,
- * and COMMIT or ROLLBACK on it.
- */
+/** One connection already checked out, offered as the factory's `with`. */
 function heldConnection(connection: PoolClient): Connections {
     return {
-        with: callback => callback(connection),
-        withTransaction: async callback => {
-            try {
-                await connection.query('BEGIN');
-                const result = await callback(connection);
-                await connection.query('COMMIT');
-                return result;
-            }
-            catch (e) {
-                await connection.query('ROLLBACK');
-                throw e;
-            }
-        }
+        with: callback => callback(connection)
     };
 }

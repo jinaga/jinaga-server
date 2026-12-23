@@ -28,6 +28,15 @@ const saveFunctions: RequiredFunction[] = [
     }
 ];
 
+const feedLogFunctions: RequiredFunction[] = [
+    { signature: "public.jinaga_feed_log_append(text, integer[], jsonb)", result: "bigint" },
+    { signature: "public.jinaga_feed_log_remove(text, integer[], jsonb)", result: "bigint" },
+    {
+        signature: "public.jinaga_feed_log_evict(text, integer[], text[], integer[])",
+        result: "TABLE(instance_id integer, specification text)"
+    }
+];
+
 const feedLogTables: RequiredTable[] = [
     {
         name: "feed_log_instance",
@@ -52,12 +61,12 @@ const fix = "Run setup.sql (or upgrade.sh) against this database as its owner, t
  *
  * It reads the catalog only, as the server's own role: it creates and grants
  * nothing, because that role holds neither right (`grant.sql` gives it only
- * what it uses). The feed log's tables are checked only for a store that keeps
- * feed logs, since no other store touches them.
+ * what it uses). The feed log's functions and tables are checked only for a store
+ * that keeps feed logs, since no other store touches them.
  */
 export async function schemaErrors(connection: PoolClient, schema: string, feedLog: boolean): Promise<string[]> {
     const errors: string[] = [];
-    for (const required of saveFunctions) {
+    for (const required of feedLog ? [...saveFunctions, ...feedLogFunctions] : saveFunctions) {
         const { rows: [found] } = await connection.query(
             `SELECT p.oid IS NOT NULL AS present,` +
             ` p.oid IS NOT NULL AND pg_get_function_result(p.oid) = $2 AS returns,` +

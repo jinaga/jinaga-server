@@ -401,13 +401,16 @@ async function statementStats(admin: Client) {
         ORDER BY s.total_exec_time DESC`);
     const sum = (k: string) => rows.reduce((a, r) => a + Number(r[k]), 0);
     const where = (re: RegExp, k: string) => rows.filter(r => re.test(r.query)).reduce((a, r) => a + Number(r[k]), 0);
-    // CALL is the save's call of `jinaga_insert_under_save_lock`, which takes
-    // the save lock and runs the insert inside it. With
-    // `pg_stat_statements.track = all` the lock and the insert are counted as
-    // statements of their own, by LOCK and SAVE, so the call is left out of
-    // the totals rather than counted twice.
+    // CALL is a call of one of the functions setup.sql defines: the save's
+    // `jinaga_insert_under_save_lock`, which takes the save lock and runs the
+    // insert inside it, and the feed log's `jinaga_feed_log_append`,
+    // `_remove` and `_evict`, which lock instance rows and then write. With
+    // `pg_stat_statements.track = all` the queries inside them are counted as
+    // statements of their own (the lock and the insert by LOCK and SAVE, the
+    // append's insert by APPEND), so the calls are left out of the totals
+    // rather than counted twice.
     const COMMIT = /^\s*COMMIT/i, SAVE = /inserted_fact/, APPEND = /INSERT INTO \S*feed_log_tuple/, LOCK = /pg_advisory/i,
-        CALL = /jinaga_insert_under_save_lock/;
+        CALL = /jinaga_insert_under_save_lock|jinaga_feed_log_(append|remove|evict)/;
     const outer = (k: string) => where(CALL, k);
     return {
         top: rows.slice(0, 25),
@@ -445,6 +448,7 @@ function startWaitSampler(admin: Client, everyMs: number) {
     const counts = new Map<string, number>();
     let samples = 0, stop = false;
     const kind = (q: string) => /^\s*COMMIT/i.test(q) ? "commit"
+        : /jinaga_feed_log_(append|remove|evict)/.test(q) ? "log-write"
         : /feed_log_tuple|feed_log_instance/.test(q) ? (/INSERT|UPDATE|DELETE/i.test(q) ? "log-write" : "log-read")
             : /INSERT INTO\s+\S*fact\b|inserted_fact|jinaga_insert_under_save_lock/i.test(q) ? "save"
                 : /pg_advisory/i.test(q) ? "save-lock"

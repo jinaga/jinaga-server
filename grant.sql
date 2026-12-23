@@ -35,3 +35,6 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.feed_log_instance TO :app_user
 GRANT SELECT, USAGE ON SEQUENCE feed_log_instance_instance_id_seq TO :app_user;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.feed_log_tuple TO :app_user;
 GRANT EXECUTE ON FUNCTION public.jinaga_insert_under_save_lock(integer, text, text, text[]) TO :app_user;
+GRANT EXECUTE ON FUNCTION public.jinaga_feed_log_append(text, integer[], jsonb) TO :app_user;
+GRANT EXECUTE ON FUNCTION public.jinaga_feed_log_remove(text, integer[], jsonb) TO :app_user;
+GRANT EXECUTE ON FUNCTION public.jinaga_feed_log_evict(text, integer[], text[], integer[]) TO :app_user;

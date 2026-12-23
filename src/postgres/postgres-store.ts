@@ -365,7 +365,8 @@ export class PostgresStore implements Storage {
      * rejects with one error naming what it lacks and how to supply it
      * (`schema-check.ts`): the save function `setup.sql` creates, which this
      * store's role must be able to EXECUTE, and, for a store that keeps feed
-     * logs, the feed log's tables as this version writes them.
+     * logs, the feed log's functions and its tables as this version writes
+     * them.
      *
      * A host awaits it before it accepts traffic (`JinagaServerInstance.ready`).
      * Saves, and feed reads of a store with feed logs, await it as well, so a

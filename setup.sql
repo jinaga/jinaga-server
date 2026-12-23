@@ -621,3 +621,185 @@ BEGIN
     RETURN QUERY EXECUTE statement USING parameters;
 END
 $function$;
+
+--
+-- The feed log's writes (JinagaServerConfig.feedLog), each one call.
+--
+-- Every writer of a log locks the instance rows it writes, in instance_id
+-- order, before it writes any row, and holds the locks to its commit
+-- (jinaga-spec's FeedLog.lean). Each function below takes those locks in a
+-- query of its own and then writes in a second. Called outside a transaction
+-- block, the call is its own transaction and commits as it completes, so the
+-- locks are held only while PostgreSQL works: never while the backend waits
+-- for its client to send the next statement. An error in the call rolls all of
+-- it back.
+--
+-- The write is a separate query of a VOLATILE function, so under
+-- READ COMMITTED it takes a snapshot of its own when it starts, after the
+-- locks are granted. It sees the rows and the watermark of every writer that
+-- held one of the locks before. One statement that both locked and wrote would
+-- read the tuples, and the watermark it does not lock, in a snapshot taken
+-- before it waited.
+--
+-- The write touches only the instances the first query locked: an instance
+-- that was evicted when the lock was taken is not locked, and a log
+-- initialized again in the meantime is not this call's to write.
+--
+-- `log_schema` names the schema of the store's tables, as
+-- `jinaga_insert_under_save_lock`'s `lock_schema` does. The functions run with
+-- their caller's privileges.
+--
+
+-- Append tuples to logs at the positions after their watermarks, and move the
+-- watermarks past them. `tuples` holds one object per tuple:
+-- `{ instance_id, ordinal, hashes, fact_bookmark }`. Fresh tuples (those with
+-- no positioned row in their log, each once) take the next positions in
+-- `ordinal` order; a tombstone of a tuple removed before its append is the only
+-- row the insert can meet, and it takes the position and stays removed.
+-- Returns the number of fresh tuples.
+--
+-- Sequential scans, hash joins and merge joins are off for the call, so that
+-- the insert probes the unique indexes whatever the size of the tables.
+CREATE OR REPLACE FUNCTION public.jinaga_feed_log_append(
+    log_schema text,
+    instance_ids integer[],
+    tuples jsonb)
+RETURNS bigint
+LANGUAGE plpgsql
+VOLATILE
+SET enable_seqscan = off
+SET enable_hashjoin = off
+SET enable_mergejoin = off
+AS $function$
+DECLARE
+    locked integer[];
+    fresh_count bigint;
+    inserted_count bigint;
+BEGIN
+    EXECUTE format(
+        'SELECT coalesce(array_agg(instance_id), ''{}'') FROM ('
+        '    SELECT instance_id FROM %I.feed_log_instance'
+        '    WHERE instance_id = ANY($1) AND state <> ''evicted'''
+        '    ORDER BY instance_id FOR UPDATE) AS l',
+        log_schema)
+        INTO locked USING instance_ids;
+    EXECUTE format(
+        'WITH x AS ('
+        '    SELECT DISTINCT ON (instance_id, hashes) instance_id, ordinal, hashes, fact_bookmark'
+        '    FROM jsonb_to_recordset($2) AS x(instance_id integer, ordinal integer, hashes text[], fact_bookmark integer[])'
+        '    WHERE instance_id = ANY($1)'
+        '    ORDER BY instance_id, hashes, ordinal),'
+        ' fresh AS ('
+        '    SELECT x.instance_id, i.generation, x.hashes, x.fact_bookmark,'
+        '        i.watermark + row_number() OVER (PARTITION BY x.instance_id ORDER BY x.ordinal) AS position'
+        '    FROM x JOIN %1$I.feed_log_instance i ON i.instance_id = x.instance_id'
+        '    WHERE NOT EXISTS (SELECT 1 FROM %1$I.feed_log_tuple t'
+        '        WHERE t.instance_id = x.instance_id AND t.hashes = x.hashes AND t.position IS NOT NULL)),'
+        ' inserted AS ('
+        '    INSERT INTO %1$I.feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark)'
+        '    SELECT instance_id, generation, position, hashes, fact_bookmark FROM fresh'
+        '    ORDER BY instance_id, hashes'
+        '    ON CONFLICT (instance_id, hashes) DO UPDATE SET position = EXCLUDED.position'
+        '    WHERE t.position IS NULL'
+        '    RETURNING t.instance_id),'
+        ' counted AS (SELECT instance_id, count(*) AS n FROM inserted GROUP BY instance_id),'
+        ' moved AS ('
+        '    UPDATE %1$I.feed_log_instance i SET watermark = i.watermark + c.n'
+        '    FROM counted c WHERE i.instance_id = c.instance_id)'
+        ' SELECT (SELECT count(*) FROM fresh), (SELECT coalesce(sum(n), 0) FROM counted)',
+        log_schema)
+        INTO fresh_count, inserted_count USING locked, tuples;
+    IF inserted_count <> fresh_count THEN
+        -- Only a positioned row could have refused a fresh tuple, and the
+        -- locks rule that out. Roll back rather than leave a hole below the
+        -- watermark.
+        RAISE EXCEPTION 'The feed log inserted % of % fresh tuples.', inserted_count, fresh_count;
+    END IF;
+    RETURN fresh_count;
+END
+$function$;
+
+-- Mark tuples removed. `tuples` holds one object per tuple:
+-- `{ instance_id, hashes, fact_bookmark }`. A tuple not yet appended gets a
+-- tombstone row with no position, which the append that meets it later
+-- positions and leaves removed. Returns the number of tuples marked.
+CREATE OR REPLACE FUNCTION public.jinaga_feed_log_remove(
+    log_schema text,
+    instance_ids integer[],
+    tuples jsonb)
+RETURNS bigint
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+DECLARE
+    locked integer[];
+    removed_count bigint;
+BEGIN
+    EXECUTE format(
+        'SELECT coalesce(array_agg(instance_id), ''{}'') FROM ('
+        '    SELECT instance_id FROM %I.feed_log_instance'
+        '    WHERE instance_id = ANY($1) AND state <> ''evicted'''
+        '    ORDER BY instance_id FOR UPDATE) AS l',
+        log_schema)
+        INTO locked USING instance_ids;
+    EXECUTE format(
+        'INSERT INTO %1$I.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark, removed)'
+        ' SELECT x.instance_id, i.generation, NULL, x.hashes, x.fact_bookmark, true'
+        ' FROM jsonb_to_recordset($2) AS x(instance_id integer, hashes text[], fact_bookmark integer[])'
+        ' JOIN %1$I.feed_log_instance i ON i.instance_id = x.instance_id'
+        ' WHERE x.instance_id = ANY($1)'
+        ' ORDER BY x.instance_id, x.hashes'
+        ' ON CONFLICT (instance_id, hashes) DO UPDATE SET removed = true',
+        log_schema)
+        USING locked, tuples;
+    GET DIAGNOSTICS removed_count = ROW_COUNT;
+    RETURN removed_count;
+END
+$function$;
+
+-- Evict logs: mark the live instances selected evicted and drop their tuples.
+-- An instance is selected when it is live and every given filter holds
+-- (`instance_ids` names it, its `fact_types` overlap `fact_types`; a null
+-- filter holds for every instance), and the tuples of `also_ids` are dropped
+-- even when they were evicted already. Returns the instances moved out of a
+-- live state, with the text of each one's shape.
+--
+-- The delete takes the tuple rows in whatever order it scans them. That
+-- cannot deadlock: every other writer of a tuple row (an append, a removal)
+-- holds its instance's row lock first, and this call holds it now.
+CREATE OR REPLACE FUNCTION public.jinaga_feed_log_evict(
+    log_schema text,
+    instance_ids integer[],
+    fact_types text[],
+    also_ids integer[])
+RETURNS TABLE (instance_id integer, specification text)
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+DECLARE
+    locked integer[];
+BEGIN
+    EXECUTE format(
+        'SELECT coalesce(array_agg(instance_id), ''{}'') FROM ('
+        '    SELECT instance_id FROM %I.feed_log_instance'
+        '    WHERE (($1::integer[] IS NULL OR instance_id = ANY($1))'
+        '        AND ($2::text[] IS NULL OR fact_types && $2)'
+        '        AND state <> ''evicted'')'
+        '        OR instance_id = ANY($3)'
+        '    ORDER BY instance_id FOR UPDATE) AS l',
+        log_schema)
+        INTO locked USING instance_ids, fact_types, also_ids;
+    RETURN QUERY EXECUTE format(
+        'WITH live AS ('
+        '    SELECT instance_id, specification FROM %1$I.feed_log_instance'
+        '    WHERE instance_id = ANY($1) AND state <> ''evicted''),'
+        ' marked AS ('
+        '    UPDATE %1$I.feed_log_instance i SET state = ''evicted'''
+        '    FROM live WHERE i.instance_id = live.instance_id),'
+        ' dropped AS ('
+        '    DELETE FROM %1$I.feed_log_tuple WHERE instance_id = ANY($1))'
+        ' SELECT instance_id, specification FROM live',
+        log_schema)
+        USING locked;
+END
+$function$;

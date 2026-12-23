@@ -152,7 +152,7 @@ export type JinagaServerConfig = {
      * Serve frequently read feed instances from a feed log (jinaga-spec#158)
      * rather than the feed query. Off unless `enabled` is true; off, the store
      * runs the same statements it always has. Needs `pgStore`, and the tables
-     * `setup.sql` creates.
+     * and functions `setup.sql` creates.
      *
      * An instance gets a log once the Postgres CPU its reads would save over
      * `horizonMs`, less what the writes landing in it would cost the log,
@@ -174,7 +174,8 @@ export type JinagaServerInstance = {
      * Resolves once the database holds what this server needs, and rejects
      * with an error naming what it lacks and how to supply it: the functions
      * `setup.sql` creates, with EXECUTE for the server's role, and, with
-     * `feedLog.enabled`, the feed log's tables as this version writes them.
+     * `feedLog.enabled`, the feed log's functions and its tables as this
+     * version writes them.
      * It reads the catalog and changes nothing.
      *
      * Await it before accepting traffic, so that a database that has not run

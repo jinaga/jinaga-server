@@ -173,7 +173,9 @@ an existing database before a new version of this server uses it. The
 schema of a release can add objects the server needs: saves call
 `public.jinaga_insert_under_save_lock`, which takes the save lock and inserts
 the facts in one call, and fail against a database that lacks it. A store on
-a schema other than `public` calls the same function in `public`.
+a schema other than `public` calls the same function in `public`. A server
+with `feedLog.enabled` also calls `public.jinaga_feed_log_append`, `_remove`
+and `_evict`, which write a feed log in one call each.
 
 The server checks for what it needs before it serves. Await `ready()` on the
 instance `JinagaServer.create` returns before you start listening:

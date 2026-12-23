@@ -870,6 +870,82 @@ describe("feed log", () => {
         expect((await fullRead(fallbackStore, excludingFeed, start)).size).toBe(3);
     });
 
+    // A writer's lock is granted when the writer holding it commits, and
+    // what the writer then reads has to include what that one committed. A
+    // statement that both waited for the lock and wrote would read in a
+    // snapshot taken before it waited. Each test stands a blocker in for the
+    // first writer: it takes the instance row's lock and appends one tuple as
+    // an append does, and commits once the call under test waits for it.
+    async function holdAsAppend(blocker, instanceId, tuple) {
+        await blocker.query("BEGIN");
+        const { rows: [row] } = await blocker.query(
+            `SELECT generation, watermark FROM public.feed_log_instance WHERE instance_id = $1 FOR UPDATE`, [instanceId]);
+        const position = Number(row.watermark) + 1;
+        await blocker.query(
+            `INSERT INTO public.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [instanceId, row.generation, position, tuple.hashes, tuple.factBookmark]);
+        await blocker.query(
+            `UPDATE public.feed_log_instance SET watermark = $2 WHERE instance_id = $1`, [instanceId, position]);
+        return position;
+    }
+
+    it("appends after a writer that held the lock, seeing what it committed", async () => {
+        const { start } = await newSite(logStore);
+        const log = logStore.feedLogController;
+        expect(await log.force(excludingFeed, start, "log")).toBe(true);
+        const { instance_id: instanceId } = await instanceRow(excludingFeed, start);
+        const blocker = new Client({ connectionString });
+        await blocker.connect();
+        try {
+            const first = await holdAsAppend(blocker, instanceId, synthetic(1));
+            const appending = log.append([{ instanceId, tuples: [synthetic(1), synthetic(2)] }], log.host.connectionFactory)
+                .then(() => null, e => e);
+            await lockWaiters(1);
+            await blocker.query("COMMIT");
+            expect(await appending).toBeNull();
+
+            expect(await positionsOf(instanceId)).toEqual([
+                { position: first, key: synthetic(1).hashes.join(",") },
+                { position: first + 1, key: synthetic(2).hashes.join(",") }
+            ]);
+            expect(Number((await instanceRow(excludingFeed, start)).watermark)).toBe(first + 1);
+        }
+        finally {
+            await blocker.query("ROLLBACK").catch(() => undefined);
+            await blocker.end();
+        }
+    });
+
+    it("evicts every tuple of a log, including those of a writer that held the lock", async () => {
+        const { start } = await newSite(logStore);
+        const log = logStore.feedLogController;
+        expect(await log.force(excludingFeed, start, "log")).toBe(true);
+        const { instance_id: instanceId } = await instanceRow(excludingFeed, start);
+        const blocker = new Client({ connectionString });
+        await blocker.connect();
+        try {
+            await holdAsAppend(blocker, instanceId, synthetic(1));
+            const evicting = log.force(excludingFeed, start, "fallback").then(() => null, e => e);
+            await lockWaiters(1);
+            await blocker.query("COMMIT");
+            expect(await evicting).toBeNull();
+
+            expect((await instanceRow(excludingFeed, start)).state).toBe("evicted");
+            const { rows } = await pool.query(
+                `SELECT count(*) AS n FROM public.feed_log_tuple WHERE instance_id = $1`, [instanceId]);
+            expect(Number(rows[0].n)).toBe(0);
+            // Logged again, its positions start over at 1.
+            expect(await log.force(excludingFeed, start, "log")).toBe(true);
+            expect(sorted(await fullRead(logStore, excludingFeed, start)))
+                .toEqual(sorted(await fullRead(fallbackStore, excludingFeed, start)));
+        }
+        finally {
+            await blocker.query("ROLLBACK").catch(() => undefined);
+            await blocker.end();
+        }
+    });
+
     it("evicts and removes overlapping tuples concurrently without a deadlock", async () => {
         // An eviction that deletes a log's tuples in heap order, and a
         // removal that marks them in (instance_id, hashes) order, meet on
@@ -1007,7 +1083,7 @@ describe("feed log", () => {
                 log.host.connectionFactory).then(() => null, e => e);
             await lockWaiters(1);
             const evicting = evictStore.feedLogController.evictWhere(
-                "instance_id = ANY($1::integer[])", [[a, b]], evictStore.feedLogController.host.connectionFactory)
+                { instanceIds: [a, b] }, evictStore.feedLogController.host.connectionFactory)
                 .then(() => null, e => e);
             await lockWaiters(2);
             await blocker.query("COMMIT");
@@ -1023,6 +1099,158 @@ describe("feed log", () => {
             await heapPool.end();
         }
     }, 60000);
+
+    // A write to a log locked its instance rows, then sent its insert and
+    // its COMMIT as statements of their own, so the backend sat idle in its
+    // transaction holding the locks for every round trip to this process.
+    // While this process's event loop was busy, every other writer of those
+    // logs waited that long.
+    //
+    // The instrument stands in for a busy event loop: it stops reading the
+    // writing client's socket right after each statement is sent, so the
+    // client cannot see the answer or send its next statement. While it is
+    // stopped, and once the backend has finished the statement, it runs a
+    // write of its own to the same log, an append and then a removal, on
+    // another connection, and records whether that backend blocks it.
+
+    // Wait until backend `pid` has finished its statement and waits for its
+    // client. pg_stat_activity announces no event, so this polls it.
+    async function waitingForClient(pid) {
+        for (;;) {
+            const { rows: [activity] } = await pool.query(
+                `SELECT state FROM pg_stat_activity WHERE pid = $1`, [pid]);
+            if (activity.state !== 'active') {
+                return activity.state;
+            }
+            await new Promise(resolve => setTimeout(resolve, 5));
+        }
+    }
+
+    // Whether `write` finishes, or waits on a lock backend `pid` holds.
+    // Polled, as pg_stat_activity announces no event.
+    async function settledOrBlockedBy(write, pid) {
+        let settled = false;
+        const mark = () => { settled = true; };
+        write.then(mark, mark);
+        for (;;) {
+            await new Promise(resolve => setImmediate(resolve));
+            if (settled) {
+                return "settled";
+            }
+            const { rows: [{ blocked }] } = await pool.query(
+                `SELECT count(*)::int AS blocked FROM pg_stat_activity
+                 WHERE $1 = ANY(pg_blocking_pids(pid))`, [pid]);
+            if (blocked > 0) {
+                return "blocked";
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    }
+
+    // A pool whose clients stop reading after each statement and, while
+    // stopped, run `during(pid, statement)`.
+    function stallingPool(during) {
+        return {
+            connect: async () => {
+                const client = await pool.connect();
+                const query = client.query;
+                const release = client.release;
+                client.query = function (text, ...rest) {
+                    const result = query.call(client, text, ...rest);
+                    const statement = typeof text === 'string' ? text : text && text.text;
+                    if (typeof statement !== 'string') {
+                        return result;
+                    }
+                    // The statement has been written to the socket; stop
+                    // reading before its answer can be processed.
+                    client.connection.stream.pause();
+                    const stop = during(client.processID, statement);
+                    return stop.finally(() => client.connection.stream.resume()).then(() => result);
+                };
+                client.release = function (...args) {
+                    delete client.query;
+                    delete client.release;
+                    return release.call(client, ...args);
+                };
+                return client;
+            }
+        };
+    }
+
+    describe("holds a log's instance locks only while PostgreSQL works", () => {
+        let instanceId;
+        let site;
+        let start;
+        let stops;
+        let writes;
+        let counter = 0;
+        const log = () => logStore.feedLogController;
+
+        beforeEach(async () => {
+            ({ site, start } = await newSite(logStore));
+            expect(await log().force(excludingFeed, start, "log")).toBe(true);
+            ({ instance_id: instanceId } = await instanceRow(excludingFeed, start));
+            stops = [];
+            writes = [];
+        });
+
+        afterEach(async () => {
+            await Promise.allSettled(writes);
+        });
+
+        // At each stop of the writing client: an append and a removal of
+        // tuples of their own, to the same log, on the shared pool.
+        async function writeWhileStopped(pid, statement) {
+            const state = await waitingForClient(pid);
+            const appended = log().append([{ instanceId, tuples: [synthetic(1000 + counter++)] }], log().host.connectionFactory);
+            writes.push(appended);
+            const append = await settledOrBlockedBy(appended, pid);
+            const removed = log().remove(new Map([[instanceId, new Map([["k", synthetic(1000 + counter++)]])]]), log().host.connectionFactory);
+            writes.push(removed);
+            const removal = await settledOrBlockedBy(removed, pid);
+            stops.push({ statement: statement.trim().split(/\s+/).slice(0, 3).join(' '), state, append, removal });
+        }
+
+        function stalledStore() {
+            return new PostgresStore(stallingPool(writeWhileStopped), "public", "named", thresholds);
+        }
+
+        it("lets other writers of a log proceed while a save's append is not read", async () => {
+            const post = new Post(site, "stalled append");
+            await stalledStore().save([...envelopes(post), ...envelopes(new Title(post, "stalled append"))]);
+
+            expect(stops.length).toBeGreaterThan(0);
+            expect(stops.filter(stop => stop.append !== "settled" || stop.removal !== "settled")).toEqual([]);
+            // The save's tuple is in the log, beside the tuples written while
+            // it was stopped.
+            const owed = await fullRead(fallbackStore, excludingFeed, start);
+            expect(owed.size).toBe(1);
+            const served = await fullRead(logStore, excludingFeed, start);
+            expect([...owed].filter(key => !served.has(key))).toEqual([]);
+        });
+
+        it("lets other writers of a log proceed while a save's removal is not read", async () => {
+            const post = new Post(site, "stalled removal");
+            await logStore.save([...envelopes(post), ...envelopes(new Title(post, "stalled removal"))]);
+            const before = log().stats().removedTuples;
+
+            await stalledStore().save(envelopes(new PostDeleted(post)).slice(-1));
+
+            expect(stops.length).toBeGreaterThan(0);
+            expect(stops.filter(stop => stop.append !== "settled" || stop.removal !== "settled")).toEqual([]);
+            expect(log().stats().removedTuples).toBeGreaterThan(before);
+        });
+
+        it("lets other writers of a log proceed while an eviction is not read", async () => {
+            const stalled = stalledStore();
+
+            await stalled.feedLogController.evictAll();
+
+            expect(stops.length).toBeGreaterThan(0);
+            expect(stops.filter(stop => stop.append !== "settled" || stop.removal !== "settled")).toEqual([]);
+            expect((await instanceRow(excludingFeed, start)).state).toBe("evicted");
+        });
+    });
 });
 
 function describe_(feed) {
