@@ -1271,13 +1271,15 @@ export class PostgresFeedLog implements FeedLogController {
      * count is checked inside the call, which raises, and so rolls back,
      * when it falls short.
      *
-     * The function runs its queries with sequential scans, hash joins and
-     * merge joins off. A plan made while the log tables are nearly empty
-     * scans them whole: measured, an append's insert took 2–6 ms instead of
-     * 0.15 once a hot log had grown, until autovacuum's ANALYZE replaced the
-     * plan. With those settings the plan probes the unique indexes whatever
-     * the tables' size. The function plans its queries on each call, with
-     * the call's values, so no plan outlives the statistics it was made from.
+     * The function's queries are static SQL, which PostgreSQL prepares once
+     * per connection and keeps, as the named statements it replaced were:
+     * planning them on every call cost an append 0.77 ms of a 0.83 ms call.
+     * They run with sequential scans, hash joins and merge joins off. A
+     * connection keeps the generic plan it first makes, and one made while
+     * the log tables are nearly empty scans them whole: measured, an
+     * append's insert took 2–6 ms instead of 0.15 once a hot log had grown,
+     * until autovacuum's ANALYZE replaced the plan. With those settings the
+     * plan probes the unique indexes whatever the tables' size.
      *
      * `ux_feed_log_tuple_position`, unique on `(instance_id, position)`,
      * makes any route to a duplicate position other than this one an error,
