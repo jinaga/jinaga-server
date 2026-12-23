@@ -434,8 +434,14 @@ $function$;
 -- initialized again in the meantime is not this call's to write.
 --
 -- `log_schema` names the schema of the store's tables, as
--- `jinaga_insert_under_save_lock`'s `lock_schema` does. The functions run with
--- their caller's privileges.
+-- `jinaga_insert_under_save_lock`'s `lock_schema` does. Each function puts it
+-- alone on the search path for the call, and names the tables unqualified, so
+-- its queries are planned once per connection and the plans kept, as the
+-- named statements they replace were: a plan is remade only when the search
+-- path differs from the one it was made under. The caller's search path is
+-- put back before the function returns. The parameters are read by position,
+-- `$1` to `$4`, because some share a name with a column. The functions run
+-- with their caller's privileges.
 --
 
 -- Append tuples to logs at the positions after their watermarks, and move the
@@ -446,8 +452,10 @@ $function$;
 -- row the insert can meet, and it takes the position and stays removed.
 -- Returns the number of fresh tuples.
 --
--- Sequential scans, hash joins and merge joins are off for the call, so that
--- the insert probes the unique indexes whatever the size of the tables.
+-- Sequential scans, hash joins and merge joins are off for the call. A plan
+-- made while the log tables are nearly empty would otherwise scan them whole,
+-- and a connection keeps the plan it makes; with these settings the plan
+-- probes the unique indexes whatever the size of the tables.
 CREATE OR REPLACE FUNCTION public.jinaga_feed_log_append(
     log_schema text,
     instance_ids integer[],
@@ -460,49 +468,47 @@ SET enable_hashjoin = off
 SET enable_mergejoin = off
 AS $function$
 DECLARE
+    caller_path text := current_setting('search_path');
     locked integer[];
     fresh_count bigint;
     inserted_count bigint;
 BEGIN
-    EXECUTE format(
-        'SELECT coalesce(array_agg(instance_id), ''{}'') FROM ('
-        '    SELECT instance_id FROM %I.feed_log_instance'
-        '    WHERE instance_id = ANY($1) AND state <> ''evicted'''
-        '    ORDER BY instance_id FOR UPDATE) AS l',
-        log_schema)
-        INTO locked USING instance_ids;
-    EXECUTE format(
-        'WITH x AS ('
-        '    SELECT DISTINCT ON (instance_id, hashes) instance_id, ordinal, hashes, fact_bookmark'
-        '    FROM jsonb_to_recordset($2) AS x(instance_id integer, ordinal integer, hashes text[], fact_bookmark integer[])'
-        '    WHERE instance_id = ANY($1)'
-        '    ORDER BY instance_id, hashes, ordinal),'
-        ' fresh AS ('
-        '    SELECT x.instance_id, i.generation, x.hashes, x.fact_bookmark,'
-        '        i.watermark + row_number() OVER (PARTITION BY x.instance_id ORDER BY x.ordinal) AS position'
-        '    FROM x JOIN %1$I.feed_log_instance i ON i.instance_id = x.instance_id'
-        '    WHERE NOT EXISTS (SELECT 1 FROM %1$I.feed_log_tuple t'
-        '        WHERE t.instance_id = x.instance_id AND t.hashes = x.hashes AND t.position IS NOT NULL)),'
-        ' inserted AS ('
-        '    INSERT INTO %1$I.feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark)'
-        '    SELECT instance_id, generation, position, hashes, fact_bookmark FROM fresh'
-        '    ORDER BY instance_id, hashes'
-        '    ON CONFLICT (instance_id, hashes) DO UPDATE SET position = EXCLUDED.position'
-        '    WHERE t.position IS NULL'
-        '    RETURNING t.instance_id),'
-        ' counted AS (SELECT instance_id, count(*) AS n FROM inserted GROUP BY instance_id),'
-        ' moved AS ('
-        '    UPDATE %1$I.feed_log_instance i SET watermark = i.watermark + c.n'
-        '    FROM counted c WHERE i.instance_id = c.instance_id)'
-        ' SELECT (SELECT count(*) FROM fresh), (SELECT coalesce(sum(n), 0) FROM counted)',
-        log_schema)
-        INTO fresh_count, inserted_count USING locked, tuples;
+    PERFORM set_config('search_path', quote_ident($1), true);
+    SELECT coalesce(array_agg(l.instance_id), '{}') INTO locked FROM (
+        SELECT i.instance_id FROM feed_log_instance i
+        WHERE i.instance_id = ANY($2) AND i.state <> 'evicted'
+        ORDER BY i.instance_id FOR UPDATE) AS l;
+    WITH x AS (
+        SELECT DISTINCT ON (r.instance_id, r.hashes) r.instance_id, r.ordinal, r.hashes, r.fact_bookmark
+        FROM jsonb_to_recordset($3) AS r(instance_id integer, ordinal integer, hashes text[], fact_bookmark integer[])
+        WHERE r.instance_id = ANY(locked)
+        ORDER BY r.instance_id, r.hashes, r.ordinal),
+    fresh AS (
+        SELECT x.instance_id, i.generation, x.hashes, x.fact_bookmark,
+            i.watermark + row_number() OVER (PARTITION BY x.instance_id ORDER BY x.ordinal) AS position
+        FROM x JOIN feed_log_instance i ON i.instance_id = x.instance_id
+        WHERE NOT EXISTS (SELECT 1 FROM feed_log_tuple t
+            WHERE t.instance_id = x.instance_id AND t.hashes = x.hashes AND t.position IS NOT NULL)),
+    inserted AS (
+        INSERT INTO feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark)
+        SELECT f.instance_id, f.generation, f.position, f.hashes, f.fact_bookmark FROM fresh f
+        ORDER BY f.instance_id, f.hashes
+        ON CONFLICT (instance_id, hashes) DO UPDATE SET position = EXCLUDED.position
+        WHERE t.position IS NULL
+        RETURNING t.instance_id),
+    counted AS (SELECT ins.instance_id, count(*) AS n FROM inserted ins GROUP BY ins.instance_id),
+    moved AS (
+        UPDATE feed_log_instance i SET watermark = i.watermark + c.n
+        FROM counted c WHERE i.instance_id = c.instance_id)
+    SELECT (SELECT count(*) FROM fresh), (SELECT coalesce(sum(c.n), 0) FROM counted c)
+    INTO fresh_count, inserted_count;
     IF inserted_count <> fresh_count THEN
         -- Only a positioned row could have refused a fresh tuple, and the
         -- locks rule that out. Roll back rather than leave a hole below the
         -- watermark.
         RAISE EXCEPTION 'The feed log inserted % of % fresh tuples.', inserted_count, fresh_count;
     END IF;
+    PERFORM set_config('search_path', caller_path, true);
     RETURN fresh_count;
 END
 $function$;
@@ -520,27 +526,24 @@ LANGUAGE plpgsql
 VOLATILE
 AS $function$
 DECLARE
+    caller_path text := current_setting('search_path');
     locked integer[];
     removed_count bigint;
 BEGIN
-    EXECUTE format(
-        'SELECT coalesce(array_agg(instance_id), ''{}'') FROM ('
-        '    SELECT instance_id FROM %I.feed_log_instance'
-        '    WHERE instance_id = ANY($1) AND state <> ''evicted'''
-        '    ORDER BY instance_id FOR UPDATE) AS l',
-        log_schema)
-        INTO locked USING instance_ids;
-    EXECUTE format(
-        'INSERT INTO %1$I.feed_log_tuple (instance_id, generation, position, hashes, fact_bookmark, removed)'
-        ' SELECT x.instance_id, i.generation, NULL, x.hashes, x.fact_bookmark, true'
-        ' FROM jsonb_to_recordset($2) AS x(instance_id integer, hashes text[], fact_bookmark integer[])'
-        ' JOIN %1$I.feed_log_instance i ON i.instance_id = x.instance_id'
-        ' WHERE x.instance_id = ANY($1)'
-        ' ORDER BY x.instance_id, x.hashes'
-        ' ON CONFLICT (instance_id, hashes) DO UPDATE SET removed = true',
-        log_schema)
-        USING locked, tuples;
+    PERFORM set_config('search_path', quote_ident($1), true);
+    SELECT coalesce(array_agg(l.instance_id), '{}') INTO locked FROM (
+        SELECT i.instance_id FROM feed_log_instance i
+        WHERE i.instance_id = ANY($2) AND i.state <> 'evicted'
+        ORDER BY i.instance_id FOR UPDATE) AS l;
+    INSERT INTO feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark, removed)
+    SELECT r.instance_id, i.generation, NULL, r.hashes, r.fact_bookmark, true
+    FROM jsonb_to_recordset($3) AS r(instance_id integer, hashes text[], fact_bookmark integer[])
+    JOIN feed_log_instance i ON i.instance_id = r.instance_id
+    WHERE r.instance_id = ANY(locked)
+    ORDER BY r.instance_id, r.hashes
+    ON CONFLICT (instance_id, hashes) DO UPDATE SET removed = true;
     GET DIAGNOSTICS removed_count = ROW_COUNT;
+    PERFORM set_config('search_path', caller_path, true);
     RETURN removed_count;
 END
 $function$;
@@ -564,30 +567,29 @@ RETURNS TABLE (instance_id integer, specification text)
 LANGUAGE plpgsql
 VOLATILE
 AS $function$
+#variable_conflict use_column
 DECLARE
+    caller_path text := current_setting('search_path');
     locked integer[];
 BEGIN
-    EXECUTE format(
-        'SELECT coalesce(array_agg(instance_id), ''{}'') FROM ('
-        '    SELECT instance_id FROM %I.feed_log_instance'
-        '    WHERE (($1::integer[] IS NULL OR instance_id = ANY($1))'
-        '        AND ($2::text[] IS NULL OR fact_types && $2)'
-        '        AND state <> ''evicted'')'
-        '        OR instance_id = ANY($3)'
-        '    ORDER BY instance_id FOR UPDATE) AS l',
-        log_schema)
-        INTO locked USING instance_ids, fact_types, also_ids;
-    RETURN QUERY EXECUTE format(
-        'WITH live AS ('
-        '    SELECT instance_id, specification FROM %1$I.feed_log_instance'
-        '    WHERE instance_id = ANY($1) AND state <> ''evicted''),'
-        ' marked AS ('
-        '    UPDATE %1$I.feed_log_instance i SET state = ''evicted'''
-        '    FROM live WHERE i.instance_id = live.instance_id),'
-        ' dropped AS ('
-        '    DELETE FROM %1$I.feed_log_tuple WHERE instance_id = ANY($1))'
-        ' SELECT instance_id, specification FROM live',
-        log_schema)
-        USING locked;
+    PERFORM set_config('search_path', quote_ident($1), true);
+    SELECT coalesce(array_agg(l.instance_id), '{}') INTO locked FROM (
+        SELECT i.instance_id FROM feed_log_instance i
+        WHERE (($2 IS NULL OR i.instance_id = ANY($2))
+            AND ($3 IS NULL OR i.fact_types && $3)
+            AND i.state <> 'evicted')
+            OR i.instance_id = ANY($4)
+        ORDER BY i.instance_id FOR UPDATE) AS l;
+    RETURN QUERY
+    WITH live AS (
+        SELECT i.instance_id, i.specification FROM feed_log_instance i
+        WHERE i.instance_id = ANY(locked) AND i.state <> 'evicted'),
+    marked AS (
+        UPDATE feed_log_instance i SET state = 'evicted'
+        FROM live WHERE i.instance_id = live.instance_id),
+    dropped AS (
+        DELETE FROM feed_log_tuple t WHERE t.instance_id = ANY(locked))
+    SELECT live.instance_id, live.specification FROM live;
+    PERFORM set_config('search_path', caller_path, true);
 END
 $function$;
