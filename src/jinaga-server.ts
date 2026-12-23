@@ -170,6 +170,20 @@ export type JinagaServerInstance = {
     factManager: FactManager,
     withSession: (req: Request, callback: ((j: Jinaga) => Promise<void>)) => Promise<void>,
     close: () => Promise<void>,
+    /**
+     * Resolves once the database holds what this server needs, and rejects
+     * with an error naming what it lacks and how to supply it: the functions
+     * `setup.sql` creates, with EXECUTE for the server's role, and, with
+     * `feedLog.enabled`, the feed log's tables as this version writes them.
+     * It reads the catalog and changes nothing.
+     *
+     * Await it before accepting traffic, so that a database that has not run
+     * this version's `setup.sql` and `grant.sql` stops the server at startup.
+     * `create` cannot do it itself, because it returns synchronously and opens
+     * no connection. A server that does not await it fails its first save
+     * with the same error. Without `pgStore` it resolves at once.
+     */
+    ready: () => Promise<void>,
     /** The feed log's controls, when `feedLog.enabled` is set and facts are kept in Postgres. */
     feedLog?: FeedLogController
 };
@@ -249,6 +263,7 @@ export class JinagaServer {
                 return withSession(store, keystore, authorizationRules, purgeConditions, req, callback);
             },
             close,
+            ready: () => innerStore instanceof PostgresStore ? innerStore.ready() : Promise.resolve(),
             ...(innerStore instanceof PostgresStore && innerStore.feedLogController
                 ? { feedLog: innerStore.feedLogController }
                 : {})

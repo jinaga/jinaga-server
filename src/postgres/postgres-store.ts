@@ -53,6 +53,7 @@ import {
 } from "./maps";
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
+import { checkSchema } from "./schema-check";
 import { FeedLogController, PostgresFeedLog } from "./feed-log";
 import { FeedLogTrigger } from "../feeds/feed-log/demand";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
@@ -311,6 +312,7 @@ export class PostgresStore implements Storage {
     private factTypeMap: FactTypeMap = emptyFactTypeMap();
     private roleMap: RoleMap = emptyRoleMap();
     private idOrderValidatedPromise: Promise<boolean> | null = null;
+    private readyPromise: Promise<void> | null = null;
 
     private readonly feedStatements: FeedStatementMode;
     private readonly feedLog: PostgresFeedLog | null;
@@ -357,6 +359,32 @@ export class PostgresStore implements Storage {
     close() {
         return Promise.resolve();
     }
+
+    /**
+     * Resolves once the database holds what this store's statements need, and
+     * rejects with one error naming what it lacks and how to supply it
+     * (`schema-check.ts`): the save function `setup.sql` creates, which this
+     * store's role must be able to EXECUTE, and, for a store that keeps feed
+     * logs, the feed log's tables as this version writes them.
+     *
+     * A host awaits it before it accepts traffic (`JinagaServerInstance.ready`).
+     * Saves, and feed reads of a store with feed logs, await it as well, so a
+     * host that does not still gets this error from its first one rather than
+     * PostgreSQL's own. An answer that the database is ready is kept; a
+     * failure is not, so a database set up after the server started is used
+     * without a restart.
+     */
+    ready(): Promise<void> {
+        if (this.readyPromise === null) {
+            this.readyPromise = this.connectionFactory
+                .with(connection => checkSchema(connection, this.schema, this.feedLog !== null))
+                .catch(reason => {
+                    this.readyPromise = null;
+                    throw reason;
+                });
+        }
+        return this.readyPromise;
+    }
     
     /**
      * Save facts, assigning their ids in commit order.
@@ -400,6 +428,7 @@ export class PostgresStore implements Storage {
             if (facts.some(f => !f.hash || !f.type)) {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
+            await this.ready();
             const { newEnvelopes, recover } = await this.connectionFactory.withThen(async (connection): Promise<{
                 newEnvelopes: FactEnvelope[];
                 factTypes: FactTypeMap;
@@ -724,6 +753,7 @@ export class PostgresStore implements Storage {
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
         if (this.feedLog) {
+            await this.ready();
             const outcome = await this.feedLog.read(feed, start, bookmark);
             if ("served" in outcome) {
                 return outcome.served;
