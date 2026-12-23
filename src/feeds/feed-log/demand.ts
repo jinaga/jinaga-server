@@ -36,16 +36,17 @@
  * read and written rarely, costs almost nothing and is kept until the budget
  * needs its place.
  *
- * The init probe. A backfill appends every tuple of the feed and, for each
- * statement of up to 10,000 rows, walks what the feed's written join order
- * walks; neither depends on what a caught-up read costs, which is bounded
- * whatever the history. So before an instance's first init the store counts
- * its tuples once, with the backfill's join order and no ordering or limit
- * (`recordProbe`): N tuples, in a statement that took T ms. The init then costs
+ * The init probe. A backfill appends every tuple of the feed and, in one
+ * statement, walks what the feed's written join order walks; neither depends
+ * on what a caught-up read costs, which is bounded whatever the history. So
+ * before an instance's first init the store counts its tuples once, with the
+ * backfill's join order and no ordering or limit (`recordProbe`): N tuples,
+ * in a statement that took T ms, the walk the backfill's statement makes.
+ * The init then costs
  *
- *     initCostMs + initTupleMs · N + initScanRatio · T · (⌊N / 10 000⌋ + 1)
+ *     initCostMs + initTupleMs · N + initScanRatio · T
  *
- * (integration-test/load/RESULTS.md, "Feed-log setup cost"). The probe runs
+ * (integration-test/load/RESULTS.md, "Backfill in one pass"). The probe runs
  * once per instance, when net first exceeds `initCostMs`, the least an init
  * can cost, and its result is kept with the instance's counts. It costs T,
  * which is at most what the init's walk costs: a few percent of the init of
@@ -75,7 +76,7 @@ export interface FeedLogTrigger {
     initCostMs: number;
     /** What an init costs per tuple it backfills. */
     initTupleMs: number;
-    /** What an init's walk of the feed costs, per statement of the backfill, as a multiple of the probe's count. */
+    /** What an init's walk of the feed costs, as a multiple of what the probe's count of it took. */
     initScanRatio: number;
     /** The longest the init probe's count may run. */
     probeTimeoutMs: number;
@@ -99,8 +100,8 @@ export type FeedLogMode = "auto" | "log" | "fallback";
 /** Measured on this branch (integration-test/load/RESULTS.md); connection milliseconds. */
 export const defaultTrigger: FeedLogTrigger = {
     horizonMs: 21_600_000,
-    initCostMs: 6,
-    initTupleMs: 0.023,
+    initCostMs: 4,
+    initTupleMs: 0.021,
     initScanRatio: 1.1,
     probeTimeoutMs: 5_000,
     readSavingMs: 0.5,
@@ -113,9 +114,6 @@ export const defaultTrigger: FeedLogTrigger = {
 
 /** Weight of a new observation in an instance's running estimate of a read's cost. */
 const estimateWeight = 0.3;
-
-/** Rows per statement of a backfill (`backfillPage` in `postgres/feed-log.ts`). */
-export const backfillRows = 10000;
 
 /**
  * What the init probe found: the feed's tuples and the connection time their
@@ -288,8 +286,7 @@ export class DemandTracker {
         if ("exceededMs" in d.probe) {
             return t.initCostMs + t.initScanRatio * d.probe.exceededMs;
         }
-        const statements = Math.floor(d.probe.tuples / backfillRows) + 1;
-        return t.initCostMs + t.initTupleMs * d.probe.tuples + t.initScanRatio * d.probe.ms * statements;
+        return t.initCostMs + t.initTupleMs * d.probe.tuples + t.initScanRatio * d.probe.ms;
     }
 
     /** Whether the instance's init cost has been measured or probed. */

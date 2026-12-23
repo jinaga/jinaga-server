@@ -1,0 +1,32 @@
+Sort (actual time=152.654..154.715 rows=45033 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 7869kB
+  Buffers: shared hit=365183
+  ->  Nested Loop Anti Join (actual time=0.073..137.045 rows=45033 loops=1)
+        Buffers: shared hit=365183
+        ->  Nested Loop (actual time=0.062..77.150 rows=50000 loops=1)
+              Buffers: shared hit=200280
+              ->  Nested Loop (actual time=0.050..9.561 rows=50000 loops=1)
+                    Buffers: shared hit=280
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.035..0.037 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.011..5.158 rows=50000 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2))
+                          Heap Fetches: 0
+                          Buffers: shared hit=275
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=50000)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Buffers: shared hit=200000
+        ->  Nested Loop (actual time=0.001..0.001 rows=0 loops=50000)
+              Buffers: shared hit=164903
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=0 loops=50000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 7))
+                    Heap Fetches: 0
+                    Buffers: shared hit=150001
+              ->  Index Only Scan using fact_pkey on fact f3 (actual time=0.001..0.001 rows=1 loops=4967)
+                    Index Cond: (fact_id = e2.successor_fact_id)
+                    Heap Fetches: 0
+                    Buffers: shared hit=14902
+Planning Time: 0.356 ms
+Execution Time: 156.405 ms

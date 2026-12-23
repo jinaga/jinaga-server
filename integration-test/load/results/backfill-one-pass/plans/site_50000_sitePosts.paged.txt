@@ -1,0 +1,170 @@
+Limit (actual time=131.639..132.858 rows=10000 loops=1)
+  Buffers: shared hit=200280
+  ->  Sort (actual time=131.636..132.175 rows=10000 loops=1)
+        Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+        Sort Method: top-N heapsort  Memory: 3347kB
+        Buffers: shared hit=200280
+        ->  Nested Loop (actual time=0.062..84.552 rows=50000 loops=1)
+              Buffers: shared hit=200280
+              ->  Nested Loop (actual time=0.046..9.366 rows=50000 loops=1)
+                    Buffers: shared hit=280
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.031..0.032 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.011..5.228 rows=50000 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2))
+                          Heap Fetches: 0
+                          Buffers: shared hit=275
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=50000)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Filter: (sort(ARRAY[fact_id], 'desc'::text) > '{}'::integer[])
+                    Buffers: shared hit=200000
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.514 ms
+Execution Time: 133.283 ms
+
+-- next statement --
+
+Limit (actual time=110.439..111.661 rows=10000 loops=1)
+  Buffers: shared hit=160232
+  ->  Sort (actual time=110.437..110.965 rows=10000 loops=1)
+        Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+        Sort Method: top-N heapsort  Memory: 3347kB
+        Buffers: shared hit=160232
+        ->  Nested Loop (actual time=0.055..66.191 rows=40000 loops=1)
+              Buffers: shared hit=160232
+              ->  Nested Loop (actual time=0.037..7.288 rows=40001 loops=1)
+                    Buffers: shared hit=228
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.024..0.026 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.009..4.107 rows=40001 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2) AND (successor_fact_id >= 196367))
+                          Heap Fetches: 0
+                          Buffers: shared hit=223
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=40001)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Filter: (sort(ARRAY[fact_id], 'desc'::text) > '{196367}'::integer[])
+                    Rows Removed by Filter: 0
+                    Buffers: shared hit=160004
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.431 ms
+Execution Time: 112.068 ms
+
+-- next statement --
+
+Limit (actual time=98.468..99.963 rows=10000 loops=1)
+  Buffers: shared hit=120179
+  ->  Sort (actual time=98.466..99.065 rows=10000 loops=1)
+        Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+        Sort Method: top-N heapsort  Memory: 3347kB
+        Buffers: shared hit=120179
+        ->  Nested Loop (actual time=0.052..53.196 rows=30000 loops=1)
+              Buffers: shared hit=120179
+              ->  Nested Loop (actual time=0.036..5.710 rows=30001 loops=1)
+                    Buffers: shared hit=175
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.021..0.023 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.012..3.271 rows=30001 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2) AND (successor_fact_id >= 292080))
+                          Heap Fetches: 0
+                          Buffers: shared hit=170
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=30001)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Filter: (sort(ARRAY[fact_id], 'desc'::text) > '{292080}'::integer[])
+                    Rows Removed by Filter: 0
+                    Buffers: shared hit=120004
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.434 ms
+Execution Time: 100.427 ms
+
+-- next statement --
+
+Limit (actual time=38.173..39.479 rows=10000 loops=1)
+  Buffers: shared hit=80123
+  ->  Sort (actual time=38.171..38.797 rows=10000 loops=1)
+        Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+        Sort Method: quicksort  Memory: 5925kB
+        Buffers: shared hit=80123
+        ->  Nested Loop (actual time=0.053..33.037 rows=20000 loops=1)
+              Buffers: shared hit=80123
+              ->  Nested Loop (actual time=0.037..3.739 rows=20001 loops=1)
+                    Buffers: shared hit=119
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.024..0.026 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.010..2.095 rows=20001 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2) AND (successor_fact_id >= 388502))
+                          Heap Fetches: 0
+                          Buffers: shared hit=114
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=20001)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Filter: (sort(ARRAY[fact_id], 'desc'::text) > '{388502}'::integer[])
+                    Rows Removed by Filter: 0
+                    Buffers: shared hit=80004
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.432 ms
+Execution Time: 39.907 ms
+
+-- next statement --
+
+Limit (actual time=26.354..27.584 rows=10000 loops=1)
+  Buffers: shared hit=40068
+  ->  Sort (actual time=26.351..26.910 rows=10000 loops=1)
+        Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+        Sort Method: quicksort  Memory: 2963kB
+        Buffers: shared hit=40068
+        ->  Nested Loop (actual time=0.071..22.160 rows=10000 loops=1)
+              Buffers: shared hit=40068
+              ->  Nested Loop (actual time=0.051..2.184 rows=10001 loops=1)
+                    Buffers: shared hit=64
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.029..0.030 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.018..1.292 rows=10001 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2) AND (successor_fact_id >= 484640))
+                          Heap Fetches: 0
+                          Buffers: shared hit=59
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.002..0.002 rows=1 loops=10001)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Filter: (sort(ARRAY[fact_id], 'desc'::text) > '{484640}'::integer[])
+                    Rows Removed by Filter: 0
+                    Buffers: shared hit=40004
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.540 ms
+Execution Time: 28.005 ms
+
+-- next statement --
+
+Limit (actual time=0.043..0.044 rows=0 loops=1)
+  Buffers: shared hit=13
+  ->  Sort (actual time=0.042..0.043 rows=0 loops=1)
+        Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=13
+        ->  Nested Loop (actual time=0.039..0.039 rows=0 loops=1)
+              Buffers: shared hit=13
+              ->  Nested Loop (actual time=0.030..0.031 rows=1 loops=1)
+                    Buffers: shared hit=9
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.015..0.015 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'Ytr/VEdS6z+AVWOvv4voz/QROj1rODIIS0wXHTRSuV+Ksl6gXelPprkFl8eW8Pde1kZmhVgZ1O/gXcRO0N1YEA=='::text) AND (fact_type_id = 2))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.013..0.013 rows=1 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2) AND (successor_fact_id >= 582433))
+                          Heap Fetches: 0
+                          Buffers: shared hit=4
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.007..0.007 rows=0 loops=1)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Filter: (sort(ARRAY[fact_id], 'desc'::text) > '{582433}'::integer[])
+                    Rows Removed by Filter: 1
+                    Buffers: shared hit=4
+Planning:
+  Buffers: shared hit=36
+Planning Time: 0.290 ms
+Execution Time: 0.066 ms

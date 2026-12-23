@@ -50,6 +50,16 @@ the watermark cache answers, but at about **r ≥ 0.4–0.7 w** (was 0.04–0.12
 and only once its reads repay an init that still grows with the history. See
 [Completions feed empty read](#completions-feed-empty-read-2026-12-23).
 
+**Backfill in one pass (2026-12-23).** A feed log's backfill reads the feed
+in one statement inside its snapshot instead of one per 10,000 rows, which
+re-walked the whole history each time for a feed bounded past its first
+join. A 100,000-item queue's completions init takes 2.3 s of connection time
+instead of 5.5 (its snapshot 0.57 s instead of 3.7), with the same tuples in
+the same order and the same peak memory. The trigger's estimate is now 4 +
+0.021·N + 1.1·T ms, and a queue's completions log pays from about 1.2, 5.6
+and 11 five-minute workers at 10,000, 50,000 and 100,000 items (was 1.5, 11
+and 28). See [Backfill in one pass](#backfill-in-one-pass-2026-12-23).
+
 **Superseded in part (2026-12-22):** the read-rate window recommended below is
 replaced by a trigger on the observed connection time of each instance's
 reads, and a logged instance answers a caught-up read with no database
@@ -2885,7 +2895,7 @@ the feed's transaction):
 | 10,000 | completions | caught up, empty | 31.02 → 1.67 | 30.68 → 1.51 | 2 → 2 | 29.05 → 0.93 | 28.125 → 0.102 | 70,061 → 21 |
 | 10,000 | open | caught up, empty | 1.27 → 1.19 | 1.14 → 1.05 | 2 → 2 | 0.59 → 0.54 | 0.073 → 0.069 | 17 → 17 |
 | 50,000 | completions | caught up, empty | 107.58 → 1.72 | 107.27 → 1.57 | 2 → 2 | 105.62 → 0.91 | 104.835 → 0.106 | 350,268 → 21 |
-| 50,000 | completions | new reader, all 1,002 pages | 81,908.76 → 82,549.17 | 81,726.84 → 82,337.94 | 1,002 → 1,002 | 80,555.00 → 81,140.00 | 80,359.772 → 80,882.197 | 225,586,769 → 224,539,728 |
+| 50,000 | completions | new reader, all 501 pages | 81,908.76 → 82,549.17 | 81,726.84 → 82,337.94 | 1,002 → 1,002 | 80,555.00 → 81,140.00 | 80,359.772 → 80,882.197 | 225,586,769 → 224,539,728 |
 | 50,000 | open | caught up, empty | 1.36 → 1.07 | 1.22 → 0.96 | 2 → 2 | 0.65 → 0.50 | 0.077 → 0.060 | 17 → 17 |
 
 The completions feed's caught-up read now costs what the open feed's does,
@@ -2893,9 +2903,9 @@ at every history: 21 buffers (4 for the high-water mark, 12–17 for the
 statement), about 1.5–2.2 ms of connection hold and 0.9–1.05 ms of
 Postgres CPU, most of it round trips (statement time 0.10–0.12 ms). One
 more statement per read (8 against 7: the planner settings). Reads from the
-empty bookmark and a new reader's catch-up are unchanged (75–82 s for
-1,002 pages at 50,000 items): each page's bookmark is far behind the head,
-so it keeps the written order, which walks the history.
+empty bookmark and a new reader's catch-up are unchanged (80–85 s for
+501 pages, 1,002 checkouts, at 50,000 items): each page's bookmark is far
+behind the head, so it keeps the written order, which walks the history.
 
 ### Workers polling queues
 
@@ -3041,7 +3051,8 @@ the estimate. (The one-worker rows were not rerun.)
   in the gap it stayed under 0.4 ms at 10,000.
 - **A new reader still walks the history on every page.** Catching up on
   the completions feed of a 50,000-item queue through the fallback still
-  takes 1,002 pages and 82 s: each page's bookmark is far from the head.
+  takes 501 pages (1,002 checkouts) and 82 s: each page's bookmark is far
+  from the head.
   Bounding those pages needs an index that orders a queue's items by their
   completion, or the log.
 - **Only one carrier, ids validated.** A database whose
@@ -3334,7 +3345,8 @@ re-init is priced at what the last init held.
   backfill re-walks a feed whose bookmark bound is past its first join: at
   100,000 items 11 walks take 4.1 s of a 6.1 s init. A cursor over one
   statement in the same snapshot would walk once; not changed here, so the
-  estimate keeps the statement count.
+  estimate keeps the statement count. *Done since:* [Backfill in one
+  pass](#backfill-in-one-pass-2026-12-23).
 - **The probe is paid once per instance, used or not.** It is the same walk
   as one backfill statement, so it costs most of the init of a feed that
   walks a long history to append little (80% for a finished 100,000-item
@@ -3348,3 +3360,257 @@ re-init is priced at what the last init held.
 - **The trigger rows are single runs** after 1.5 compressed horizons; the
   disagreement above is a counts-not-settled effect, not rerun with a longer
   settle. The one-worker, hourly and rate-sweep scenarios were not rerun.
+
+## Backfill in one pass (2026-12-23)
+
+[Feed-log setup cost](#feed-log-setup-cost-2026-12-23) found a backfill
+walking the feed once per 10,000-row statement: the completions feed's
+bookmark bound sits on its last join, so each statement walked every item
+of the queue, and at 100,000 items 11 walks took 4.1 s of a 6.1 s init. The
+backfill now reads the feed in one statement, in the same snapshot, and the
+trigger's estimate drops the statement count. Code at this section's commit,
+against a worktree of c18ee6b; raw rows in `results/backfill-one-pass/`.
+
+### The change
+
+- **`sqlFromFeed` writes `backfill`** (`specification-sql.ts`): the feed's
+  joins and conditions in their written order, `ORDER BY bookmark`, with no
+  bookmark filter and no limit, beside `count`, which is the same `FROM` and
+  `WHERE` with nothing selected but the count. The first statement of the
+  paged loop differed from it only by `sort(...) > '{}'` and `LIMIT`, and
+  that filter holds of every tuple (a tuple has at least one fact, and a
+  non-empty array sorts after the empty one), so there is no bookmark
+  predicate at all and no UNION form: the branches of the bookmark bound are
+  written only for a non-empty bookmark.
+- **`initialize`** (`feed-log.ts`) runs it once inside the `REPEATABLE READ
+  READ ONLY` snapshot, after one `set_config` statement for the join order
+  (it sent two `SET LOCAL`s), and maps the rows to tuples. Steps 1, 3 and 4
+  are unchanged: the instance row commits before the snapshot, the whole
+  backfill goes to one `jinaga_feed_log_append` call, deduplicated under
+  the instance lock, and only then is the instance marked ready.
+  `lastInit.pages` counts the snapshot's statements: 1, or 0 for a feed that
+  names a type the store has never seen.
+- **Why not a cursor.** Paging never bounded memory: the loop already held
+  every tuple in one array until the append. A cursor in the same snapshot
+  would also walk once, but would plan for its first 10% of rows
+  (`cursor_tuple_fraction`) and add a round trip per 10,000 rows, for no
+  memory saved while the append takes the whole backfill in one call. Peak
+  memory, below, did not change.
+- **Planner settings.** Only the join order is pinned. With the given pinned
+  by hash the planner prices every join at a row or two, so without a limit
+  it still chose nested index probes at every size; the same statement with
+  hash joins, merge joins and JIT off (as reads newest first run) gave
+  identical plans and buffers. The sort spills past `work_mem` (16 MB) at
+  100,000 tuples: an external merge of 21 MB, 13 ms of temp I/O.
+
+### Plans, paged → one statement
+
+`backfill-plans.ts`: per case of `init-cost.ts` (35 instances; one seed
+site), the paged loop under the backfill's settings, then `backfill` with and
+without the pinned methods, each under `EXPLAIN (ANALYZE, BUFFERS)` in its
+own snapshot on a prewarmed copy of `loadtest_initcost`, and the rows of each
+compared. `plans/` holds the text plans of every case of 10,000 or more.
+
+| feed | tuples | statements | shared buffers | statement ms |
+|---|---|---|---|---|
+| queue completions, 10,000 items | 10,000 | 2 → 1 | 180,108 → 110,052 | 119 → 58 |
+| queue completions, 50,000 | 50,000 | 6 → 1 | 2,701,730 → 550,285 | 1,228 → 242 |
+| queue completions, 100,000 | 100,000 | 11 → 1 | **9,906,398 → 1,100,578** | **4,474 → 572** |
+| queue open (all done), 100,000 | 0 | 1 → 1 | 1,000,579 → 1,000,579 | 372 → 347 |
+| queue open (all open), 50,000 | 50,000 | 6 → 1 | 1,050,899 → 350,288 | 591 → 150 |
+| sitePosts, 50,000 posts | 50,000 | 6 → 1 | 600,895 → 200,280 | 413 → 96 |
+| siteLivePosts live, 50,000 | 45,033 | 5 → 1 | 1,016,690 → 365,183 | 583 → 242 |
+| siteLivePosts deletions, 50,000 | 4,967 | 1 → 1 | 370,149 → 370,149 | 137 → 138 |
+| postComments, 10,000 | 10,000 | 2 → 1 | 40,073 → 40,060 | 29 → 30 |
+
+- **One walk.** The one statement touches what the paged loop's first
+  statement touched: 11 buffers per completed item (4 for the item's fact,
+  3 for its completion's edge, 4 for the completion's fact) and 4 per post,
+  plus the given. At 100,000 items that is a ninth of the paged loop's buffers.
+- **Nested loops only, no sequential scan, no JIT,** in all 54 statements,
+  pinned or not.
+- **Same rows, same order,** for every case: all 27 feeds with a statement,
+  both variants, compared tuple by tuple against the paged loop (`plans.csv`,
+  column `same`), negative feeds (`NOT EXISTS`) and deletions feeds among
+  them; the integration test below adds a two-output feed. No feed form had
+  to keep the paged loop.
+
+### What an init costs now
+
+`init-cost.ts` unchanged, 210 inits per checkout (35 instances, 3
+repetitions, idle and beside 4 blog readers), head and then the c18ee6b
+worktree in the same session; `init.sh`, `fit.py` → `ana-init.md`.
+
+| feed (idle, means of 3) | tuples | statements | connection ms | snapshot | append |
+|---|---|---|---|---|---|
+| queue completions, 1,000 | 1,000 | 1 → 1 | 40.4 → 31.5 | 17.7 → 13.2 | 19.8 → 15.7 |
+| queue completions, 10,000 | 10,000 | 2 → 1 | 268 → 225 | 113 → 72.5 | 152 → 150 |
+| queue completions, 50,000 | 50,000 | 6 → 1 | 2,002 → 1,129 | 1,121 → 279 | 878 → 847 |
+| queue completions, 100,000 | 100,000 | 11 → 1 | **5,502 → 2,348** | **3,736 → 565** | 1,762 → 1,778 |
+| queue open (all done), 100,000 | 0 | 1 → 1 | 294 → 274 | 291 → 270 | 0 |
+| queue open (all open), 50,000 | 50,000 | 6 → 1 | 1,546 → 1,148 | 568 → 185 | 976 → 960 |
+| sitePosts, 50,000 posts | 50,000 | 6 → 1 | 1,407 → 1,107 | 442 → 134 | 962 → 970 |
+| siteLivePosts live, 50,000 | 45,033 | 5 → 1 | 1,449 → 1,066 | 558 → 182 | 888 → 881 |
+| siteLivePosts deletions, 50,000 | 4,967 | 1 → 1 | 234 → 196 | 159 → 122 | 71.5 → 71.5 |
+| postComments, 10,000 | 10,000 | 2 → 1 | 231 → 213 | 44.9 → 40.3 | 183 → 170 |
+| sitePosts, 3,228 (seed) | 3,228 | 1 → 1 | 71.1 → 71.0 | 15.1 → 14.1 | 53.4 → 54.1 |
+
+Every row, both loads, is in `ana-init.md`.
+
+- **The snapshot is now one walk:** 0.39 + 1.38·T ms, T the probe's count
+  of the same walk (T alone, with N beside it: 0.73 + 1.10·T + 0.0023·N, the
+  N term the rows' hashes). At 100,000 completions it fell 6.6×, and the
+  init 2.3× (2.4× under read load, 5,987 → 2,463).
+- **The append is now the larger part** wherever the feed appends what it
+  walks: 1.2 + 0.0171·N ms, three quarters of the 100,000-item init. It is
+  unchanged.
+- **Feeds that fit one statement are unchanged** within the spread
+  (±15%; the noisiest are inits under 15 ms, which also moved before).
+
+### The estimate, refitted
+
+On the 210 one-statement inits, weighted by 1/cost: connection ms ≈ 4.15 +
+0.0209·N + 1.098·T. Rounded, the trigger's defaults are now **initCostMs 4,
+initTupleMs 0.021, initScanRatio 1.1**, and the statement count is gone:
+
+    init ≈ 4 + 0.021 · N + 1.1 · T   ms
+
+| estimate | inits | load | median error | worst | within 2× |
+|---|---|---|---|---|---|
+| before: 6 + 0.023·N + 1.1·T·(⌊N/10⁴⌋+1) | paged (c18ee6b) | idle | ×1.13 | ×23.6 under ¹ | 99% |
+| before | paged (c18ee6b) | read load | ×1.15 | ×3.6 under | 98% |
+| before, applied to one-statement inits | one statement | idle | ×1.19 | ×2.3 over (100,000 completions) | 97% |
+| before, applied to one-statement inits | one statement | read load | ×1.27 | ×5.8 under | 93% |
+| **after: 4 + 0.021·N + 1.1·T** | one statement | idle | **×1.08** | ×2.2 under | **99%** |
+| **after** | one statement | read load | **×1.10** | ×7.6 under ² | **96%** |
+
+¹ A 6-tuple init that took 64 ms once (its other two took 5 ms). ² A 3-tuple
+init that took 25 ms once under load; its estimate is 7 ms. The misses
+beyond 2× are all inits under 30 ms, in their fixed part. The old estimate
+overstates a one-statement init by up to 2.3×, at 100,000 items.
+
+### The decision, remeasured
+
+`decision.sh`: the cells of [The decision,
+remeasured](#the-decision-remeasured) (two all-completed queues per run,
+workers polling both feeds every 5 minutes compressed 150×, a producer at 1
+item per hour per queue, 30 s measured; the fallback, the log forced with the
+cache, and the cost trigger with the cache after 200 s of settling) at
+10,000, 50,000 and 100,000 items and 1, 5, 20 and 50 workers, one run each,
+on a queue template with two queues of each size (`queue-seed.sh --sizes
+10000x2,50000x2,100000x2`, database `bfq`). `ana.py` → `ana-decision.md`;
+after the fact as before: a log saves K · 72 · (f − l) − landing writes ·
+1 ms per horizon, against the init measured in the forced run.
+
+| history | workers | feed | fallback read ms | init ms | saved per horizon ms | after the fact | trigger | its estimate |
+|---|---|---|---|---|---|---|---|---|
+| 10,000 | 1 | completions | 4.64 | 344 | 320 | does not pay | not logged † | 258 |
+| 10,000 | 1 | open | 3.92 | 53 | 263 | pays | logged | 98 |
+| 10,000 | 5–50 | both | 3.3–14.6 | 52–419 | 1,110–23,574 | pays | logged | 82–433 |
+| 50,000 | 1 | completions | 4.42 | 1,366 | 305 | does not pay | not logged | 1,313 |
+| 50,000 | 1 | open | 2.78 | 176 | 181 | pays, by 3% | **not logged** | 178 |
+| 50,000 | 5 | completions | 4.65 | 1,560 | 1,602 | pays, by 3% | **not logged** | 1,303 |
+| 50,000 | 5 | open | 2.79 | 204 | 923 | pays | logged | 281 |
+| 50,000 | 20, 50 | both | 2.7–7.3 | 165–1,493 | 3,964–23,304 | pays | logged | 272–1,675 |
+| 100,000 | 1 | completions | 4.25 | 3,199 | 292 | does not pay | not logged | 2,491 |
+| 100,000 | 1 | open | 2.77 | 326 | 180 | does not pay | not logged | 346 |
+| 100,000 | 5 | completions | 3.63 | 2,677 | 1,242 | does not pay | not logged | 2,409 |
+| 100,000 | 5 | open | 3.35 | 322 | 1,133 | pays | logged | 399 |
+| 100,000 | 20, 50 | both | 2.2–10.6 | 280–2,778 | 3,700–15,212 | pays | logged | 355–2,896 |
+
+- **The trigger agrees with the comparison in 22 of 24 feed-cells.** The two
+  it leaves on the fallback that would have paid do so by 3% (181 ms saved
+  against a 176 ms init, 1,602 against 1,560): within one run's spread of
+  f, and on the cautious side.
+- **† At 10,000 items and one worker** the completions feed misses by 7%
+  the other way (320 against 344). The trigger, which prices the init at 258,
+  had not logged it within the run; projected to steady state its net (300)
+  would pass that estimate, so it would log a feed that misses by 7%.
+- **What changed.** A 50,000-item queue's completions feed now pays from
+  between 5 and 20 workers (the init is 1.4–1.6 s, was 2.3–2.7 s); the last
+  campaign's trigger logged it only at 50. At 100,000 items the init is 2.4–3.2 s and the
+  feed pays at 20 workers.
+- **Estimate against the init** in the same cell: 0.75–1.17× for completions
+  and 1.01–2.1× for the open feed, whose small inits carry the fixed part.
+- **Probes** cost 42–77 ms per instance at 10,000 items, 197–283 at 50,000
+  and 267–476 at 100,000, once per instance.
+
+### Revised rule
+
+Log a feed instance when, over the 6 h horizon, its reads save more than
+its init and its landing writes cost:
+
+    Σ_reads (f − l) − 1 ms · W  >  4 + 0.021 · N + 1.1 · T   ms
+
+with f the connection time of a fallback read, l of a log read (0 from the
+cache), W the writes that land in it, N its tuples and T what counting them
+in the backfill's join order takes. T is about 2.5 µs per row the feed walks
+(N_walked: a completed queue's items, 1–2 µs a post), so the right side is
+about 4 + 0.021 · N + 0.003 · N_walked ms, now linear in the history.
+
+For K workers polling every five minutes, each read saving about 3 ms with
+the cache (about K · 216 ms per horizon), a queue's completions feed (N =
+N_walked = items) is logged from about **K ≥ 1.2 at 10,000 items, K ≥ 5.6
+at 50,000 and K ≥ 11 at 100,000** (was 1.5, 11 and 28), and its open feed
+(N = 0) from about 0.2, 0.7 and 1.3 workers. The cells above bracket these:
+one worker does not repay 10,000 items, five do; five are at the edge at
+50,000 and twenty clear it; five do not repay 100,000 and twenty do. The
+horizon, the write cost, the read pricing, the shape term and eviction are
+unchanged.
+
+### Memory
+
+`init-rss.ts`, a fresh process per repetition initializing the
+100,000-item completions feed, RSS sampled every 5 ms:
+
+| checkout | statements | connection ms | RSS before | peak | peak − before |
+|---|---|---|---|---|---|
+| c18ee6b (paged) | 11 | 5,549–6,136 | 168–171 MB | 304–309 MB | 136–137 MB |
+| head (one statement) | 1 | 2,501–2,732 | 170–172 MB | 299–305 MB | 130–133 MB |
+
+The one statement's 100,000 rows arrive as one result where the paged loop
+received ten, but the loop kept every tuple until the append, and the
+append's one call (its JSON and the tuples) is the peak either way.
+
+### Tests
+
+- `integration-test/jinaga-test/feed-log.test.js`, "feed log backfill":
+  - "appends the tuples the paged backfill found, in its order, for every
+    feed form": queues of 9,999, 10,000, 10,001 and 25,000 completed items
+    and one of 20,002 items half completed (both feeds each), and a site of
+    11,112 titled posts, every tenth deleted (its posts, its live posts with
+    titles, a two-output feed with `NOT EXISTS`, and its deletions). Each
+    log's tuples, by position, must equal what the paged loop, run in the
+    test through `sqlFromFeed` with a limit of 10,000, returns. Passes before
+    (c18ee6b's build, where the backfill is that loop) and after.
+  - "walks the feed once to backfill 25,000 tuples": the store runs on the
+    recording pool; the statements its init sent that read the feed must be
+    one, and their buffers (`EXPLAIN (ANALYZE, BUFFERS)` of each, with its
+    recorded parameters) under 1.5 times the count's. **Before** (c18ee6b's
+    build): fails, 3 statements, 2.5 walks. **After**: passes, 1 statement,
+    1.2 walks (the backfill also reads the outputs' hashes). Mutation: the
+    paged loop put back into `initialize` fails it with 3 statements.
+- `test/feeds/feedLogDemandSpec.ts`, "logs a 50,000-item queue's completions
+  for ten workers, since its backfill walks the feed once": the poll model,
+  3 ms reads, a probe of 50,000 tuples in 170 ms: ten workers log it and
+  eight do not. **Before** (c18ee6b, the test alone): fails, ten workers do
+  not log it (estimate 2,278 ms). **After**: passes (1,241 ms). Existing
+  tests follow the new constants: the worked estimate, the probe threshold
+  (one 3 ms read stays under `initCostMs`, two pass it) and the hourly
+  reader's inits (9 and 35 ms).
+- `npm run build`, `npm test`; the whole `integration-test/jinaga-test`
+  suite on a fresh database (42 suites, 342 tests); the feed-log,
+  stream-wake, save-commit-order, schema-check and feed-newest-first suites
+  5 runs in a row (59 tests each).
+
+### Not done
+
+- **The append is now most of a large init** (1.8 s of 2.3 s at 100,000
+  completions): 17 µs per tuple, one `jinaga_feed_log_append` call with the
+  whole backfill. Not changed.
+- **Single runs** for the decision cells, after 1.5 compressed horizons;
+  the two disagreements are within 3%, not rerun.
+- **The blog matrix** was not rerun: its instances of up to a few thousand
+  tuples back fill in one statement either way.
+- **The estimate does not follow growth** (unchanged): a probe's count
+  stands until the instance is initialized.

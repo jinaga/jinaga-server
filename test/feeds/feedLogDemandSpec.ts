@@ -1,4 +1,4 @@
-import { backfillRows, defaultTrigger, DemandTracker, FeedLogTrigger, shapePays } from "../../src/feeds/feed-log/demand";
+import { defaultTrigger, DemandTracker, FeedLogTrigger, shapePays } from "../../src/feeds/feed-log/demand";
 import { feedLogTrigger } from "../../src/feeds/feed-log/config";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../../src/feeds/feed-log/log-bookmark";
 import { parseBookmarkPositions } from "../../src/util/bookmark";
@@ -10,7 +10,7 @@ describe("feed log trigger", () => {
     const t: FeedLogTrigger = defaultTrigger;
     /** The init cost the probe's count of `tuples` in `ms` estimates. */
     const estimate = (tuples: number, ms: number) =>
-        t.initCostMs + t.initTupleMs * tuples + t.initScanRatio * ms * (Math.floor(tuples / backfillRows) + 1);
+        t.initCostMs + t.initTupleMs * tuples + t.initScanRatio * ms;
 
     beforeEach(() => {
         now = 1_000_000;
@@ -53,7 +53,7 @@ describe("feed log trigger", () => {
         // Before an init is measured, its cost is what the probe's count estimates.
         demand.recordProbe("a", 2000, 8);
         const init = estimate(2000, 8);
-        expect(init).toBeCloseTo(6 + 46 + 8.8, 10);
+        expect(init).toBeCloseTo(4 + 42 + 8.8, 10);
         const n = Math.floor(init / (f - t.logReadMs)) + 1;
         for (let i = 1; i < n; i++) {
             demand.recordFallbackRead("a", f);
@@ -163,8 +163,8 @@ describe("feed log trigger", () => {
         // 200 polls; each read costs the fallback 3 ms whatever the queue's
         // history. Priced at 20 such reads, an init looked repaid after about
         // 30 reads, though a backfill of a 50,000-item queue's completions
-        // costs about 2.4 s, more than those reads save in a horizon (about
-        // 0.8 s).
+        // costs about 1.1 s, more than those reads save in a horizon (about
+        // 0.75 s).
         const demand = new DemandTracker(t, clock);
         let logged = false;
         for (let n = 0; n < 200; n++) {
@@ -183,7 +183,7 @@ describe("feed log trigger", () => {
     it("logs a queue polled every five minutes when its empty reads repay its estimated init within a horizon", () => {
         const periodMs = 300_000, polls = 200, f = 3;
         const sum = (1 - Math.exp(-polls * periodMs / t.horizonMs)) / (1 - Math.exp(-periodMs / t.horizonMs));
-        // Tuples and probe ms per history, as measured (RESULTS.md, "Feed-log setup cost").
+        // Tuples and probe ms per history, as measured (RESULTS.md, "Feed-log setup cost" and "Backfill in one pass").
         const histories: [number, number][] = [[100, 2.4], [1000, 9], [10_000, 36], [50_000, 170], [100_000, 300]];
         for (const K of [1, 5, 20, 50]) {
             for (const [tuples, countMs] of histories) {
@@ -191,17 +191,27 @@ describe("feed log trigger", () => {
                 expect([K, tuples, poll(K, f, periodMs, polls, tuples, countMs).initialized]).toEqual([K, tuples, expected]);
             }
         }
-        // At the defaults: five workers log a 10,000-item queue (about 0.3 s
-        // to initialize) and not a 50,000-item one (about 2.4 s); fifty log
+        // At the defaults: five workers log a 10,000-item queue (about 0.25 s
+        // to initialize) and not a 50,000-item one (about 1.2 s); fifty log
         // both.
         expect(poll(5, f, periodMs, polls, 10_000, 36).initialized).toBe(true);
         expect(poll(5, f, periodMs, polls, 50_000, 170).initialized).toBe(false);
         expect(poll(50, f, periodMs, polls, 50_000, 170).initialized).toBe(true);
     });
 
+    it("logs a 50,000-item queue's completions for ten workers, since its backfill walks the feed once", () => {
+        // Each worker's empty read saves about 2.2 ms against the log read
+        // assumed before one is seen, about 150 ms a horizon. The backfill
+        // appends 50,000 tuples and walks the queue's items once: about
+        // 1.2 s. While it walked them once per 10,000 rows (six times), the
+        // estimate was about 2.3 s, and the queue needed 16 workers.
+        expect(poll(10, 3, 300_000, 200, 50_000, 170).initialized).toBe(true);
+        expect(poll(8, 3, 300_000, 200, 50_000, 170).initialized).toBe(false);
+        expect(estimate(50_000, 170)).toBeCloseTo(4 + 1050 + 187, 6);
+    });
+
     it("probes an instance once, when its net saving first exceeds the least an init costs", () => {
         const demand = new DemandTracker(t, clock);
-        demand.recordFallbackRead("p", 3);
         demand.recordFallbackRead("p", 3);
         expect(demand.net("p")).toBeLessThan(t.initCostMs);
         expect(demand.wantsProbe("p")).toBe(false);
@@ -231,8 +241,8 @@ describe("feed log trigger", () => {
 
     it("leaves alone an instance read once an hour unless its init costs no more than a few reads save", () => {
         // Read hourly, about 6.5 reads count within a horizon: 14 ms saved at 3 ms a read.
-        expect(poll(1, 3, 3_600_000, 50, 100, 2.4).initialized).toBe(true);     // init ≈ 11 ms
-        expect(poll(1, 3, 3_600_000, 50, 1000, 9).initialized).toBe(false);     // init ≈ 39 ms
+        expect(poll(1, 3, 3_600_000, 50, 100, 2.4).initialized).toBe(true);     // init ≈ 9 ms
+        expect(poll(1, 3, 3_600_000, 50, 1000, 9).initialized).toBe(false);     // init ≈ 35 ms
         expect(poll(1, 100, 3_600_000, 50, 50_000, 170).initialized).toBe(false);
     });
 

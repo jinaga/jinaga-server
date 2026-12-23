@@ -12,11 +12,11 @@ export interface FeedLogConfig {
     enabled: boolean;
     /** Time constant of the decay, and the time a log must repay its init in. Default 21 600 000 (six hours). */
     horizonMs?: number;
-    /** What an init costs besides its tuples and its walk, and the least it can cost. Default 6. */
+    /** What an init costs besides its tuples and its walk, and the least it can cost. Default 4. */
     initCostMs?: number;
-    /** What an init costs per tuple it backfills. Default 0.023. */
+    /** What an init costs per tuple it backfills. Default 0.021. */
     initTupleMs?: number;
-    /** What an init's walk costs per backfill statement, as a multiple of the init probe's count. Default 1.1. */
+    /** What an init's walk of the feed costs, as a multiple of what the init probe's count of it took. Default 1.1. */
     initScanRatio?: number;
     /** The longest the init probe's count may run. Default 5 000. */
     probeTimeoutMs?: number;

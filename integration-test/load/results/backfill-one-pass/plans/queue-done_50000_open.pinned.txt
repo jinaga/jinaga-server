@@ -1,0 +1,32 @@
+Sort (actual time=178.661..178.664 rows=0 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=500286
+  ->  Nested Loop Anti Join (actual time=178.652..178.655 rows=0 loops=1)
+        Buffers: shared hit=500286
+        ->  Nested Loop (actual time=0.071..78.087 rows=50000 loops=1)
+              Buffers: shared hit=200284
+              ->  Nested Loop (actual time=0.058..9.535 rows=50000 loops=1)
+                    Buffers: shared hit=284
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.038..0.040 rows=1 loops=1)
+                          Index Cond: (((hash)::text = 'A3GJa54Og9WoeebRIMmtjIja/pFyrenLOlclRRCw3SWnk8b3lh7OlP11sxjnISKeaCF0QlK1ZQSe6pC2ljEIMg=='::text) AND (fact_type_id = 7))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.016..5.074 rows=50000 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 8))
+                          Heap Fetches: 0
+                          Buffers: shared hit=279
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=50000)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Buffers: shared hit=200000
+        ->  Nested Loop (actual time=0.002..0.002 rows=1 loops=50000)
+              Buffers: shared hit=300002
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=1 loops=50000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 9))
+                    Heap Fetches: 0
+                    Buffers: shared hit=150001
+              ->  Index Only Scan using fact_pkey on fact f3 (actual time=0.001..0.001 rows=1 loops=50000)
+                    Index Cond: (fact_id = e2.successor_fact_id)
+                    Heap Fetches: 0
+                    Buffers: shared hit=150001
+Planning Time: 0.462 ms
+Execution Time: 178.721 ms

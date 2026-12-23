@@ -1,0 +1,9 @@
+# init-rss.ts --case "queue-done 100000 completions" --reps 3, from each checkout
+# head (one statement)
+queue-done 100000 completions: 100000 tuples, 1 statements, conn 2732.007 ms; rss before 171.9 MB, peak 305.1 MB (+133.2), maxRSS 311.5 MB
+queue-done 100000 completions: 100000 tuples, 1 statements, conn 2500.766 ms; rss before 169.9 MB, peak 299.4 MB (+129.5), maxRSS 306.2 MB
+queue-done 100000 completions: 100000 tuples, 1 statements, conn 2534.738 ms; rss before 172 MB, peak 304.8 MB (+132.8), maxRSS 311.2 MB
+# c18ee6b (paged)
+queue-done 100000 completions: 100000 tuples, 11 statements, conn 5548.766 ms; rss before 171.3 MB, peak 308.4 MB (+137.2), maxRSS 313.7 MB
+queue-done 100000 completions: 100000 tuples, 11 statements, conn 5672.284 ms; rss before 171.4 MB, peak 308.8 MB (+137.4), maxRSS 314.1 MB
+queue-done 100000 completions: 100000 tuples, 11 statements, conn 6136.477 ms; rss before 168.1 MB, peak 303.9 MB (+135.7), maxRSS 310.1 MB

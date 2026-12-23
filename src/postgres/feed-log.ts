@@ -238,8 +238,10 @@ export interface FeedLogStats {
 /**
  * What one initialization cost. Times are milliseconds: `connectionMs` the
  * connection time it held from checkout to release, summed over its
- * checkouts, of which `snapshotMs` is the backfill's snapshot (its `pages`
- * statements of up to 10,000 rows) and `appendMs` the append of its `tuples`.
+ * checkouts, of which `snapshotMs` is the backfill's snapshot and `appendMs`
+ * the append of its `tuples`. `pages` counts the statements that read the
+ * feed in the snapshot: one, or none for a feed that names a type or role the
+ * store has never seen.
  */
 export interface FeedLogInitCost {
     tuples: number;
@@ -406,8 +408,15 @@ interface AppendBatch {
 
 /** The fallback's page size, so a page is the same size on either path. */
 const pageLimit = 100;
-/** Rows per statement while backfilling, all within one snapshot. */
-const backfillPage = 10000;
+/**
+ * The backfill's planner settings, `SET LOCAL` in its snapshot: the join
+ * order the statement is written in, which its probe's count also walks.
+ * With the given pinned by hash the planner prices every join at a row or
+ * two, so it walks the feed by nested index probes from the given with or
+ * without a limit (integration-test/load/RESULTS.md, "Backfill in one pass").
+ */
+const BACKFILL_SETTINGS =
+    "SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true)";
 const unlimited = 2147483647;
 
 export class PostgresFeedLog implements FeedLogController {
@@ -810,7 +819,7 @@ export class PostgresFeedLog implements FeedLogController {
         const factTypes = await this.host.loadFactTypesFromFeed(feed);
         const roleMap = await this.host.loadRolesFromFeed(feed, factTypes);
         const idOrderValidated = await this.host.idOrderValidated();
-        const sql = sqlFromFeed(feed, instance.start, s, "", backfillPage, factTypes, roleMap, idOrderValidated);
+        const sql = sqlFromFeed(feed, instance.start, s, "", unlimited, factTypes, roleMap, idOrderValidated);
         this.counters.probes++;
         if (sql === null) {
             // A type or role the store has never seen: no tuples, nothing to walk.
@@ -970,7 +979,7 @@ export class PostgresFeedLog implements FeedLogController {
         // names a type or role the store has never seen has no statement, and
         // no tuples either, until a fact brings that type in; its log starts
         // empty, with the facts in the order the matches declare them.
-        const probe = sqlFromFeed(feed, instance.start, s, "", backfillPage, factTypes, roleMap, idOrderValidated);
+        const probe = sqlFromFeed(feed, instance.start, s, "", unlimited, factTypes, roleMap, idOrderValidated);
         const labels: LogLabel[] = probe
             ? probe.labels.map((l, i) => ({ name: probe.labelNames[i], type: l.type }))
             : feed.matches.map(m => ({ name: m.unknown.name, type: m.unknown.type }));
@@ -1020,25 +1029,18 @@ export class PostgresFeedLog implements FeedLogController {
                     if (probe === null) {
                         return [];
                     }
-                    await connection.query('SET LOCAL join_collapse_limit = 1');
-                    await connection.query('SET LOCAL from_collapse_limit = 1');
-                    const all: LogTuple[] = [];
-                    let bookmark = "";
-                    while (true) {
-                        const sql = sqlFromFeed(feed, instance.start, s, bookmark, backfillPage, factTypes, roleMap, idOrderValidated)!;
-                        const { rows } = await connection.query(sql.sql, sql.parameters);
-                        cost.pages++;
-                        for (const row of rows) {
-                            all.push({
-                                hashes: sql.labels.map(l => row[`hash${l.index}`]),
-                                factBookmark: row.bookmark
-                            });
-                        }
-                        if (rows.length < backfillPage) {
-                            return all;
-                        }
-                        bookmark = (rows[rows.length - 1].bookmark as number[]).join(".");
-                    }
+                    // One statement, so the snapshot walks the feed once.
+                    // Paging it would bound nothing: every tuple is held
+                    // here until the append. And a statement after the
+                    // first re-walks every row a bookmark bound placed past
+                    // its first join cannot cut (the completions feed's).
+                    await connection.query(BACKFILL_SETTINGS);
+                    const { rows } = await connection.query(probe.backfill.sql, probe.backfill.parameters);
+                    cost.pages++;
+                    return rows.map((row): LogTuple => ({
+                        hashes: probe.labels.map(l => row[`hash${l.index}`]),
+                        factBookmark: row.bookmark
+                    }));
                 }
                 finally {
                     await connection.query('COMMIT');

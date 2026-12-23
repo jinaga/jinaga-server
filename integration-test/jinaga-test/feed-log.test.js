@@ -1508,3 +1508,188 @@ describe("feed log for workers polling a queue", () => {
         return new PostgresStore(p, "public", "named");
     }
 });
+
+describe("feed log backfill", () => {
+    const { recordingPool } = require('./test-helpers');
+    const { sqlFromFeed } = require('./jinaga-server/dist/postgres/specification-sql');
+
+    // Open items of a queue, as the load study models it: two feeds, the
+    // completions (the bookmark bound past its first join) and the items
+    // with the !E.
+    const queueFeeds = buildFeeds(parse(`(site: ${siteType}) {
+        post: ${postType} [
+            post->site: ${siteType} = site
+            !E { d: ${deletedType} [ d->post: ${postType} = post ] }
+        ]
+    } => post`));
+    const openFeed = queueFeeds.find(feed =>
+        feed.matches.some(match => match.conditions.some(c => c.type === "existential")));
+    const completionsFeed = queueFeeds.find(feed => feed !== openFeed);
+    const [sitePostsFeed] = buildFeeds(parse(`(site: ${siteType}) {
+        post: ${postType} [ post->site: ${siteType} = site ]
+    } => post`));
+    const deletionsFeed = feeds.find(feed => feed !== excludingFeed);
+
+    // A site of `items` posts, of which the first `completed` are deleted,
+    // and each with a title if `titled`.
+    async function site(store, items, completed, titled) {
+        const { site, start } = await newSite(store);
+        for (let i = 0; i < items; i += 250) {
+            const batch = [];
+            for (let j = i; j < Math.min(items, i + 250); j++) {
+                const item = new Post(site, `item-${j}`);
+                batch.push(...envelopes(item));
+                if (titled) batch.push(...envelopes(new Title(item, `title-${j}`)));
+                if (j < completed) batch.push(...envelopes(new PostDeleted(item)));
+            }
+            await store.save(batch);
+        }
+        return start;
+    }
+
+    // What the backfill appended before it became one statement: the feed
+    // paged 10,000 rows at a time from the empty bookmark in one snapshot,
+    // each statement from the last row's bookmark, in its written join order.
+    async function pagedBackfill(store, feed, start) {
+        const factTypes = await store.loadFactTypesFromFeed(feed);
+        const roleMap = await store.loadRolesFromFeed(feed, factTypes);
+        const idOrderValidated = await store.idOrderValidated();
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+            await client.query('SET LOCAL join_collapse_limit = 1');
+            await client.query('SET LOCAL from_collapse_limit = 1');
+            const all = [];
+            let bookmark = "";
+            while (true) {
+                const sql = sqlFromFeed(feed, start, "public", bookmark, 10000, factTypes, roleMap, idOrderValidated);
+                const { rows } = await client.query(sql.sql, sql.parameters);
+                all.push(...rows.map(row => ({ hashes: sql.labels.map(l => row[`hash${l.index}`]), bookmark: row.bookmark })));
+                if (rows.length < 10000) {
+                    return all;
+                }
+                bookmark = rows[rows.length - 1].bookmark.join(".");
+            }
+        }
+        finally {
+            await client.query('COMMIT');
+            client.release();
+        }
+    }
+
+    // The tuples a log holds, by position.
+    async function logged(instanceKey) {
+        const { rows } = await pool.query(
+            `SELECT t.hashes, t.fact_bookmark FROM public.feed_log_tuple t` +
+            ` JOIN public.feed_log_instance i ON i.instance_id = t.instance_id AND i.generation = t.generation` +
+            ` WHERE i.instance_key = $1 AND i.state = 'ready' AND NOT t.removed ORDER BY t.position`,
+            [instanceKey]);
+        return rows.map(row => ({ hashes: row.hashes, bookmark: row.fact_bookmark }));
+    }
+
+    let queues;
+    let blog;
+    beforeAll(async () => {
+        const store = new PostgresStore(pool, "public", "named");
+        try {
+            queues = {};
+            for (const [name, items, completed] of [
+                ["done 9,999", 9999, 9999], ["done 10,000", 10000, 10000], ["done 10,001", 10001, 10001],
+                ["done 25,000", 25000, 25000], ["half done 20,002", 20002, 10001], ["walked once", 25000, 25000]]) {
+                queues[name] = await site(store, items, completed, false);
+            }
+            // 11,112 titled posts, every tenth deleted: 10,001 live.
+            blog = await site(store, 11112, 1111, true);
+        }
+        finally {
+            await store.close();
+        }
+    }, 600000);
+
+    it("appends the tuples the paged backfill found, in its order, for every feed form", async () => {
+        const instances = [
+            ...Object.entries(queues).filter(([name]) => name !== "walked once").flatMap(([name, start]) => [
+                { name: `queue ${name} completions`, feed: completionsFeed, start },
+                { name: `queue ${name} open`, feed: openFeed, start }
+            ]),
+            { name: "site posts", feed: sitePostsFeed, start: blog },
+            { name: "live posts with titles", feed: excludingFeed, start: blog },
+            { name: "deleted posts with titles", feed: deletionsFeed, start: blog }
+        ];
+        const sizes = {};
+        for (const { name, feed, start } of instances) {
+            const store = new PostgresStore(pool, "public", "named", thresholds);
+            try {
+                const expected = await pagedBackfill(store, feed, start);
+                expect(await store.feedLogController.force(feed, start, "log")).toBe(true);
+                const [instance] = store.feedLogController.stats().instances;
+                const actual = await logged(instance.instanceKey);
+                expect({ name, tuples: actual.length }).toEqual({ name, tuples: expected.length });
+                expect({ name, actual }).toEqual({ name, actual: expected });
+                sizes[name] = expected.length;
+            }
+            finally {
+                await store.feedLogController.idle();
+                await store.close();
+            }
+        }
+        // The sizes cross the 10,000 rows a statement of the paged backfill read.
+        expect(sizes).toEqual({
+            "queue done 9,999 completions": 9999, "queue done 9,999 open": 0,
+            "queue done 10,000 completions": 10000, "queue done 10,000 open": 0,
+            "queue done 10,001 completions": 10001, "queue done 10,001 open": 0,
+            "queue done 25,000 completions": 25000, "queue done 25,000 open": 0,
+            "queue half done 20,002 completions": 10001, "queue half done 20,002 open": 10001,
+            "site posts": 11112, "live posts with titles": 10001, "deleted posts with titles": 1111
+        });
+    }, 600000);
+
+    it("walks the feed once to backfill 25,000 tuples", async () => {
+        // A queue of its own, so no other test has logged it yet.
+        const start = queues["walked once"];
+        const recorder = recordingPool(pool);
+        const store = new PostgresStore(recorder, "public", "named", thresholds);
+        try {
+            expect(await store.feedLogController.force(completionsFeed, start, "log")).toBe(true);
+            expect(store.feedLogController.stats().lastInit.tuples).toBe(25000);
+        }
+        finally {
+            await store.feedLogController.idle();
+            await store.close();
+        }
+        // The statements that read the feed's tuples, and what each walked.
+        const walks = recorder.calls.flat().filter(call => /sort\(array\[/.test(call.text));
+        const buffers = async (text, parameters) => {
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN READ ONLY');
+                await client.query('SET LOCAL join_collapse_limit = 1');
+                await client.query('SET LOCAL from_collapse_limit = 1');
+                const { rows } = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`, parameters);
+                const plan = rows[0]['QUERY PLAN'][0].Plan;
+                return plan['Shared Hit Blocks'] + plan['Shared Read Blocks'];
+            }
+            finally {
+                await client.query('COMMIT');
+                client.release();
+            }
+        };
+        let walked = 0;
+        for (const call of walks) {
+            walked += await buffers(call.text, call.parameters);
+        }
+        // One walk: what counting the feed's tuples in the same join order
+        // touches. The backfill also reads its output facts' hashes, about
+        // a fifth more; the paged backfill's three statements touched 2.5
+        // times as much.
+        const fallback = new PostgresStore(pool, "public", "named");
+        const factTypes = await fallback.loadFactTypesFromFeed(completionsFeed);
+        const roleMap = await fallback.loadRolesFromFeed(completionsFeed, factTypes);
+        const count = sqlFromFeed(completionsFeed, start, "public", "", 10000, factTypes, roleMap, await fallback.idOrderValidated()).count;
+        const oneWalk = await buffers(count.sql, count.parameters);
+        await fallback.close();
+        expect({ statements: walks.length, walks: Math.round(walked / oneWalk * 10) / 10 })
+            .toEqual({ statements: 1, walks: expect.any(Number) });
+        expect(walked / oneWalk).toBeLessThan(1.5);
+    }, 120000);
+});

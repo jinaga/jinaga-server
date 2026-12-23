@@ -36,6 +36,17 @@ interface SpecificationSqlQuery {
      * sorts none. The feed log's init probe runs it (`feed-log.ts`).
      */
     count: { sql: string; parameters: (string | number | number[])[] };
+    /**
+     * Every tuple of the feed, in bookmark order, in one statement: the
+     * statement's joins and conditions in its written order, with no
+     * bookmark filter and no limit. The feed log's backfill runs it once in
+     * its snapshot (`feed-log.ts`), so it walks the feed once whatever the
+     * number of tuples. Its rows are those of paging the feed from the empty
+     * bookmark: the first page's filter, `sort(...) > '{}'`, holds of every
+     * tuple, because a tuple has at least one fact and a non-empty array
+     * sorts after the empty one.
+     */
+    backfill: { sql: string; parameters: (string | number | number[])[] };
 };
 
 // An identity condition between two labels that are both already bound
@@ -184,7 +195,8 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
         labelNames: queryDescription.outputs.map(output => output.label),
         bookmark: "[]",
         ...(newestFirst ? { newestFirst } : {}),
-        count: { sql: `SELECT count(*) AS n FROM (${matches}) AS matches`, parameters: [...queryDescription.parameters] }
+        count: { sql: `SELECT count(*) AS n FROM (${matches}) AS matches`, parameters: [...queryDescription.parameters] },
+        backfill: { sql: `${matches} ORDER BY bookmark ASC`, parameters: [...queryDescription.parameters] }
     };
 }
 

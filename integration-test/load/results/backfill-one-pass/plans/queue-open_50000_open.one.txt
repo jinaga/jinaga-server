@@ -1,0 +1,33 @@
+Sort (actual time=148.886..151.338 rows=50000 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 8568kB
+  Buffers: shared hit=350288
+  ->  Nested Loop Anti Join (actual time=0.059..132.729 rows=50000 loops=1)
+        Buffers: shared hit=350288
+        ->  Nested Loop (actual time=0.047..77.566 rows=50000 loops=1)
+              Buffers: shared hit=200288
+              ->  Nested Loop (actual time=0.038..9.663 rows=50000 loops=1)
+                    Buffers: shared hit=288
+                    ->  Index Scan using ux_fact on fact f1 (actual time=0.025..0.027 rows=1 loops=1)
+                          Index Cond: (((hash)::text = '6c12SF0Dz2Fc6EoFsqS9ez3YRC4Mgf9XdjIVY9DOpByYFWfPwJ39l4HgtZxYshMGtKvmnF6NbiOOEPZ323Si+g=='::text) AND (fact_type_id = 7))
+                          Buffers: shared hit=5
+                    ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.009..5.228 rows=50000 loops=1)
+                          Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 8))
+                          Heap Fetches: 0
+                          Buffers: shared hit=283
+              ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=50000)
+                    Index Cond: (fact_id = e1.successor_fact_id)
+                    Buffers: shared hit=200000
+        ->  Nested Loop (actual time=0.001..0.001 rows=0 loops=50000)
+              Buffers: shared hit=150000
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=0 loops=50000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 9))
+                    Heap Fetches: 0
+                    Buffers: shared hit=150000
+              ->  Index Only Scan using fact_pkey on fact f3 (never executed)
+                    Index Cond: (fact_id = e2.successor_fact_id)
+                    Heap Fetches: 0
+Planning:
+  Buffers: shared hit=64
+Planning Time: 0.659 ms
+Execution Time: 153.356 ms

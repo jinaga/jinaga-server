@@ -1,0 +1,30 @@
+Sort (actual time=114.255..114.258 rows=0 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id, f3.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=350288
+  ->  Nested Loop (actual time=114.249..114.251 rows=0 loops=1)
+        Buffers: shared hit=350288
+        ->  Nested Loop (actual time=114.248..114.250 rows=0 loops=1)
+              Buffers: shared hit=350288
+              ->  Nested Loop (actual time=0.048..72.751 rows=50000 loops=1)
+                    Buffers: shared hit=200288
+                    ->  Nested Loop (actual time=0.038..8.943 rows=50000 loops=1)
+                          Buffers: shared hit=288
+                          ->  Index Scan using ux_fact on fact f1 (actual time=0.024..0.026 rows=1 loops=1)
+                                Index Cond: (((hash)::text = '6c12SF0Dz2Fc6EoFsqS9ez3YRC4Mgf9XdjIVY9DOpByYFWfPwJ39l4HgtZxYshMGtKvmnF6NbiOOEPZ323Si+g=='::text) AND (fact_type_id = 7))
+                                Buffers: shared hit=5
+                          ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.011..4.899 rows=50000 loops=1)
+                                Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 8))
+                                Heap Fetches: 0
+                                Buffers: shared hit=283
+                    ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=50000)
+                          Index Cond: (fact_id = e1.successor_fact_id)
+                          Buffers: shared hit=200000
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=0 loops=50000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 9))
+                    Heap Fetches: 0
+                    Buffers: shared hit=150000
+        ->  Index Scan using fact_pkey on fact f3 (never executed)
+              Index Cond: (fact_id = e2.successor_fact_id)
+Planning Time: 0.340 ms
+Execution Time: 114.304 ms

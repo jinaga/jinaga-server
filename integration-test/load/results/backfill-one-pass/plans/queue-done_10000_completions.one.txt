@@ -1,0 +1,33 @@
+Sort (actual time=61.774..62.342 rows=10000 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id, f3.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 2650kB
+  Buffers: shared hit=110052
+  ->  Nested Loop (actual time=0.060..56.473 rows=10000 loops=1)
+        Buffers: shared hit=110052
+        ->  Nested Loop (actual time=0.053..34.112 rows=10000 loops=1)
+              Buffers: shared hit=70052
+              ->  Nested Loop (actual time=0.046..19.504 rows=10000 loops=1)
+                    Buffers: shared hit=40051
+                    ->  Nested Loop (actual time=0.038..2.184 rows=10000 loops=1)
+                          Buffers: shared hit=51
+                          ->  Index Scan using ux_fact on fact f1 (actual time=0.023..0.025 rows=1 loops=1)
+                                Index Cond: (((hash)::text = '+Wd09/KgWVLfI5DQmWi+rECeyyOOjOJ0qkH1e56Iz1lFV7qEOLqHTDhU/zjPX7Yky00TxVuG953r0GpAX0S5ug=='::text) AND (fact_type_id = 7))
+                                Buffers: shared hit=5
+                          ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.010..1.154 rows=10000 loops=1)
+                                Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 8))
+                                Heap Fetches: 0
+                                Buffers: shared hit=46
+                    ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=10000)
+                          Index Cond: (fact_id = e1.successor_fact_id)
+                          Buffers: shared hit=40000
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=1 loops=10000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 9))
+                    Heap Fetches: 0
+                    Buffers: shared hit=30001
+        ->  Index Scan using fact_pkey on fact f3 (actual time=0.002..0.002 rows=1 loops=10000)
+              Index Cond: (fact_id = e2.successor_fact_id)
+              Buffers: shared hit=40000
+Planning:
+  Buffers: shared hit=64
+Planning Time: 0.647 ms
+Execution Time: 62.870 ms

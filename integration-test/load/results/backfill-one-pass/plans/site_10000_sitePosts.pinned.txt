@@ -1,0 +1,20 @@
+Sort (actual time=30.000..30.447 rows=10000 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 1791kB
+  Buffers: shared hit=40050
+  ->  Nested Loop (actual time=0.096..25.942 rows=10000 loops=1)
+        Buffers: shared hit=40050
+        ->  Nested Loop (actual time=0.083..2.222 rows=10000 loops=1)
+              Buffers: shared hit=50
+              ->  Index Scan using ux_fact on fact f1 (actual time=0.067..0.069 rows=1 loops=1)
+                    Index Cond: (((hash)::text = 'KOjUVKwbvZUwK5ZCEoX2eXslJlZN71ilqJSIwlqu5gxunwGZ1EXaSyZLMVzLiYEJCkl6E8oo9tYG9Mks+uNOtA=='::text) AND (fact_type_id = 2))
+                    Buffers: shared hit=5
+              ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.012..1.182 rows=10000 loops=1)
+                    Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2))
+                    Heap Fetches: 0
+                    Buffers: shared hit=45
+        ->  Index Scan using fact_pkey on fact f2 (actual time=0.002..0.002 rows=1 loops=10000)
+              Index Cond: (fact_id = e1.successor_fact_id)
+              Buffers: shared hit=40000
+Planning Time: 0.236 ms
+Execution Time: 30.851 ms

@@ -1,0 +1,31 @@
+Sort (actual time=35.600..35.642 rows=977 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id, f3.fact_id], 'desc'::text))
+  Sort Method: quicksort  Memory: 246kB
+  Buffers: shared hit=73959
+  ->  Nested Loop (actual time=0.080..35.075 rows=977 loops=1)
+        Buffers: shared hit=73959
+        ->  Nested Loop (actual time=0.074..32.805 rows=977 loops=1)
+              Buffers: shared hit=70051
+              ->  Nested Loop (actual time=0.055..21.649 rows=10000 loops=1)
+                    Buffers: shared hit=40050
+                    ->  Nested Loop (actual time=0.043..1.889 rows=10000 loops=1)
+                          Buffers: shared hit=50
+                          ->  Index Scan using ux_fact on fact f1 (actual time=0.027..0.029 rows=1 loops=1)
+                                Index Cond: (((hash)::text = 'KOjUVKwbvZUwK5ZCEoX2eXslJlZN71ilqJSIwlqu5gxunwGZ1EXaSyZLMVzLiYEJCkl6E8oo9tYG9Mks+uNOtA=='::text) AND (fact_type_id = 2))
+                                Buffers: shared hit=5
+                          ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.013..1.020 rows=10000 loops=1)
+                                Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 2))
+                                Heap Fetches: 0
+                                Buffers: shared hit=45
+                    ->  Index Scan using fact_pkey on fact f2 (actual time=0.002..0.002 rows=1 loops=10000)
+                          Index Cond: (fact_id = e1.successor_fact_id)
+                          Buffers: shared hit=40000
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=0 loops=10000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 7))
+                    Heap Fetches: 0
+                    Buffers: shared hit=30001
+        ->  Index Scan using fact_pkey on fact f3 (actual time=0.002..0.002 rows=1 loops=977)
+              Index Cond: (fact_id = e2.successor_fact_id)
+              Buffers: shared hit=3908
+Planning Time: 0.355 ms
+Execution Time: 35.723 ms

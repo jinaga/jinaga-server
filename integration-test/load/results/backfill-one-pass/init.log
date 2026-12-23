@@ -1,0 +1,426 @@
+rep 1 load 0 seed site 112 siteLivePosts live: 102 tuples, conn 17.215 ms (snapshot 6.948, append 6.283), count 102 in 2.704 ms, explain rows 1
+rep 1 load 0 queue-done 100000 completions: 100000 tuples, conn 2368.664 ms (snapshot 585.437, append 1780.362), count 100000 in 254.41 ms, explain rows 1
+rep 1 load 0 site 10000 siteLivePosts live: 9023 tuples, conn 210.444 ms (snapshot 48.99, append 158.551), count 9023 in 27.807 ms, explain rows 1
+rep 1 load 0 seed post 6 postComments: 6 tuples, conn 6.717 ms (snapshot 2.633, append 1.993), count 6 in 1.099 ms, explain rows 1
+rep 1 load 0 queue-open 50000 completions: 0 tuples, conn 106.297 ms (snapshot 102.858, append 0), count 0 in 79.898 ms, explain rows 1
+rep 1 load 0 site 50000 siteLivePosts live: 45033 tuples, conn 1075.354 ms (snapshot 192.691, append 879.928), count 45033 in 92.082 ms, explain rows 1
+rep 1 load 0 seed site 112 sitePosts: 112 tuples, conn 9.367 ms (snapshot 3.195, append 3.697), count 112 in 1.593 ms, explain rows 1
+rep 1 load 0 queue-open 10000 open: 10000 tuples, conn 227.89 ms (snapshot 54.738, append 169.807), count 10000 in 22.104 ms, explain rows 1
+rep 1 load 0 queue-open 1000 completions: 0 tuples, conn 11.619 ms (snapshot 8.306, append 0), count 0 in 5.868 ms, explain rows 1
+rep 1 load 0 queue-done 10000 open: 0 tuples, conn 54.958 ms (snapshot 46.864, append 0), count 0 in 31.671 ms, explain rows 1
+rep 1 load 0 queue-open 10000 completions: 0 tuples, conn 44.197 ms (snapshot 41.262, append 0), count 0 in 22.457 ms, explain rows 1
+rep 1 load 0 seed site 112 siteLivePosts deletions: 10 tuples, conn 7.385 ms (snapshot 3.448, append 1.701), count 10 in 2.195 ms, explain rows 1
+rep 1 load 0 site 10000 sitePosts: 10000 tuples, conn 227.411 ms (snapshot 50.325, append 173.632), count 10000 in 14.274 ms, explain rows 1
+rep 1 load 0 queue-open 50000 open: 50000 tuples, conn 1174.506 ms (snapshot 194.88, append 976.314), count 50000 in 89.788 ms, explain rows 1
+rep 1 load 0 seed site 22 sitePosts: 22 tuples, conn 8.008 ms (snapshot 3.404, append 2.019), count 22 in 1.204 ms, explain rows 1
+rep 1 load 0 queue-done 1000 open: 0 tuples, conn 13.832 ms (snapshot 11.097, append 0), count 0 in 8.961 ms, explain rows 1
+rep 1 load 0 queue-done 100 completions: 100 tuples, conn 10.675 ms (snapshot 5.358, append 3.171), count 100 in 2.272 ms, explain rows 1
+rep 1 load 0 queue-done 50000 open: 0 tuples, conn 162.365 ms (snapshot 159.855, append 0), count 0 in 124.511 ms, explain rows 1
+rep 1 load 0 queue-done 100 open: 0 tuples, conn 6.269 ms (snapshot 3.997, append 0), count 0 in 2.173 ms, explain rows 1
+rep 1 load 0 seed site 3228 siteLivePosts deletions: 311 tuples, conn 27.47 ms (snapshot 16.578, append 8.398), count 311 in 9.115 ms, explain rows 1
+rep 1 load 0 post 1000 postComments: 1000 tuples, conn 32.509 ms (snapshot 10.819, append 18.883), count 1000 in 3.137 ms, explain rows 1
+rep 1 load 0 post 10000 postComments: 10000 tuples, conn 216.158 ms (snapshot 43.896, append 169.48), count 10000 in 12.238 ms, explain rows 1
+rep 1 load 0 seed site 3228 sitePosts: 3228 tuples, conn 72.723 ms (snapshot 17.003, append 53.079), count 3228 in 4.778 ms, explain rows 1
+rep 1 load 0 site 50000 sitePosts: 50000 tuples, conn 1115.03 ms (snapshot 142.302, append 969.715), count 50000 in 51.645 ms, explain rows 1
+rep 1 load 0 queue-done 100000 open: 0 tuples, conn 278.61 ms (snapshot 275.32, append 0), count 0 in 239.767 ms, explain rows 1
+rep 1 load 0 queue-done 1000 completions: 1000 tuples, conn 33.484 ms (snapshot 13.642, append 17.141), count 1000 in 7.275 ms, explain rows 1
+rep 1 load 0 queue-done 50000 completions: 50000 tuples, conn 1151.338 ms (snapshot 280.244, append 867.877), count 50000 in 132.992 ms, explain rows 1
+rep 1 load 0 seed post 26 postComments: 26 tuples, conn 7.071 ms (snapshot 2.489, append 1.881), count 26 in 1.13 ms, explain rows 1
+rep 1 load 0 seed site 22 siteLivePosts live: 19 tuples, conn 7.276 ms (snapshot 2.844, append 1.638), count 19 in 1.249 ms, explain rows 1
+rep 1 load 0 seed site 22 siteLivePosts deletions: 3 tuples, conn 6.615 ms (snapshot 3.074, append 1.587), count 3 in 1.367 ms, explain rows 1
+rep 1 load 0 queue-open 1000 open: 1000 tuples, conn 32.142 ms (snapshot 10.494, append 18.64), count 1000 in 5.989 ms, explain rows 1
+rep 1 load 0 site 50000 siteLivePosts deletions: 4967 tuples, conn 200.22 ms (snapshot 122.698, append 74.041), count 4967 in 87.446 ms, explain rows 1
+rep 1 load 0 site 10000 siteLivePosts deletions: 977 tuples, conn 54.223 ms (snapshot 36.303, append 14.682), count 977 in 22.165 ms, explain rows 1
+rep 1 load 0 seed site 3228 siteLivePosts live: 2917 tuples, conn 74.539 ms (snapshot 20.566, append 50.815), count 2917 in 8.713 ms, explain rows 1
+rep 1 load 0 queue-done 10000 completions: 10000 tuples, conn 237.441 ms (snapshot 77.061, append 157.268), count 10000 in 33.321 ms, explain rows 1
+rep 1 load 1 queue-done 50000 open: 0 tuples, conn 199.926 ms (snapshot 195.694, append 0), count 0 in 155.755 ms, explain rows 1
+rep 1 load 1 seed post 26 postComments: 26 tuples, conn 12.759 ms (snapshot 2.765, append 8), count 26 in 1.016 ms, explain rows 1
+rep 1 load 1 post 10000 postComments: 10000 tuples, conn 259.474 ms (snapshot 60.251, append 197.277), count 10000 in 17.687 ms, explain rows 1
+rep 1 load 1 site 50000 siteLivePosts live: 45033 tuples, conn 1185.078 ms (snapshot 243.825, append 938.526), count 45033 in 121.931 ms, explain rows 1
+rep 1 load 1 post 1000 postComments: 1000 tuples, conn 35.337 ms (snapshot 10.966, append 17.909), count 1000 in 4.456 ms, explain rows 1
+rep 1 load 1 queue-open 50000 completions: 0 tuples, conn 131.29 ms (snapshot 129.022, append 0), count 0 in 131.911 ms, explain rows 1
+rep 1 load 1 seed site 112 sitePosts: 112 tuples, conn 15.138 ms (snapshot 3.373, append 7.191), count 112 in 1.511 ms, explain rows 1
+rep 1 load 1 seed post 6 postComments: 6 tuples, conn 4.153 ms (snapshot 1.672, append 1.271), count 6 in 1.478 ms, explain rows 1
+rep 1 load 1 site 50000 siteLivePosts deletions: 4967 tuples, conn 226.868 ms (snapshot 150.036, append 74.765), count 4967 in 129.036 ms, explain rows 1
+rep 1 load 1 site 10000 sitePosts: 10000 tuples, conn 227.737 ms (snapshot 45.952, append 178.109), count 10000 in 18.075 ms, explain rows 1
+rep 1 load 1 seed site 112 siteLivePosts deletions: 10 tuples, conn 6.764 ms (snapshot 3.498, append 1.46), count 10 in 2.767 ms, explain rows 1
+rep 1 load 1 queue-open 1000 open: 1000 tuples, conn 63.304 ms (snapshot 25.382, append 33.362), count 1000 in 7.747 ms, explain rows 1
+rep 1 load 1 queue-done 100000 open: 0 tuples, conn 363.174 ms (snapshot 352.364, append 0), count 0 in 312.023 ms, explain rows 1
+rep 1 load 1 queue-open 50000 open: 50000 tuples, conn 1413.359 ms (snapshot 218.666, append 1191.704), count 50000 in 115.048 ms, explain rows 1
+rep 1 load 1 site 50000 sitePosts: 50000 tuples, conn 1180.345 ms (snapshot 152.593, append 1022.305), count 50000 in 52.789 ms, explain rows 1
+rep 1 load 1 queue-done 50000 completions: 50000 tuples, conn 1255.437 ms (snapshot 351.867, append 901.239), count 50000 in 154.127 ms, explain rows 1
+rep 1 load 1 site 10000 siteLivePosts live: 9023 tuples, conn 298.796 ms (snapshot 70.599, append 225.422), count 9023 in 33.681 ms, explain rows 1
+rep 1 load 1 seed site 22 siteLivePosts deletions: 3 tuples, conn 12.892 ms (snapshot 6.386, append 1.182), count 3 in 4.492 ms, explain rows 1
+rep 1 load 1 seed site 3228 sitePosts: 3228 tuples, conn 76.48 ms (snapshot 17.608, append 56.21), count 3228 in 8.107 ms, explain rows 1
+rep 1 load 1 seed site 22 sitePosts: 22 tuples, conn 5.68 ms (snapshot 2.381, append 1.352), count 22 in 1.048 ms, explain rows 1
+rep 1 load 1 seed site 112 siteLivePosts live: 102 tuples, conn 12.043 ms (snapshot 2.938, append 3.386), count 102 in 2.066 ms, explain rows 1
+rep 1 load 1 queue-done 10000 open: 0 tuples, conn 76.143 ms (snapshot 74.127, append 0), count 0 in 37.589 ms, explain rows 1
+rep 1 load 1 site 10000 siteLivePosts deletions: 977 tuples, conn 79.244 ms (snapshot 60.39, append 16.117), count 977 in 46.366 ms, explain rows 1
+rep 1 load 1 queue-done 10000 completions: 10000 tuples, conn 289.914 ms (snapshot 91.212, append 196.042), count 10000 in 45.675 ms, explain rows 1
+rep 1 load 1 queue-done 100 completions: 100 tuples, conn 9.065 ms (snapshot 3.705, append 2.637), count 100 in 4.44 ms, explain rows 1
+rep 1 load 1 queue-open 1000 completions: 0 tuples, conn 13.655 ms (snapshot 10.975, append 0), count 0 in 6.045 ms, explain rows 1
+rep 1 load 1 queue-done 100 open: 0 tuples, conn 7.091 ms (snapshot 4.522, append 0), count 0 in 4.083 ms, explain rows 1
+rep 1 load 1 queue-done 1000 open: 0 tuples, conn 15.23 ms (snapshot 12.866, append 0), count 0 in 12.354 ms, explain rows 1
+rep 1 load 1 queue-open 10000 open: 10000 tuples, conn 245.67 ms (snapshot 70.303, append 170.938), count 10000 in 37.73 ms, explain rows 1
+rep 1 load 1 seed site 3228 siteLivePosts live: 2917 tuples, conn 74.883 ms (snapshot 20.513, append 52.006), count 2917 in 11.655 ms, explain rows 1
+rep 1 load 1 seed site 22 siteLivePosts live: 19 tuples, conn 11.049 ms (snapshot 5.387, append 2.017), count 19 in 4.517 ms, explain rows 1
+rep 1 load 1 seed site 3228 siteLivePosts deletions: 311 tuples, conn 45.454 ms (snapshot 27.667, append 11.509), count 311 in 8.85 ms, explain rows 1
+rep 1 load 1 queue-open 10000 completions: 0 tuples, conn 61.31 ms (snapshot 59.383, append 0), count 0 in 35.342 ms, explain rows 1
+rep 1 load 1 queue-done 1000 completions: 1000 tuples, conn 35.781 ms (snapshot 15.529, append 17.233), count 1000 in 11.68 ms, explain rows 1
+rep 1 load 1 queue-done 100000 completions: 100000 tuples, conn 2576.39 ms (snapshot 628.619, append 1946.174), count 100000 in 361.95 ms, explain rows 1
+background: 9364 reads in 12.837 s
+rep 2 load 0 queue-done 100000 completions: 100000 tuples, conn 2400.337 ms (snapshot 587.683, append 1808.573), count 100000 in 258.874 ms, explain rows 1
+rep 2 load 0 queue-done 1000 open: 0 tuples, conn 12.621 ms (snapshot 9.883, append 0), count 0 in 7.96 ms, explain rows 1
+rep 2 load 0 queue-open 1000 open: 1000 tuples, conn 33.131 ms (snapshot 11.094, append 19.661), count 1000 in 5.682 ms, explain rows 1
+rep 2 load 0 queue-done 100 completions: 100 tuples, conn 9.494 ms (snapshot 3.303, append 3.919), count 100 in 1.953 ms, explain rows 1
+rep 2 load 0 queue-done 100000 open: 0 tuples, conn 277.595 ms (snapshot 274.459, append 0), count 0 in 245.795 ms, explain rows 1
+rep 2 load 0 seed site 3228 siteLivePosts deletions: 311 tuples, conn 25.145 ms (snapshot 16.655, append 6.283), count 311 in 9.665 ms, explain rows 1
+rep 2 load 0 seed site 22 sitePosts: 22 tuples, conn 7.191 ms (snapshot 2.549, append 2.117), count 22 in 0.977 ms, explain rows 1
+rep 2 load 0 post 10000 postComments: 10000 tuples, conn 211.458 ms (snapshot 37.285, append 170.805), count 10000 in 12.293 ms, explain rows 1
+rep 2 load 0 queue-done 1000 completions: 1000 tuples, conn 31.402 ms (snapshot 13.267, append 15.271), count 1000 in 6.954 ms, explain rows 1
+rep 2 load 0 queue-open 50000 open: 50000 tuples, conn 1125.302 ms (snapshot 179.324, append 943.269), count 50000 in 92.596 ms, explain rows 1
+rep 2 load 0 site 50000 siteLivePosts deletions: 4967 tuples, conn 191.646 ms (snapshot 121.978, append 67.069), count 4967 in 83.093 ms, explain rows 1
+rep 2 load 0 seed site 22 siteLivePosts live: 19 tuples, conn 4.986 ms (snapshot 1.739, append 1.49), count 19 in 1.011 ms, explain rows 1
+rep 2 load 0 queue-done 10000 open: 0 tuples, conn 41.311 ms (snapshot 38.667, append 0), count 0 in 31.621 ms, explain rows 1
+rep 2 load 0 queue-open 10000 completions: 0 tuples, conn 32.861 ms (snapshot 30.647, append 0), count 0 in 21.107 ms, explain rows 1
+rep 2 load 0 seed site 112 siteLivePosts live: 102 tuples, conn 7.856 ms (snapshot 2.819, append 3.03), count 102 in 2.093 ms, explain rows 1
+rep 2 load 0 queue-done 50000 open: 0 tuples, conn 148.493 ms (snapshot 145.856, append 0), count 0 in 123.558 ms, explain rows 1
+rep 2 load 0 queue-done 100 open: 0 tuples, conn 6.263 ms (snapshot 4.309, append 0), count 0 in 2.123 ms, explain rows 1
+rep 2 load 0 queue-open 1000 completions: 0 tuples, conn 9.573 ms (snapshot 7.373, append 0), count 0 in 5.83 ms, explain rows 1
+rep 2 load 0 queue-done 50000 completions: 50000 tuples, conn 1106.047 ms (snapshot 287.305, append 815.639), count 50000 in 137.581 ms, explain rows 1
+rep 2 load 0 site 10000 sitePosts: 10000 tuples, conn 207.522 ms (snapshot 37.126, append 167.725), count 10000 in 14.479 ms, explain rows 1
+rep 2 load 0 queue-open 50000 completions: 0 tuples, conn 100.789 ms (snapshot 97.885, append 0), count 0 in 79.331 ms, explain rows 1
+rep 2 load 0 site 10000 siteLivePosts deletions: 977 tuples, conn 52.05 ms (snapshot 34.744, append 14.809), count 977 in 21.456 ms, explain rows 1
+rep 2 load 0 seed post 26 postComments: 26 tuples, conn 5.258 ms (snapshot 1.736, append 1.384), count 26 in 0.846 ms, explain rows 1
+rep 2 load 0 seed site 112 sitePosts: 112 tuples, conn 7.453 ms (snapshot 2.658, append 3.049), count 112 in 1.119 ms, explain rows 1
+rep 2 load 0 seed site 3228 siteLivePosts live: 2917 tuples, conn 68.208 ms (snapshot 17.272, append 48.379), count 2917 in 8.988 ms, explain rows 1
+rep 2 load 0 queue-done 10000 completions: 10000 tuples, conn 214.685 ms (snapshot 71.177, append 140.774), count 10000 in 33.502 ms, explain rows 1
+rep 2 load 0 queue-open 10000 open: 10000 tuples, conn 221.651 ms (snapshot 48.021, append 169.831), count 10000 in 21.593 ms, explain rows 1
+rep 2 load 0 post 1000 postComments: 1000 tuples, conn 26.105 ms (snapshot 6.873, append 16.981), count 1000 in 3.264 ms, explain rows 1
+rep 2 load 0 site 50000 sitePosts: 50000 tuples, conn 1096.742 ms (snapshot 128.261, append 965.741), count 50000 in 48.81 ms, explain rows 1
+rep 2 load 0 site 50000 siteLivePosts live: 45033 tuples, conn 1041.863 ms (snapshot 177.537, append 861.865), count 45033 in 102.209 ms, explain rows 1
+rep 2 load 0 seed site 112 siteLivePosts deletions: 10 tuples, conn 7.586 ms (snapshot 3.391, append 1.576), count 10 in 1.811 ms, explain rows 1
+rep 2 load 0 seed site 22 siteLivePosts deletions: 3 tuples, conn 7.055 ms (snapshot 3.045, append 1.503), count 3 in 1.025 ms, explain rows 1
+rep 2 load 0 seed post 6 postComments: 6 tuples, conn 4.289 ms (snapshot 1.49, append 0.923), count 6 in 0.631 ms, explain rows 1
+rep 2 load 0 site 10000 siteLivePosts live: 9023 tuples, conn 199.379 ms (snapshot 46.309, append 150.212), count 9023 in 22.891 ms, explain rows 1
+rep 2 load 0 seed site 3228 sitePosts: 3228 tuples, conn 72.356 ms (snapshot 13.357, append 56.219), count 3228 in 4.691 ms, explain rows 1
+rep 2 load 1 seed site 22 siteLivePosts deletions: 3 tuples, conn 11.885 ms (snapshot 4.194, append 4.667), count 3 in 1.731 ms, explain rows 1
+rep 2 load 1 queue-open 50000 completions: 0 tuples, conn 137.541 ms (snapshot 134.769, append 0), count 0 in 93.397 ms, explain rows 1
+rep 2 load 1 queue-done 50000 completions: 50000 tuples, conn 1236.638 ms (snapshot 306.758, append 927.504), count 50000 in 178.521 ms, explain rows 1
+rep 2 load 1 site 50000 siteLivePosts live: 45033 tuples, conn 1213.208 ms (snapshot 245.006, append 965.805), count 45033 in 136.65 ms, explain rows 1
+rep 2 load 1 queue-done 50000 open: 0 tuples, conn 193.142 ms (snapshot 188.417, append 0), count 0 in 155.319 ms, explain rows 1
+rep 2 load 1 seed site 112 sitePosts: 112 tuples, conn 14.254 ms (snapshot 5.551, append 5.305), count 112 in 1.801 ms, explain rows 1
+rep 2 load 1 queue-open 10000 completions: 0 tuples, conn 43.069 ms (snapshot 40.414, append 0), count 0 in 27.01 ms, explain rows 1
+rep 2 load 1 queue-open 1000 open: 1000 tuples, conn 32.77 ms (snapshot 12.532, append 17.755), count 1000 in 9.452 ms, explain rows 1
+rep 2 load 1 seed site 112 siteLivePosts deletions: 10 tuples, conn 13.75 ms (snapshot 9.471, append 2.311), count 10 in 3.82 ms, explain rows 1
+rep 2 load 1 queue-done 100 open: 0 tuples, conn 4.969 ms (snapshot 3.591, append 0), count 0 in 3.745 ms, explain rows 1
+rep 2 load 1 seed post 26 postComments: 26 tuples, conn 4.348 ms (snapshot 1.758, append 0.992), count 26 in 1.926 ms, explain rows 1
+rep 2 load 1 queue-done 100 completions: 100 tuples, conn 8.493 ms (snapshot 3.172, append 3.122), count 100 in 1.991 ms, explain rows 1
+rep 2 load 1 queue-done 1000 open: 0 tuples, conn 16.122 ms (snapshot 13.7, append 0), count 0 in 13.997 ms, explain rows 1
+rep 2 load 1 post 10000 postComments: 10000 tuples, conn 219.14 ms (snapshot 44.817, append 171.975), count 10000 in 12.636 ms, explain rows 1
+rep 2 load 1 site 10000 sitePosts: 10000 tuples, conn 223.888 ms (snapshot 42.652, append 177.816), count 10000 in 21.67 ms, explain rows 1
+rep 2 load 1 site 10000 siteLivePosts live: 9023 tuples, conn 240.008 ms (snapshot 64.01, append 174.103), count 9023 in 29.624 ms, explain rows 1
+rep 2 load 1 queue-done 10000 completions: 10000 tuples, conn 255.06 ms (snapshot 92.082, append 159.789), count 10000 in 44.652 ms, explain rows 1
+rep 2 load 1 queue-open 10000 open: 10000 tuples, conn 238.095 ms (snapshot 56.133, append 178.695), count 10000 in 34.013 ms, explain rows 1
+rep 2 load 1 seed site 22 siteLivePosts live: 19 tuples, conn 10.285 ms (snapshot 2.831, append 2.071), count 19 in 1.325 ms, explain rows 1
+rep 2 load 1 queue-done 100000 open: 0 tuples, conn 359.383 ms (snapshot 356.086, append 0), count 0 in 297.146 ms, explain rows 1
+rep 2 load 1 seed site 3228 siteLivePosts live: 2917 tuples, conn 83.139 ms (snapshot 22.624, append 58.607), count 2917 in 16.864 ms, explain rows 1
+rep 2 load 1 site 50000 sitePosts: 50000 tuples, conn 1209.109 ms (snapshot 163.573, append 1041.252), count 50000 in 54.929 ms, explain rows 1
+rep 2 load 1 seed site 22 sitePosts: 22 tuples, conn 6.489 ms (snapshot 2.707, append 1.7), count 22 in 4.229 ms, explain rows 1
+rep 2 load 1 queue-open 1000 completions: 0 tuples, conn 11.096 ms (snapshot 7.736, append 0), count 0 in 10.757 ms, explain rows 1
+rep 2 load 1 queue-done 1000 completions: 1000 tuples, conn 34.952 ms (snapshot 14.172, append 18.466), count 1000 in 8.531 ms, explain rows 1
+rep 2 load 1 queue-open 50000 open: 50000 tuples, conn 1200.687 ms (snapshot 196.044, append 1003.16), count 50000 in 112.269 ms, explain rows 1
+rep 2 load 1 queue-done 100000 completions: 100000 tuples, conn 2442.832 ms (snapshot 638.573, append 1801.452), count 100000 in 324.345 ms, explain rows 1
+rep 2 load 1 post 1000 postComments: 1000 tuples, conn 29.297 ms (snapshot 8.99, append 17.917), count 1000 in 2.891 ms, explain rows 1
+rep 2 load 1 site 50000 siteLivePosts deletions: 4967 tuples, conn 221.331 ms (snapshot 149.295, append 70.289), count 4967 in 110.36 ms, explain rows 1
+rep 2 load 1 seed site 3228 sitePosts: 3228 tuples, conn 77.931 ms (snapshot 12.223, append 63.495), count 3228 in 6.041 ms, explain rows 1
+rep 2 load 1 seed site 3228 siteLivePosts deletions: 311 tuples, conn 25.539 ms (snapshot 16.729, append 6.517), count 311 in 14.978 ms, explain rows 1
+rep 2 load 1 seed site 112 siteLivePosts live: 102 tuples, conn 11.413 ms (snapshot 2.68, append 2.42), count 102 in 1.405 ms, explain rows 1
+rep 2 load 1 seed post 6 postComments: 6 tuples, conn 8.027 ms (snapshot 1.718, append 0.939), count 6 in 0.685 ms, explain rows 1
+rep 2 load 1 queue-done 10000 open: 0 tuples, conn 82.938 ms (snapshot 76.651, append 0), count 0 in 52.281 ms, explain rows 1
+rep 2 load 1 site 10000 siteLivePosts deletions: 977 tuples, conn 67.807 ms (snapshot 52.457, append 13.544), count 977 in 28.498 ms, explain rows 1
+background: 9764 reads in 12.181 s
+rep 3 load 0 seed site 22 sitePosts: 22 tuples, conn 12.428 ms (snapshot 4.216, append 4.307), count 22 in 1.132 ms, explain rows 1
+rep 3 load 0 seed site 3228 siteLivePosts deletions: 311 tuples, conn 25.752 ms (snapshot 16.417, append 6.694), count 311 in 8.289 ms, explain rows 1
+rep 3 load 0 queue-open 50000 completions: 0 tuples, conn 112.515 ms (snapshot 109.375, append 0), count 0 in 80.631 ms, explain rows 1
+rep 3 load 0 site 10000 sitePosts: 10000 tuples, conn 218.113 ms (snapshot 39.378, append 176.064), count 10000 in 11.827 ms, explain rows 1
+rep 3 load 0 post 10000 postComments: 10000 tuples, conn 212.564 ms (snapshot 39.578, append 170.195), count 10000 in 12.553 ms, explain rows 1
+rep 3 load 0 post 1000 postComments: 1000 tuples, conn 26.784 ms (snapshot 7.535, append 17.045), count 1000 in 3.005 ms, explain rows 1
+rep 3 load 0 seed site 112 sitePosts: 112 tuples, conn 8.563 ms (snapshot 3.017, append 3.447), count 112 in 1.217 ms, explain rows 1
+rep 3 load 0 site 10000 siteLivePosts deletions: 977 tuples, conn 50.676 ms (snapshot 34.183, append 14.418), count 977 in 21.848 ms, explain rows 1
+rep 3 load 0 queue-open 50000 open: 50000 tuples, conn 1143.402 ms (snapshot 179.222, append 961.469), count 50000 in 88.962 ms, explain rows 1
+rep 3 load 0 site 50000 sitePosts: 50000 tuples, conn 1107.953 ms (snapshot 131.034, append 973.993), count 50000 in 47.58 ms, explain rows 1
+rep 3 load 0 seed post 26 postComments: 26 tuples, conn 6.177 ms (snapshot 1.715, append 1.816), count 26 in 0.847 ms, explain rows 1
+rep 3 load 0 site 10000 siteLivePosts live: 9023 tuples, conn 202.375 ms (snapshot 44.777, append 155.175), count 9023 in 24.347 ms, explain rows 1
+rep 3 load 0 seed site 112 siteLivePosts live: 102 tuples, conn 8.503 ms (snapshot 3.533, append 2.721), count 102 in 1.879 ms, explain rows 1
+rep 3 load 0 queue-done 100000 completions: 100000 tuples, conn 2273.467 ms (snapshot 522.304, append 1745.924), count 100000 in 249.856 ms, explain rows 1
+rep 3 load 0 queue-open 10000 completions: 0 tuples, conn 30.924 ms (snapshot 28.386, append 0), count 0 in 31.707 ms, explain rows 1
+rep 3 load 0 queue-done 100000 open: 0 tuples, conn 264.258 ms (snapshot 260.728, append 0), count 0 in 243.666 ms, explain rows 1
+rep 3 load 0 seed site 22 siteLivePosts deletions: 3 tuples, conn 8.4 ms (snapshot 3.288, append 2.706), count 3 in 1.086 ms, explain rows 1
+rep 3 load 0 site 50000 siteLivePosts live: 45033 tuples, conn 1080.053 ms (snapshot 175.437, append 901.997), count 45033 in 95.854 ms, explain rows 1
+rep 3 load 0 seed site 3228 siteLivePosts live: 2917 tuples, conn 75.504 ms (snapshot 19.809, append 52.75), count 2917 in 11.58 ms, explain rows 1
+rep 3 load 0 seed site 3228 sitePosts: 3228 tuples, conn 67.862 ms (snapshot 11.987, append 52.971), count 3228 in 5.035 ms, explain rows 1
+rep 3 load 0 queue-done 50000 open: 0 tuples, conn 189.808 ms (snapshot 186.747, append 0), count 0 in 124.226 ms, explain rows 1
+rep 3 load 0 queue-open 1000 open: 1000 tuples, conn 41.54 ms (snapshot 21.599, append 17.404), count 1000 in 5.572 ms, explain rows 1
+rep 3 load 0 queue-done 10000 open: 0 tuples, conn 41.876 ms (snapshot 39.423, append 0), count 0 in 44.23 ms, explain rows 1
+rep 3 load 0 queue-done 1000 completions: 1000 tuples, conn 29.688 ms (snapshot 12.685, append 14.764), count 1000 in 7.597 ms, explain rows 1
+rep 3 load 0 queue-done 100 open: 0 tuples, conn 5.224 ms (snapshot 3.258, append 0), count 0 in 2.318 ms, explain rows 1
+rep 3 load 0 queue-done 1000 open: 0 tuples, conn 12.733 ms (snapshot 10.262, append 0), count 0 in 7.029 ms, explain rows 1
+rep 3 load 0 site 50000 siteLivePosts deletions: 4967 tuples, conn 196.137 ms (snapshot 120.101, append 73.35), count 4967 in 83.736 ms, explain rows 1
+rep 3 load 0 queue-done 100 completions: 100 tuples, conn 9.115 ms (snapshot 4.296, append 2.895), count 100 in 2.111 ms, explain rows 1
+rep 3 load 0 queue-open 10000 open: 10000 tuples, conn 225.65 ms (snapshot 50.405, append 172.74), count 10000 in 21.694 ms, explain rows 1
+rep 3 load 0 queue-done 50000 completions: 50000 tuples, conn 1130.369 ms (snapshot 268.834, append 858.684), count 50000 in 133.013 ms, explain rows 1
+rep 3 load 0 seed post 6 postComments: 6 tuples, conn 3.961 ms (snapshot 1.286, append 0.86), count 6 in 1.027 ms, explain rows 1
+rep 3 load 0 seed site 112 siteLivePosts deletions: 10 tuples, conn 7.554 ms (snapshot 3.603, append 1.432), count 10 in 1.852 ms, explain rows 1
+rep 3 load 0 queue-done 10000 completions: 10000 tuples, conn 222.74 ms (snapshot 69.269, append 150.649), count 10000 in 35.75 ms, explain rows 1
+rep 3 load 0 seed site 22 siteLivePosts live: 19 tuples, conn 7.63 ms (snapshot 3.098, append 1.957), count 19 in 1.65 ms, explain rows 1
+rep 3 load 0 queue-open 1000 completions: 0 tuples, conn 10.045 ms (snapshot 7.731, append 0), count 0 in 4.814 ms, explain rows 1
+rep 3 load 1 site 10000 siteLivePosts live: 9023 tuples, conn 231.912 ms (snapshot 71.519, append 155.227), count 9023 in 30.238 ms, explain rows 1
+rep 3 load 1 post 1000 postComments: 1000 tuples, conn 29.103 ms (snapshot 9.402, append 17.64), count 1000 in 3.561 ms, explain rows 1
+rep 3 load 1 site 10000 siteLivePosts deletions: 977 tuples, conn 73.325 ms (snapshot 53.345, append 17.923), count 977 in 32.206 ms, explain rows 1
+rep 3 load 1 seed post 6 postComments: 6 tuples, conn 5.345 ms (snapshot 1.681, append 1.819), count 6 in 1.485 ms, explain rows 1
+rep 3 load 1 queue-done 10000 completions: 10000 tuples, conn 257.969 ms (snapshot 101.939, append 153.683), count 10000 in 47.383 ms, explain rows 1
+rep 3 load 1 queue-done 100000 open: 0 tuples, conn 346.627 ms (snapshot 344.843, append 0), count 0 in 301.192 ms, explain rows 1
+rep 3 load 1 seed site 112 siteLivePosts deletions: 10 tuples, conn 7.203 ms (snapshot 3.478, append 1.48), count 10 in 2.582 ms, explain rows 1
+rep 3 load 1 post 10000 postComments: 10000 tuples, conn 209.098 ms (snapshot 41.785, append 164.821), count 10000 in 19.951 ms, explain rows 1
+rep 3 load 1 site 50000 siteLivePosts live: 45033 tuples, conn 1092.209 ms (snapshot 199.479, append 890.34), count 45033 in 105.146 ms, explain rows 1
+rep 3 load 1 queue-done 50000 open: 0 tuples, conn 171.171 ms (snapshot 168.676, append 0), count 0 in 144.187 ms, explain rows 1
+rep 3 load 1 seed site 112 sitePosts: 112 tuples, conn 7.029 ms (snapshot 2.074, append 3.032), count 112 in 1.61 ms, explain rows 1
+rep 3 load 1 seed post 26 postComments: 26 tuples, conn 8.041 ms (snapshot 1.693, append 1.269), count 26 in 1.708 ms, explain rows 1
+rep 3 load 1 seed site 22 sitePosts: 22 tuples, conn 9.596 ms (snapshot 6.486, append 1.165), count 22 in 1.166 ms, explain rows 1
+rep 3 load 1 site 50000 siteLivePosts deletions: 4967 tuples, conn 230.934 ms (snapshot 159.776, append 69.444), count 4967 in 110.967 ms, explain rows 1
+rep 3 load 1 queue-done 100 completions: 100 tuples, conn 12.025 ms (snapshot 7.575, append 2.698), count 100 in 2.01 ms, explain rows 1
+rep 3 load 1 seed site 112 siteLivePosts live: 102 tuples, conn 45.32 ms (snapshot 5.661, append 37.944), count 102 in 1.578 ms, explain rows 1
+rep 3 load 1 seed site 22 siteLivePosts deletions: 3 tuples, conn 50.704 ms (snapshot 2.682, append 2.297), count 3 in 2.397 ms, explain rows 1
+rep 3 load 1 queue-done 1000 open: 0 tuples, conn 10.469 ms (snapshot 8.609, append 0), count 0 in 11.195 ms, explain rows 1
+rep 3 load 1 queue-done 100000 completions: 100000 tuples, conn 2369.511 ms (snapshot 605.445, append 1761.719), count 100000 in 273.223 ms, explain rows 1
+rep 3 load 1 queue-open 10000 completions: 0 tuples, conn 52.058 ms (snapshot 49.312, append 0), count 0 in 42.035 ms, explain rows 1
+rep 3 load 1 seed site 3228 siteLivePosts live: 2917 tuples, conn 110.309 ms (snapshot 26.17, append 81.832), count 2917 in 16.916 ms, explain rows 1
+rep 3 load 1 queue-open 10000 open: 10000 tuples, conn 241.307 ms (snapshot 52.405, append 182.859), count 10000 in 36.423 ms, explain rows 1
+rep 3 load 1 seed site 3228 sitePosts: 3228 tuples, conn 82.856 ms (snapshot 16.261, append 64.24), count 3228 in 6.304 ms, explain rows 1
+rep 3 load 1 queue-open 50000 completions: 0 tuples, conn 140.545 ms (snapshot 137.003, append 0), count 0 in 96.539 ms, explain rows 1
+rep 3 load 1 site 50000 sitePosts: 50000 tuples, conn 1211.219 ms (snapshot 153.31, append 1055.293), count 50000 in 64.941 ms, explain rows 1
+rep 3 load 1 site 10000 sitePosts: 10000 tuples, conn 236.137 ms (snapshot 55.561, append 174.719), count 10000 in 19.789 ms, explain rows 1
+rep 3 load 1 queue-open 1000 open: 1000 tuples, conn 49.594 ms (snapshot 11.044, append 36.088), count 1000 in 6.555 ms, explain rows 1
+rep 3 load 1 seed site 22 siteLivePosts live: 19 tuples, conn 5.552 ms (snapshot 2.289, append 1.664), count 19 in 2.386 ms, explain rows 1
+rep 3 load 1 queue-open 1000 completions: 0 tuples, conn 10.719 ms (snapshot 8.597, append 0), count 0 in 7.493 ms, explain rows 1
+rep 3 load 1 queue-open 50000 open: 50000 tuples, conn 1274.921 ms (snapshot 219.752, append 1048.848), count 50000 in 127.483 ms, explain rows 1
+rep 3 load 1 queue-done 50000 completions: 50000 tuples, conn 1200.986 ms (snapshot 317.582, append 881.217), count 50000 in 182.753 ms, explain rows 1
+rep 3 load 1 queue-done 1000 completions: 1000 tuples, conn 33.588 ms (snapshot 14.2, append 15.232), count 1000 in 9.057 ms, explain rows 1
+rep 3 load 1 queue-done 100 open: 0 tuples, conn 9.015 ms (snapshot 5.986, append 0), count 0 in 7.158 ms, explain rows 1
+rep 3 load 1 queue-done 10000 open: 0 tuples, conn 76.808 ms (snapshot 70.51, append 0), count 0 in 36.943 ms, explain rows 1
+rep 3 load 1 seed site 3228 siteLivePosts deletions: 311 tuples, conn 23.259 ms (snapshot 14.973, append 6.649), count 311 in 20.594 ms, explain rows 1
+background: 9539 reads in 12.103 s
+rep 1 load 0 seed site 112 siteLivePosts live: 102 tuples, conn 18.137 ms (snapshot 7.829, append 6.46), count 102 in 2.976 ms, explain rows 1
+rep 1 load 0 queue-done 100000 completions: 100000 tuples, conn 5605.321 ms (snapshot 3853.11, append 1749.347), count 100000 in 252.769 ms, explain rows 1
+rep 1 load 0 site 10000 siteLivePosts live: 9023 tuples, conn 212.274 ms (snapshot 52.311, append 156.86), count 9023 in 23.915 ms, explain rows 1
+rep 1 load 0 seed post 6 postComments: 6 tuples, conn 9.65 ms (snapshot 3.912, append 2.673), count 6 in 1.102 ms, explain rows 1
+rep 1 load 0 queue-open 50000 completions: 0 tuples, conn 104.147 ms (snapshot 101.228, append 0), count 0 in 87.246 ms, explain rows 1
+rep 1 load 0 site 50000 siteLivePosts live: 45033 tuples, conn 1416.707 ms (snapshot 559.912, append 853.148), count 45033 in 120.823 ms, explain rows 1
+rep 1 load 0 seed site 112 sitePosts: 112 tuples, conn 9.447 ms (snapshot 3.511, append 3.213), count 112 in 1.167 ms, explain rows 1
+rep 1 load 0 queue-open 10000 open: 10000 tuples, conn 231.718 ms (snapshot 56.211, append 172.721), count 10000 in 22.711 ms, explain rows 1
+rep 1 load 0 queue-open 1000 completions: 0 tuples, conn 11.243 ms (snapshot 8.551, append 0), count 0 in 5.366 ms, explain rows 1
+rep 1 load 0 queue-done 10000 open: 0 tuples, conn 47.541 ms (snapshot 44.82, append 0), count 0 in 31.77 ms, explain rows 1
+rep 1 load 0 queue-open 10000 completions: 0 tuples, conn 35.281 ms (snapshot 32.151, append 0), count 0 in 20.37 ms, explain rows 1
+rep 1 load 0 seed site 112 siteLivePosts deletions: 10 tuples, conn 7.818 ms (snapshot 3.93, append 1.721), count 10 in 1.801 ms, explain rows 1
+rep 1 load 0 site 10000 sitePosts: 10000 tuples, conn 217.006 ms (snapshot 45.059, append 168.971), count 10000 in 12.846 ms, explain rows 1
+rep 1 load 0 queue-open 50000 open: 50000 tuples, conn 1546.032 ms (snapshot 567.033, append 975.342), count 50000 in 91.45 ms, explain rows 1
+rep 1 load 0 seed site 22 sitePosts: 22 tuples, conn 7.571 ms (snapshot 3.534, append 1.849), count 22 in 1.327 ms, explain rows 1
+rep 1 load 0 queue-done 1000 open: 0 tuples, conn 14.006 ms (snapshot 11.496, append 0), count 0 in 8.697 ms, explain rows 1
+rep 1 load 0 queue-done 100 completions: 100 tuples, conn 10.569 ms (snapshot 4.733, append 3.106), count 100 in 2.396 ms, explain rows 1
+rep 1 load 0 queue-done 50000 open: 0 tuples, conn 176.32 ms (snapshot 173.568, append 0), count 0 in 143.468 ms, explain rows 1
+rep 1 load 0 queue-done 100 open: 0 tuples, conn 6.087 ms (snapshot 3.315, append 0), count 0 in 1.953 ms, explain rows 1
+rep 1 load 0 seed site 3228 siteLivePosts deletions: 311 tuples, conn 23.687 ms (snapshot 15.777, append 5.794), count 311 in 8.815 ms, explain rows 1
+rep 1 load 0 post 1000 postComments: 1000 tuples, conn 29.188 ms (snapshot 8.159, append 18.288), count 1000 in 3.253 ms, explain rows 1
+rep 1 load 0 post 10000 postComments: 10000 tuples, conn 239.885 ms (snapshot 50.239, append 187.061), count 10000 in 12.891 ms, explain rows 1
+rep 1 load 0 seed site 3228 sitePosts: 3228 tuples, conn 70.08 ms (snapshot 14.27, append 53.187), count 3228 in 7.024 ms, explain rows 1
+rep 1 load 0 site 50000 sitePosts: 50000 tuples, conn 1406.091 ms (snapshot 439.624, append 963.432), count 50000 in 53.507 ms, explain rows 1
+rep 1 load 0 queue-done 100000 open: 0 tuples, conn 295.663 ms (snapshot 292.503, append 0), count 0 in 239.606 ms, explain rows 1
+rep 1 load 0 queue-done 1000 completions: 1000 tuples, conn 35.151 ms (snapshot 17.98, append 14.715), count 1000 in 7.402 ms, explain rows 1
+rep 1 load 0 queue-done 50000 completions: 50000 tuples, conn 1923.922 ms (snapshot 1109.162, append 811.974), count 50000 in 130.679 ms, explain rows 1
+rep 1 load 0 seed post 26 postComments: 26 tuples, conn 6.762 ms (snapshot 2.877, append 1.788), count 26 in 1.228 ms, explain rows 1
+rep 1 load 0 seed site 22 siteLivePosts live: 19 tuples, conn 5.577 ms (snapshot 2.418, append 1.511), count 19 in 1.34 ms, explain rows 1
+rep 1 load 0 seed site 22 siteLivePosts deletions: 3 tuples, conn 5.504 ms (snapshot 2.259, append 1.178), count 3 in 1.357 ms, explain rows 1
+rep 1 load 0 queue-open 1000 open: 1000 tuples, conn 32.086 ms (snapshot 10.869, append 18.58), count 1000 in 5.604 ms, explain rows 1
+rep 1 load 0 site 50000 siteLivePosts deletions: 4967 tuples, conn 202.934 ms (snapshot 129.509, append 70.485), count 4967 in 85.199 ms, explain rows 1
+rep 1 load 0 site 10000 siteLivePosts deletions: 977 tuples, conn 56.909 ms (snapshot 38.444, append 15.486), count 977 in 21.525 ms, explain rows 1
+rep 1 load 0 seed site 3228 siteLivePosts live: 2917 tuples, conn 72.312 ms (snapshot 19.019, append 50.619), count 2917 in 9.22 ms, explain rows 1
+rep 1 load 0 queue-done 10000 completions: 10000 tuples, conn 264.142 ms (snapshot 112.24, append 148.927), count 10000 in 35.148 ms, explain rows 1
+rep 1 load 1 queue-done 50000 open: 0 tuples, conn 195.373 ms (snapshot 188.825, append 0), count 0 in 146.263 ms, explain rows 1
+rep 1 load 1 seed post 26 postComments: 26 tuples, conn 14.065 ms (snapshot 2.432, append 6.129), count 26 in 1.081 ms, explain rows 1
+rep 1 load 1 post 10000 postComments: 10000 tuples, conn 253.508 ms (snapshot 50.83, append 199.323), count 10000 in 26.564 ms, explain rows 1
+rep 1 load 1 site 50000 siteLivePosts live: 45033 tuples, conn 1495.842 ms (snapshot 600.314, append 887.155), count 45033 in 108.929 ms, explain rows 1
+rep 1 load 1 post 1000 postComments: 1000 tuples, conn 35.511 ms (snapshot 10.554, append 18.637), count 1000 in 3.462 ms, explain rows 1
+rep 1 load 1 queue-open 50000 completions: 0 tuples, conn 119.323 ms (snapshot 115.82, append 0), count 0 in 101.707 ms, explain rows 1
+rep 1 load 1 seed site 112 sitePosts: 112 tuples, conn 11.152 ms (snapshot 4.017, append 5.296), count 112 in 1.889 ms, explain rows 1
+rep 1 load 1 seed post 6 postComments: 6 tuples, conn 7.427 ms (snapshot 2.236, append 2.518), count 6 in 0.949 ms, explain rows 1
+rep 1 load 1 site 50000 siteLivePosts deletions: 4967 tuples, conn 226.172 ms (snapshot 149.181, append 74.872), count 4967 in 108.892 ms, explain rows 1
+rep 1 load 1 site 10000 sitePosts: 10000 tuples, conn 238.119 ms (snapshot 61.172, append 174.669), count 10000 in 14.945 ms, explain rows 1
+rep 1 load 1 seed site 112 siteLivePosts deletions: 10 tuples, conn 13.26 ms (snapshot 5.361, append 1.164), count 10 in 2.767 ms, explain rows 1
+rep 1 load 1 queue-open 1000 open: 1000 tuples, conn 40.698 ms (snapshot 19.823, append 17.288), count 1000 in 7.399 ms, explain rows 1
+rep 1 load 1 queue-done 100000 open: 0 tuples, conn 327.724 ms (snapshot 325.3, append 0), count 0 in 295.018 ms, explain rows 1
+rep 1 load 1 queue-open 50000 open: 50000 tuples, conn 1665.326 ms (snapshot 621.056, append 1041.275), count 50000 in 110.505 ms, explain rows 1
+rep 1 load 1 site 50000 sitePosts: 50000 tuples, conn 1492.661 ms (snapshot 475.992, append 1014.516), count 50000 in 52.78 ms, explain rows 1
+rep 1 load 1 queue-done 50000 completions: 50000 tuples, conn 2145.108 ms (snapshot 1282.987, append 860.103), count 50000 in 195.999 ms, explain rows 1
+rep 1 load 1 site 10000 siteLivePosts live: 9023 tuples, conn 229.991 ms (snapshot 72.482, append 155.195), count 9023 in 36.478 ms, explain rows 1
+rep 1 load 1 seed site 22 siteLivePosts deletions: 3 tuples, conn 7.424 ms (snapshot 3.578, append 1.686), count 3 in 2.016 ms, explain rows 1
+rep 1 load 1 seed site 3228 sitePosts: 3228 tuples, conn 68.238 ms (snapshot 15.017, append 50.636), count 3228 in 4.815 ms, explain rows 1
+rep 1 load 1 seed site 22 sitePosts: 22 tuples, conn 8.641 ms (snapshot 2.966, append 1.639), count 22 in 1.185 ms, explain rows 1
+rep 1 load 1 seed site 112 siteLivePosts live: 102 tuples, conn 8.781 ms (snapshot 2.875, append 3.65), count 102 in 1.919 ms, explain rows 1
+rep 1 load 1 queue-done 10000 open: 0 tuples, conn 77.835 ms (snapshot 74.3, append 0), count 0 in 37.988 ms, explain rows 1
+rep 1 load 1 site 10000 siteLivePosts deletions: 977 tuples, conn 64.497 ms (snapshot 46.866, append 14.318), count 977 in 34.57 ms, explain rows 1
+rep 1 load 1 queue-done 10000 completions: 10000 tuples, conn 290.132 ms (snapshot 137.407, append 148.173), count 10000 in 53.107 ms, explain rows 1
+rep 1 load 1 queue-done 100 completions: 100 tuples, conn 8.515 ms (snapshot 3.519, append 2.541), count 100 in 2.241 ms, explain rows 1
+rep 1 load 1 queue-open 1000 completions: 0 tuples, conn 12.433 ms (snapshot 10.603, append 0), count 0 in 6.343 ms, explain rows 1
+rep 1 load 1 queue-done 100 open: 0 tuples, conn 6.773 ms (snapshot 4.608, append 0), count 0 in 5.033 ms, explain rows 1
+rep 1 load 1 queue-done 1000 open: 0 tuples, conn 13.536 ms (snapshot 10.734, append 0), count 0 in 8.379 ms, explain rows 1
+rep 1 load 1 queue-open 10000 open: 10000 tuples, conn 236.804 ms (snapshot 60.329, append 173.601), count 10000 in 28.422 ms, explain rows 1
+rep 1 load 1 seed site 3228 siteLivePosts live: 2917 tuples, conn 69.712 ms (snapshot 17.044, append 47.367), count 2917 in 10.328 ms, explain rows 1
+rep 1 load 1 seed site 22 siteLivePosts live: 19 tuples, conn 5.537 ms (snapshot 2.253, append 1.264), count 19 in 1.328 ms, explain rows 1
+rep 1 load 1 seed site 3228 siteLivePosts deletions: 311 tuples, conn 23.879 ms (snapshot 16.752, append 4.945), count 311 in 10.885 ms, explain rows 1
+rep 1 load 1 queue-open 10000 completions: 0 tuples, conn 47.111 ms (snapshot 42.885, append 0), count 0 in 24.664 ms, explain rows 1
+rep 1 load 1 queue-done 1000 completions: 1000 tuples, conn 38.645 ms (snapshot 20.157, append 14.149), count 1000 in 10.637 ms, explain rows 1
+rep 1 load 1 queue-done 100000 completions: 100000 tuples, conn 5844.362 ms (snapshot 4020.857, append 1821.191), count 100000 in 303.79 ms, explain rows 1
+background: 14455 reads in 17.492 s
+rep 2 load 0 queue-done 100000 completions: 100000 tuples, conn 5357.27 ms (snapshot 3609.13, append 1744.301), count 100000 in 261.041 ms, explain rows 1
+rep 2 load 0 queue-done 1000 open: 0 tuples, conn 12.935 ms (snapshot 10.374, append 0), count 0 in 8.047 ms, explain rows 1
+rep 2 load 0 queue-open 1000 open: 1000 tuples, conn 31.119 ms (snapshot 9.372, append 19.111), count 1000 in 5.445 ms, explain rows 1
+rep 2 load 0 queue-done 100 completions: 100 tuples, conn 10.301 ms (snapshot 4.256, append 3.571), count 100 in 2.586 ms, explain rows 1
+rep 2 load 0 queue-done 100000 open: 0 tuples, conn 289.245 ms (snapshot 286.255, append 0), count 0 in 238.059 ms, explain rows 1
+rep 2 load 0 seed site 3228 siteLivePosts deletions: 311 tuples, conn 24.376 ms (snapshot 15.96, append 6.494), count 311 in 9.594 ms, explain rows 1
+rep 2 load 0 seed site 22 sitePosts: 22 tuples, conn 6.812 ms (snapshot 2.421, append 2.123), count 22 in 1.026 ms, explain rows 1
+rep 2 load 0 post 10000 postComments: 10000 tuples, conn 211.687 ms (snapshot 41.49, append 167.329), count 10000 in 13.35 ms, explain rows 1
+rep 2 load 0 queue-done 1000 completions: 1000 tuples, conn 31.538 ms (snapshot 13.68, append 15.354), count 1000 in 7.385 ms, explain rows 1
+rep 2 load 0 queue-open 50000 open: 50000 tuples, conn 1506.423 ms (snapshot 561.459, append 942.033), count 50000 in 91.342 ms, explain rows 1
+rep 2 load 0 site 50000 siteLivePosts deletions: 4967 tuples, conn 195.5 ms (snapshot 120.747, append 71.757), count 4967 in 84.819 ms, explain rows 1
+rep 2 load 0 seed site 22 siteLivePosts live: 19 tuples, conn 4.951 ms (snapshot 2.096, append 1.11), count 19 in 1.358 ms, explain rows 1
+rep 2 load 0 queue-done 10000 open: 0 tuples, conn 52.737 ms (snapshot 49.761, append 0), count 0 in 32.593 ms, explain rows 1
+rep 2 load 0 queue-open 10000 completions: 0 tuples, conn 37.434 ms (snapshot 32.325, append 0), count 0 in 20.881 ms, explain rows 1
+rep 2 load 0 seed site 112 siteLivePosts live: 102 tuples, conn 9.263 ms (snapshot 3.308, append 3.777), count 102 in 1.712 ms, explain rows 1
+rep 2 load 0 queue-done 50000 open: 0 tuples, conn 159.545 ms (snapshot 155.976, append 0), count 0 in 127.745 ms, explain rows 1
+rep 2 load 0 queue-done 100 open: 0 tuples, conn 7.407 ms (snapshot 3.865, append 0), count 0 in 2.529 ms, explain rows 1
+rep 2 load 0 queue-open 1000 completions: 0 tuples, conn 11.653 ms (snapshot 8.854, append 0), count 0 in 5.163 ms, explain rows 1
+rep 2 load 0 queue-done 50000 completions: 50000 tuples, conn 1976.229 ms (snapshot 1126.966, append 845.939), count 50000 in 134.318 ms, explain rows 1
+rep 2 load 0 site 10000 sitePosts: 10000 tuples, conn 217.115 ms (snapshot 43.438, append 170.772), count 10000 in 12.691 ms, explain rows 1
+rep 2 load 0 queue-open 50000 completions: 0 tuples, conn 113.671 ms (snapshot 110.796, append 0), count 0 in 78.42 ms, explain rows 1
+rep 2 load 0 site 10000 siteLivePosts deletions: 977 tuples, conn 54.219 ms (snapshot 35.826, append 15.514), count 977 in 21.868 ms, explain rows 1
+rep 2 load 0 seed post 26 postComments: 26 tuples, conn 5.13 ms (snapshot 1.793, append 1.4), count 26 in 0.905 ms, explain rows 1
+rep 2 load 0 seed site 112 sitePosts: 112 tuples, conn 7.505 ms (snapshot 2.607, append 2.91), count 112 in 1.243 ms, explain rows 1
+rep 2 load 0 seed site 3228 siteLivePosts live: 2917 tuples, conn 67.357 ms (snapshot 17.978, append 46.806), count 2917 in 8.705 ms, explain rows 1
+rep 2 load 0 queue-done 10000 completions: 10000 tuples, conn 263.168 ms (snapshot 104.834, append 155.343), count 10000 in 32.446 ms, explain rows 1
+rep 2 load 0 queue-open 10000 open: 10000 tuples, conn 230.005 ms (snapshot 52.903, append 173.912), count 10000 in 21.954 ms, explain rows 1
+rep 2 load 0 post 1000 postComments: 1000 tuples, conn 27.268 ms (snapshot 7.524, append 16.871), count 1000 in 3.416 ms, explain rows 1
+rep 2 load 0 site 50000 sitePosts: 50000 tuples, conn 1419.293 ms (snapshot 446.518, append 969.52), count 50000 in 48.326 ms, explain rows 1
+rep 2 load 0 site 50000 siteLivePosts live: 45033 tuples, conn 1462.498 ms (snapshot 554.302, append 905.601), count 45033 in 95.564 ms, explain rows 1
+rep 2 load 0 seed site 112 siteLivePosts deletions: 10 tuples, conn 6.19 ms (snapshot 2.915, append 1.204), count 10 in 2.438 ms, explain rows 1
+rep 2 load 0 seed site 22 siteLivePosts deletions: 3 tuples, conn 4.878 ms (snapshot 1.956, append 1.009), count 3 in 1.399 ms, explain rows 1
+rep 2 load 0 seed post 6 postComments: 6 tuples, conn 6.788 ms (snapshot 3.091, append 1.313), count 6 in 0.987 ms, explain rows 1
+rep 2 load 0 site 10000 siteLivePosts live: 9023 tuples, conn 215.197 ms (snapshot 55.52, append 156.916), count 9023 in 27.084 ms, explain rows 1
+rep 2 load 0 seed site 3228 sitePosts: 3228 tuples, conn 70.828 ms (snapshot 13.795, append 54.342), count 3228 in 4.452 ms, explain rows 1
+rep 2 load 1 seed site 22 siteLivePosts deletions: 3 tuples, conn 15.513 ms (snapshot 5.956, append 5.422), count 3 in 1.727 ms, explain rows 1
+rep 2 load 1 queue-open 50000 completions: 0 tuples, conn 137.25 ms (snapshot 135.017, append 0), count 0 in 104.263 ms, explain rows 1
+rep 2 load 1 queue-done 50000 completions: 50000 tuples, conn 2208.694 ms (snapshot 1266.274, append 934.001), count 50000 in 157.234 ms, explain rows 1
+rep 2 load 1 site 50000 siteLivePosts live: 45033 tuples, conn 1708.982 ms (snapshot 616.57, append 1007.008), count 45033 in 120.069 ms, explain rows 1
+rep 2 load 1 queue-done 50000 open: 0 tuples, conn 236.812 ms (snapshot 233.504, append 0), count 0 in 151.748 ms, explain rows 1
+rep 2 load 1 seed site 112 sitePosts: 112 tuples, conn 9.919 ms (snapshot 4.847, append 3.342), count 112 in 1.597 ms, explain rows 1
+rep 2 load 1 queue-open 10000 completions: 0 tuples, conn 45.491 ms (snapshot 40.304, append 0), count 0 in 23.601 ms, explain rows 1
+rep 2 load 1 queue-open 1000 open: 1000 tuples, conn 57.06 ms (snapshot 16.717, append 31.631), count 1000 in 8.411 ms, explain rows 1
+rep 2 load 1 seed site 112 siteLivePosts deletions: 10 tuples, conn 6.391 ms (snapshot 2.877, append 1.689), count 10 in 1.477 ms, explain rows 1
+rep 2 load 1 queue-done 100 open: 0 tuples, conn 6.422 ms (snapshot 4.273, append 0), count 0 in 2.697 ms, explain rows 1
+rep 2 load 1 seed post 26 postComments: 26 tuples, conn 8.488 ms (snapshot 3.281, append 1.883), count 26 in 1.414 ms, explain rows 1
+rep 2 load 1 queue-done 100 completions: 100 tuples, conn 12.472 ms (snapshot 8.59, append 2.117), count 100 in 3.095 ms, explain rows 1
+rep 2 load 1 queue-done 1000 open: 0 tuples, conn 13.543 ms (snapshot 11.023, append 0), count 0 in 11.246 ms, explain rows 1
+rep 2 load 1 post 10000 postComments: 10000 tuples, conn 238.117 ms (snapshot 55.786, append 179.208), count 10000 in 26.096 ms, explain rows 1
+rep 2 load 1 site 10000 sitePosts: 10000 tuples, conn 274.698 ms (snapshot 45.566, append 221.493), count 10000 in 24.974 ms, explain rows 1
+rep 2 load 1 site 10000 siteLivePosts live: 9023 tuples, conn 220.881 ms (snapshot 57.375, append 160.197), count 9023 in 49.636 ms, explain rows 1
+rep 2 load 1 queue-done 10000 completions: 10000 tuples, conn 275.25 ms (snapshot 111.455, append 160.896), count 10000 in 34.427 ms, explain rows 1
+rep 2 load 1 queue-open 10000 open: 10000 tuples, conn 234.694 ms (snapshot 57.643, append 174.619), count 10000 in 30.986 ms, explain rows 1
+rep 2 load 1 seed site 22 siteLivePosts live: 19 tuples, conn 6.658 ms (snapshot 2.318, append 2.502), count 19 in 1.978 ms, explain rows 1
+rep 2 load 1 queue-done 100000 open: 0 tuples, conn 368.008 ms (snapshot 362.869, append 0), count 0 in 302.84 ms, explain rows 1
+rep 2 load 1 seed site 3228 siteLivePosts live: 2917 tuples, conn 83.573 ms (snapshot 31.712, append 49.617), count 2917 in 14.568 ms, explain rows 1
+rep 2 load 1 site 50000 sitePosts: 50000 tuples, conn 1525.029 ms (snapshot 475.748, append 1047.064), count 50000 in 57.49 ms, explain rows 1
+rep 2 load 1 seed site 22 sitePosts: 22 tuples, conn 7.775 ms (snapshot 3.354, append 2.796), count 22 in 0.626 ms, explain rows 1
+rep 2 load 1 queue-open 1000 completions: 0 tuples, conn 10.956 ms (snapshot 8.587, append 0), count 0 in 6.008 ms, explain rows 1
+rep 2 load 1 queue-done 1000 completions: 1000 tuples, conn 38.057 ms (snapshot 13.333, append 19.111), count 1000 in 26.361 ms, explain rows 1
+rep 2 load 1 queue-open 50000 open: 50000 tuples, conn 1700.742 ms (snapshot 649.635, append 1048.494), count 50000 in 128.366 ms, explain rows 1
+rep 2 load 1 queue-done 100000 completions: 100000 tuples, conn 5910.184 ms (snapshot 4097.522, append 1808.656), count 100000 in 323.402 ms, explain rows 1
+rep 2 load 1 post 1000 postComments: 1000 tuples, conn 38.95 ms (snapshot 16.933, append 17.759), count 1000 in 3.947 ms, explain rows 1
+rep 2 load 1 site 50000 siteLivePosts deletions: 4967 tuples, conn 240.373 ms (snapshot 154.13, append 80.349), count 4967 in 99.015 ms, explain rows 1
+rep 2 load 1 seed site 3228 sitePosts: 3228 tuples, conn 68.943 ms (snapshot 12.758, append 54.285), count 3228 in 6.054 ms, explain rows 1
+rep 2 load 1 seed site 3228 siteLivePosts deletions: 311 tuples, conn 44.354 ms (snapshot 34.785, append 5.718), count 311 in 10.203 ms, explain rows 1
+rep 2 load 1 seed site 112 siteLivePosts live: 102 tuples, conn 9.501 ms (snapshot 3.471, append 2.446), count 102 in 1.573 ms, explain rows 1
+rep 2 load 1 seed post 6 postComments: 6 tuples, conn 10.541 ms (snapshot 5.314, append 1.232), count 6 in 0.962 ms, explain rows 1
+rep 2 load 1 queue-done 10000 open: 0 tuples, conn 68.176 ms (snapshot 63.364, append 0), count 0 in 36.952 ms, explain rows 1
+rep 2 load 1 site 10000 siteLivePosts deletions: 977 tuples, conn 59.246 ms (snapshot 41.878, append 14.95), count 977 in 35.927 ms, explain rows 1
+background: 14271 reads in 18.136 s
+rep 3 load 0 seed site 22 sitePosts: 22 tuples, conn 12.243 ms (snapshot 4.178, append 4.837), count 22 in 1.429 ms, explain rows 1
+rep 3 load 0 seed site 3228 siteLivePosts deletions: 311 tuples, conn 29.693 ms (snapshot 17.802, append 8.825), count 311 in 9.956 ms, explain rows 1
+rep 3 load 0 queue-open 50000 completions: 0 tuples, conn 123.583 ms (snapshot 118.217, append 0), count 0 in 84.692 ms, explain rows 1
+rep 3 load 0 site 10000 sitePosts: 10000 tuples, conn 228.34 ms (snapshot 42.72, append 182.461), count 10000 in 18.86 ms, explain rows 1
+rep 3 load 0 post 10000 postComments: 10000 tuples, conn 239.947 ms (snapshot 42.89, append 194.068), count 10000 in 13.513 ms, explain rows 1
+rep 3 load 0 post 1000 postComments: 1000 tuples, conn 35.251 ms (snapshot 10.333, append 22.085), count 1000 in 4.162 ms, explain rows 1
+rep 3 load 0 seed site 112 sitePosts: 112 tuples, conn 10.845 ms (snapshot 3.571, append 4.421), count 112 in 1.137 ms, explain rows 1
+rep 3 load 0 site 10000 siteLivePosts deletions: 977 tuples, conn 56.661 ms (snapshot 36.962, append 16.546), count 977 in 24.477 ms, explain rows 1
+rep 3 load 0 queue-open 50000 open: 50000 tuples, conn 1586.606 ms (snapshot 574.934, append 1009.284), count 50000 in 97.909 ms, explain rows 1
+rep 3 load 0 site 50000 sitePosts: 50000 tuples, conn 1394.803 ms (snapshot 438.855, append 952.348), count 50000 in 54.491 ms, explain rows 1
+rep 3 load 0 seed post 26 postComments: 26 tuples, conn 6.953 ms (snapshot 2.964, append 1.958), count 26 in 1.054 ms, explain rows 1
+rep 3 load 0 site 10000 siteLivePosts live: 9023 tuples, conn 204.197 ms (snapshot 52.162, append 149.155), count 9023 in 23.817 ms, explain rows 1
+rep 3 load 0 seed site 112 siteLivePosts live: 102 tuples, conn 9.219 ms (snapshot 3.275, append 3.395), count 102 in 2.237 ms, explain rows 1
+rep 3 load 0 queue-done 100000 completions: 100000 tuples, conn 5542.705 ms (snapshot 3745.822, append 1793.674), count 100000 in 252.917 ms, explain rows 1
+rep 3 load 0 queue-open 10000 completions: 0 tuples, conn 33.556 ms (snapshot 30.14, append 0), count 0 in 21.036 ms, explain rows 1
+rep 3 load 0 queue-done 100000 open: 0 tuples, conn 296.873 ms (snapshot 293.979, append 0), count 0 in 244.374 ms, explain rows 1
+rep 3 load 0 seed site 22 siteLivePosts deletions: 3 tuples, conn 7.518 ms (snapshot 3.567, append 1.696), count 3 in 1.511 ms, explain rows 1
+rep 3 load 0 site 50000 siteLivePosts live: 45033 tuples, conn 1466.932 ms (snapshot 558.764, append 904.417), count 45033 in 107.631 ms, explain rows 1
+rep 3 load 0 seed site 3228 siteLivePosts live: 2917 tuples, conn 76.18 ms (snapshot 24.156, append 49.039), count 2917 in 9.087 ms, explain rows 1
+rep 3 load 0 seed site 3228 sitePosts: 3228 tuples, conn 72.267 ms (snapshot 17.093, append 52.595), count 3228 in 5.514 ms, explain rows 1
+rep 3 load 0 queue-done 50000 open: 0 tuples, conn 218.235 ms (snapshot 215.606, append 0), count 0 in 154.941 ms, explain rows 1
+rep 3 load 0 queue-open 1000 open: 1000 tuples, conn 32.868 ms (snapshot 10.679, append 19.132), count 1000 in 6.27 ms, explain rows 1
+rep 3 load 0 queue-done 10000 open: 0 tuples, conn 46.295 ms (snapshot 43.398, append 0), count 0 in 36.469 ms, explain rows 1
+rep 3 load 0 queue-done 1000 completions: 1000 tuples, conn 54.375 ms (snapshot 21.561, append 29.368), count 1000 in 8.869 ms, explain rows 1
+rep 3 load 0 queue-done 100 open: 0 tuples, conn 6.378 ms (snapshot 3.533, append 0), count 0 in 2.28 ms, explain rows 1
+rep 3 load 0 queue-done 1000 open: 0 tuples, conn 13.7 ms (snapshot 10.809, append 0), count 0 in 7.98 ms, explain rows 1
+rep 3 load 0 site 50000 siteLivePosts deletions: 4967 tuples, conn 302.73 ms (snapshot 227.311, append 72.25), count 4967 in 91.246 ms, explain rows 1
+rep 3 load 0 queue-done 100 completions: 100 tuples, conn 11.486 ms (snapshot 5.006, append 3.886), count 100 in 2.95 ms, explain rows 1
+rep 3 load 0 queue-open 10000 open: 10000 tuples, conn 233.427 ms (snapshot 55.318, append 172.966), count 10000 in 43.048 ms, explain rows 1
+rep 3 load 0 queue-done 50000 completions: 50000 tuples, conn 2106.011 ms (snapshot 1126.418, append 976.855), count 50000 in 304.367 ms, explain rows 1
+rep 3 load 0 seed post 6 postComments: 6 tuples, conn 174.413 ms (snapshot 4.029, append 1.856), count 6 in 1.128 ms, explain rows 1
+rep 3 load 0 seed site 112 siteLivePosts deletions: 10 tuples, conn 9.208 ms (snapshot 4.693, append 1.662), count 10 in 1.886 ms, explain rows 1
+rep 3 load 0 queue-done 10000 completions: 10000 tuples, conn 275.87 ms (snapshot 121.417, append 151.217), count 10000 in 35.96 ms, explain rows 1
+rep 3 load 0 seed site 22 siteLivePosts live: 19 tuples, conn 7.975 ms (snapshot 3.563, append 1.908), count 19 in 1.409 ms, explain rows 1
+rep 3 load 0 queue-open 1000 completions: 0 tuples, conn 12.855 ms (snapshot 9.914, append 0), count 0 in 5.789 ms, explain rows 1
+rep 3 load 1 site 10000 siteLivePosts live: 9023 tuples, conn 248.788 ms (snapshot 74.175, append 170.11), count 9023 in 29.185 ms, explain rows 1
+rep 3 load 1 post 1000 postComments: 1000 tuples, conn 28.538 ms (snapshot 10.451, append 16.431), count 1000 in 4.608 ms, explain rows 1
+rep 3 load 1 site 10000 siteLivePosts deletions: 977 tuples, conn 68.174 ms (snapshot 46.638, append 16.52), count 977 in 32.859 ms, explain rows 1
+rep 3 load 1 seed post 6 postComments: 6 tuples, conn 7.79 ms (snapshot 2.574, append 1.917), count 6 in 1.537 ms, explain rows 1
+rep 3 load 1 queue-done 10000 completions: 10000 tuples, conn 269.928 ms (snapshot 114.251, append 153.883), count 10000 in 56.526 ms, explain rows 1
+rep 3 load 1 queue-done 100000 open: 0 tuples, conn 356.947 ms (snapshot 352.597, append 0), count 0 in 393.69 ms, explain rows 1
+rep 3 load 1 seed site 112 siteLivePosts deletions: 10 tuples, conn 13.015 ms (snapshot 4.888, append 2.158), count 10 in 3.839 ms, explain rows 1
+rep 3 load 1 post 10000 postComments: 10000 tuples, conn 221.374 ms (snapshot 43.743, append 174.344), count 10000 in 16.965 ms, explain rows 1
+rep 3 load 1 site 50000 siteLivePosts live: 45033 tuples, conn 1663.072 ms (snapshot 749.458, append 911.066), count 45033 in 118.359 ms, explain rows 1
+rep 3 load 1 queue-done 50000 open: 0 tuples, conn 219.17 ms (snapshot 214.482, append 0), count 0 in 187.169 ms, explain rows 1
+rep 3 load 1 seed site 112 sitePosts: 112 tuples, conn 36.44 ms (snapshot 4.162, append 3.967), count 112 in 1.506 ms, explain rows 1
+rep 3 load 1 seed post 26 postComments: 26 tuples, conn 8.725 ms (snapshot 4.994, append 1.89), count 26 in 0.833 ms, explain rows 1
+rep 3 load 1 seed site 22 sitePosts: 22 tuples, conn 7.069 ms (snapshot 3.229, append 1.947), count 22 in 0.543 ms, explain rows 1
+rep 3 load 1 site 50000 siteLivePosts deletions: 4967 tuples, conn 212.001 ms (snapshot 141.008, append 68.619), count 4967 in 109.866 ms, explain rows 1
+rep 3 load 1 queue-done 100 completions: 100 tuples, conn 22.184 ms (snapshot 14.555, append 3.671), count 100 in 2.124 ms, explain rows 1
+rep 3 load 1 seed site 112 siteLivePosts live: 102 tuples, conn 13.648 ms (snapshot 4.697, append 2.625), count 102 in 2.15 ms, explain rows 1
+rep 3 load 1 seed site 22 siteLivePosts deletions: 3 tuples, conn 9.138 ms (snapshot 3.738, append 1.23), count 3 in 2.434 ms, explain rows 1
+rep 3 load 1 queue-done 1000 open: 0 tuples, conn 16.274 ms (snapshot 12.153, append 0), count 0 in 8.875 ms, explain rows 1
+rep 3 load 1 queue-done 100000 completions: 100000 tuples, conn 6206.637 ms (snapshot 4327.422, append 1871.705), count 100000 in 329.707 ms, explain rows 1
+rep 3 load 1 queue-open 10000 completions: 0 tuples, conn 53.52 ms (snapshot 48.291, append 0), count 0 in 39.056 ms, explain rows 1
+rep 3 load 1 seed site 3228 siteLivePosts live: 2917 tuples, conn 78.783 ms (snapshot 27.341, append 48.988), count 2917 in 18.859 ms, explain rows 1
+rep 3 load 1 queue-open 10000 open: 10000 tuples, conn 254.787 ms (snapshot 72.997, append 174.631), count 10000 in 46.058 ms, explain rows 1
+rep 3 load 1 seed site 3228 sitePosts: 3228 tuples, conn 74.029 ms (snapshot 16.582, append 53.943), count 3228 in 7.5 ms, explain rows 1
+rep 3 load 1 queue-open 50000 completions: 0 tuples, conn 125.147 ms (snapshot 119.151, append 0), count 0 in 115.688 ms, explain rows 1
+rep 3 load 1 site 50000 sitePosts: 50000 tuples, conn 1562.85 ms (snapshot 524.443, append 1035.301), count 50000 in 53.933 ms, explain rows 1
+rep 3 load 1 site 10000 sitePosts: 10000 tuples, conn 234.992 ms (snapshot 56.079, append 176.346), count 10000 in 20.586 ms, explain rows 1
+rep 3 load 1 queue-open 1000 open: 1000 tuples, conn 34.745 ms (snapshot 14.571, append 17.677), count 1000 in 7.792 ms, explain rows 1
+rep 3 load 1 seed site 22 siteLivePosts live: 19 tuples, conn 5.999 ms (snapshot 2.725, append 1.41), count 19 in 1.281 ms, explain rows 1
+rep 3 load 1 queue-open 1000 completions: 0 tuples, conn 11.152 ms (snapshot 8.877, append 0), count 0 in 5.562 ms, explain rows 1
+rep 3 load 1 queue-open 50000 open: 50000 tuples, conn 1694.082 ms (snapshot 671.57, append 1019.602), count 50000 in 190.388 ms, explain rows 1
+rep 3 load 1 queue-done 50000 completions: 50000 tuples, conn 2366.702 ms (snapshot 1407.358, append 957.373), count 50000 in 168.248 ms, explain rows 1
+rep 3 load 1 queue-done 1000 completions: 1000 tuples, conn 50.667 ms (snapshot 21.688, append 26.103), count 1000 in 11.324 ms, explain rows 1
+rep 3 load 1 queue-done 100 open: 0 tuples, conn 7.875 ms (snapshot 5.872, append 0), count 0 in 3.023 ms, explain rows 1
+rep 3 load 1 queue-done 10000 open: 0 tuples, conn 55.04 ms (snapshot 51.963, append 0), count 0 in 57.86 ms, explain rows 1
+rep 3 load 1 seed site 3228 siteLivePosts deletions: 311 tuples, conn 39.151 ms (snapshot 30.103, append 6.752), count 311 in 10.513 ms, explain rows 1
+background: 14018 reads in 18.783 s

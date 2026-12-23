@@ -1,0 +1,82 @@
+case,size,variant,statements,rows,buffers,ms,nodes,same
+queue-done 100 completions,100,paged,1,100,1115,6.631,Nested Loop,
+queue-done 100 completions,100,one,1,100,1110,1.31,Nested Loop,same
+queue-done 100 completions,100,pinned,1,100,1110,1.049,Nested Loop,same
+queue-done 100 open,100,paged,1,0,1011,1.211,Nested Loop,
+queue-done 100 open,100,one,1,0,1011,1.058,Nested Loop,same
+queue-done 100 open,100,pinned,1,0,1011,0.723,Nested Loop,same
+queue-done 1000 completions,1000,paged,1,1000,11014,13.576,Nested Loop,
+queue-done 1000 completions,1000,one,1,1000,11014,9.652,Nested Loop,same
+queue-done 1000 completions,1000,pinned,1,1000,11014,10.04,Nested Loop,same
+queue-done 1000 open,1000,paged,1,0,10015,7.35,Nested Loop,
+queue-done 1000 open,1000,one,1,0,10015,9.162,Nested Loop,same
+queue-done 1000 open,1000,pinned,1,0,10015,7.225,Nested Loop,same
+queue-done 10000 completions,10000,paged,2,10000,180108,118.598,Nested Loop,
+queue-done 10000 completions,10000,one,1,10000,110052,58.256,Nested Loop,same
+queue-done 10000 completions,10000,pinned,1,10000,110052,73.727,Nested Loop,same
+queue-done 10000 open,10000,paged,1,0,100053,49.346,Nested Loop,
+queue-done 10000 open,10000,one,1,0,100053,59.092,Nested Loop,same
+queue-done 10000 open,10000,pinned,1,0,100053,43.139,Nested Loop,same
+queue-done 50000 completions,50000,paged,6,50000,2701730,1227.995,Nested Loop,
+queue-done 50000 completions,50000,one,1,50000,550285,241.663,Nested Loop,same
+queue-done 50000 completions,50000,pinned,1,50000,550285,233.318,Nested Loop,same
+queue-done 50000 open,50000,paged,1,0,500286,177.388,Nested Loop,
+queue-done 50000 open,50000,one,1,0,500286,178.109,Nested Loop,same
+queue-done 50000 open,50000,pinned,1,0,500286,242.049,Nested Loop,same
+queue-done 100000 completions,100000,paged,11,100000,9906398,4473.715,Nested Loop,
+queue-done 100000 completions,100000,one,1,100000,1100578,572.482,Nested Loop,same
+queue-done 100000 completions,100000,pinned,1,100000,1100578,556.507,Nested Loop,same
+queue-done 100000 open,100000,paged,1,0,1000579,371.933,Nested Loop,
+queue-done 100000 open,100000,one,1,0,1000579,347.154,Nested Loop,same
+queue-done 100000 open,100000,pinned,1,0,1000579,378.811,Nested Loop,same
+queue-open 1000 completions,1000,paged,1,0,7013,5.462,Nested Loop,
+queue-open 1000 completions,1000,one,1,0,7013,6.872,Nested Loop,same
+queue-open 1000 completions,1000,pinned,1,0,7013,6.831,Nested Loop,same
+queue-open 1000 open,1000,paged,1,1000,7013,11.481,Nested Loop,
+queue-open 1000 open,1000,one,1,1000,7013,8.232,Nested Loop,same
+queue-open 1000 open,1000,pinned,1,1000,7013,8.252,Nested Loop,same
+queue-open 10000 completions,10000,paged,1,0,70052,46.177,Nested Loop,
+queue-open 10000 completions,10000,one,1,0,70052,41.913,Nested Loop,same
+queue-open 10000 completions,10000,pinned,1,0,70052,39.76,Nested Loop,same
+queue-open 10000 open,10000,paged,2,10000,70065,42.623,Nested Loop,
+queue-open 10000 open,10000,one,1,10000,70052,43.688,Nested Loop,same
+queue-open 10000 open,10000,pinned,1,10000,70052,53.698,Nested Loop,same
+queue-open 50000 completions,50000,paged,1,0,350288,121.944,Nested Loop,
+queue-open 50000 completions,50000,one,1,0,350288,108.354,Nested Loop,same
+queue-open 50000 completions,50000,pinned,1,0,350288,115.705,Nested Loop,same
+queue-open 50000 open,50000,paged,6,50000,1050899,591.237,Nested Loop,
+queue-open 50000 open,50000,one,1,50000,350288,150.382,Nested Loop,same
+queue-open 50000 open,50000,pinned,1,50000,350288,157.794,Nested Loop,same
+site 10000 sitePosts,10000,paged,2,10000,40063,29.632,Nested Loop,
+site 10000 sitePosts,10000,one,1,10000,40050,27.968,Nested Loop,same
+site 10000 sitePosts,10000,pinned,1,10000,40050,30.174,Nested Loop,same
+site 10000 siteLivePosts deletions,10000,paged,1,977,73959,37.529,Nested Loop,
+site 10000 siteLivePosts deletions,10000,one,1,977,73959,35.48,Nested Loop,same
+site 10000 siteLivePosts deletions,10000,pinned,1,977,73959,35.833,Nested Loop,same
+site 10000 siteLivePosts live,10000,paged,1,9023,72983,41.113,Nested Loop,
+site 10000 siteLivePosts live,10000,one,1,9023,72983,42.734,Nested Loop,same
+site 10000 siteLivePosts live,10000,pinned,1,9023,72983,39.813,Nested Loop,same
+site 50000 sitePosts,50000,paged,6,50000,600895,412.767,Nested Loop,
+site 50000 sitePosts,50000,one,1,50000,200280,96.155,Nested Loop,same
+site 50000 sitePosts,50000,pinned,1,50000,200280,106.237,Nested Loop,same
+site 50000 siteLivePosts deletions,50000,paged,1,4967,370149,137.033,Nested Loop,
+site 50000 siteLivePosts deletions,50000,one,1,4967,370149,138.165,Nested Loop,same
+site 50000 siteLivePosts deletions,50000,pinned,1,4967,370149,144.222,Nested Loop,same
+site 50000 siteLivePosts live,50000,paged,5,45033,1016690,582.95,Nested Loop,
+site 50000 siteLivePosts live,50000,one,1,45033,365183,242.018,Nested Loop,same
+site 50000 siteLivePosts live,50000,pinned,1,45033,365183,162.71,Nested Loop,same
+post 1000 postComments,1000,paged,1,1000,4014,4.083,Nested Loop,
+post 1000 postComments,1000,one,1,1000,4014,4.233,Nested Loop,same
+post 1000 postComments,1000,pinned,1,1000,4014,4.072,Nested Loop,same
+post 10000 postComments,10000,paged,2,10000,40073,29.217,Nested Loop,
+post 10000 postComments,10000,one,1,10000,40060,30.356,Nested Loop,same
+post 10000 postComments,10000,pinned,1,10000,40060,27.462,Nested Loop,same
+seed site 3228 sitePosts,3228,paged,1,3228,12934,10.544,Nested Loop,
+seed site 3228 sitePosts,3228,one,1,3228,12934,10.278,Nested Loop,same
+seed site 3228 sitePosts,3228,pinned,1,3228,12934,9.029,Nested Loop,same
+seed site 3228 siteLivePosts deletions,3228,paged,1,311,23863,12.489,Nested Loop,
+seed site 3228 siteLivePosts deletions,3228,one,1,311,23863,13.558,Nested Loop,same
+seed site 3228 siteLivePosts deletions,3228,pinned,1,311,23863,12.557,Nested Loop,same
+seed site 3228 siteLivePosts live,3228,paged,1,2917,23553,16.469,Nested Loop,
+seed site 3228 siteLivePosts live,3228,one,1,2917,23553,17.279,Nested Loop,same
+seed site 3228 siteLivePosts live,3228,pinned,1,2917,23553,15.958,Nested Loop,same

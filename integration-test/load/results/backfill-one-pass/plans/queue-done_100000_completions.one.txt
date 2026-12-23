@@ -1,0 +1,34 @@
+Sort (actual time=672.732..694.709 rows=100000 loops=1)
+  Sort Key: (sort(ARRAY[f2.fact_id, f3.fact_id], 'desc'::text))
+  Sort Method: external merge  Disk: 21240kB
+  Buffers: shared hit=1100578, temp read=2655 written=2656
+  I/O Timings: temp read=4.394 write=8.878
+  ->  Nested Loop (actual time=0.084..595.834 rows=100000 loops=1)
+        Buffers: shared hit=1100578
+        ->  Nested Loop (actual time=0.074..385.931 rows=100000 loops=1)
+              Buffers: shared hit=700578
+              ->  Nested Loop (actual time=0.067..210.064 rows=100000 loops=1)
+                    Buffers: shared hit=400577
+                    ->  Nested Loop (actual time=0.055..28.867 rows=100000 loops=1)
+                          Buffers: shared hit=577
+                          ->  Index Scan using ux_fact on fact f1 (actual time=0.030..0.032 rows=1 loops=1)
+                                Index Cond: (((hash)::text = 'Ay54umvHcHRXPghXrpUz4+VAyk2wnvxhTQTJ3iAqnqaUOSR3B5G8YShDiZRpwOmebG8ffWXw6f5aiJW0S4gelg=='::text) AND (fact_type_id = 7))
+                                Buffers: shared hit=5
+                          ->  Index Only Scan using ix_predecessor on edge e1 (actual time=0.021..15.560 rows=100000 loops=1)
+                                Index Cond: ((predecessor_fact_id = f1.fact_id) AND (role_id = 8))
+                                Heap Fetches: 0
+                                Buffers: shared hit=572
+                    ->  Index Scan using fact_pkey on fact f2 (actual time=0.001..0.001 rows=1 loops=100000)
+                          Index Cond: (fact_id = e1.successor_fact_id)
+                          Buffers: shared hit=400000
+              ->  Index Only Scan using ix_predecessor on edge e2 (actual time=0.001..0.001 rows=1 loops=100000)
+                    Index Cond: ((predecessor_fact_id = f2.fact_id) AND (role_id = 9))
+                    Heap Fetches: 0
+                    Buffers: shared hit=300001
+        ->  Index Scan using fact_pkey on fact f3 (actual time=0.002..0.002 rows=1 loops=100000)
+              Index Cond: (fact_id = e2.successor_fact_id)
+              Buffers: shared hit=400000
+Planning:
+  Buffers: shared hit=64
+Planning Time: 0.779 ms
+Execution Time: 701.873 ms
