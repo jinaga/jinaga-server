@@ -3056,3 +3056,295 @@ the estimate. (The one-worker rows were not rerun.)
 - **Not rerun:** the blog matrix (only siteLivePosts' deletions feed
   changes there, and only for readers within the window: 163 → 3 buffers
   on a median site); the one-worker trigger rows; the rate sweep.
+
+## Feed-log setup cost (2026-12-23)
+
+[Completions feed empty read](#completions-feed-empty-read-2026-12-23) left
+the trigger estimating a log's init, before it had measured one, as
+`max(10, 20·f̂)`, f̂ the instance's observed fallback read. Since that change a
+caught-up read costs about 3 ms of connection time at any history, while a
+backfill still appends the feed's whole history, so the estimate was 60 ms
+for an init of 2.4 s. This section measures what an init costs, finds an
+estimate the trigger can compute before the log exists, puts it in the
+trigger, and remeasures the decision. Code at d58556f; raw rows in
+`results/init-cost/`.
+
+### What an init costs
+
+`init-cost.ts` initializes each of 35 feed instances once per repetition
+through `PostgresFeedLog.force` and reads the init's connection time by part
+from the new `stats().lastInit` (`initialize` now meters every checkout it
+makes). The instances (`init-cost-seed.sh`, template `loadtest_initcost`,
+582k facts): both feeds of all-completed queues of 100 to 100,000 items
+(completions: N tuples; open: none, after a walk of N items) and of all-open
+queues of 1,000 to 50,000 (the reverse); sitePosts and both siteLivePosts
+feeds of sites with 22 to 50,000 posts (10% deleted); postComments of posts
+with 6 to 10,000 comments. Each repetition starts from a fresh copy of the
+template, prewarmed (`pg_prewarm`), in a shuffled order; idle, and beside 4
+closed-loop readers of the blog seed's feeds on a second store with no log
+(about 700 reads/s). 3 repetitions each, 210 inits.
+
+| feed | tuples | statements | connection ms | snapshot | append | probe count ms | 20·f̂ |
+|---|---|---|---|---|---|---|---|
+| queue completions, 100 items | 100 | 1 | 12.1 | 5.1 | 4.3 | 2.4 | 75 |
+| queue completions, 1,000 | 1,000 | 1 | 38.6 | 17.6 | 18.1 | 9.0 | 79 |
+| queue completions, 10,000 | 10,000 | 2 | 298 | 125 | 169 | 36.2 | 85 |
+| queue completions, 50,000 | 50,000 | 6 | 2,447 | 1,366 | 1,077 | 168 | 95 |
+| queue completions, 100,000 | 100,000 | 11 | **6,136** | **4,065** | 2,067 | 298 | 172 |
+| queue open (all done), 10,000 | 0 | 1 | 53.8 | 50.4 | 0 | 34.0 | 66 |
+| queue open (all done), 100,000 | 0 | 1 | 345 | 341 | 0 | 279 | 65 |
+| queue open (all open), 50,000 | 50,000 | 6 | 1,927 | 621 | 1,303 | 98.4 | 71 |
+| queue completions (all open), 50,000 | 0 | 1 | 122 | 119 | 0 | 104 | 84 |
+| sitePosts, 22 posts | 22 | 1 | 9.8 | 3.8 | 3.0 | 1.2 | 123 |
+| sitePosts, 3,228 | 3,228 | 1 | 77.6 | 16.3 | 58.3 | 5.4 | 62 |
+| sitePosts, 50,000 | 50,000 | 6 | 1,615 | 473 | 1,138 | 60.9 | 68 |
+| siteLivePosts live, 50,000 | 45,033 | 5 | 1,651 | 652 | 996 | 130 | 74 |
+| siteLivePosts deletions, 50,000 | 4,967 | 1 | 231 | 146 | 80.6 | 101 | 88 |
+| postComments, 10,000 | 10,000 | 2 | 264 | 46.5 | 214 | 13.9 | 61 |
+
+Idle means of 3; every row, both loads, is in `ana-init.md`. Connection ms
+is what the init's checkouts held; wall time is within 2% of it at the
+median (1.87× at most, one small init that waited for the pool under load).
+Snapshot is the backfill's transaction, append the one
+`jinaga_feed_log_append` call; the rest (the instance row, the shape count,
+marking it ready) is 3–8 ms.
+
+- **Two parts, neither bounded by the read.** The append costs about 20 µs
+  per tuple (fit 1.6 + 0.0197·N ms, median error ×1.14). The snapshot walks
+  what the feed's written join order walks, once per backfill statement of
+  10,000 rows: for the completions feed every statement walks every item
+  (its bookmark bound is on the last join), so at 100,000 items 11
+  statements take 4.1 s of the 6.1. A feed that appends nothing but walks a
+  long history (the open feed of a finished queue) costs its walk alone:
+  345 ms at 100,000 items.
+- **Fit.** Over all 210 inits, weighted by 1/cost: connection ms ≈
+  8.3 + 0.0216·N_tuples + 0.0033·N_walked·statements (median ×1.15, 99%
+  within 2×), N_walked the rows the first join returns (the queue's items,
+  the site's posts, the post's comments). With the probe's count time T in
+  place of the walk: **≈ 5.8 + 0.0232·N + 1.07·T·(⌊N/10⁴⌋ + 1)** (median
+  ×1.12, 99% within 2×, worst ×4.4: an 8 ms init that took 34 ms once,
+  in its fixed part). Load raises the walk 10–35% and leaves the append
+  alone.
+- **Under read load** the same fit holds (100% of inits within 2×, worst
+  ×1.86). Postgres CPU per init is about its connection time idle; under
+  load the cluster's CPU includes the readers' and is not attributable.
+
+### What the trigger can know before the log exists
+
+Each candidate was run just before each init, against the same instance:
+
+| estimator | its cost | median error | worst | within 2× (idle / load) |
+|---|---|---|---|---|
+| `max(10, 20·f̂)` (before) | none | ×4.8 | ×85 (under) | 25% / 28% |
+| `EXPLAIN` of the backfill without a limit: planner rows, a + b·rows | 1.4 ms planning | ×8.9 | ×1,038 (under) | 23% / 22% |
+| count of the feed's tuples N: a + b·N | the count | ×1.4 | ×65 (under) | 66% / 63% |
+| **count N in T ms: 6 + 0.023·N + 1.1·T·(⌊N/10⁴⌋ + 1)** | **the count, once** | **×1.12** | ×4.3 (under) / ×1.9 (over) | **98% / 100%** |
+
+- **Planner rows** are 1 for every feed: the given is pinned by hash, and the
+  planner prices each join at the edge table's average fan-out, not this
+  given's. Rejected.
+- **The reader's bookmark and the high-water mark** say where the feed's
+  newest tuple is, not how many there are; a worker that starts caught up
+  shows no page of the history at all. Rejected.
+- **A learned per-shape coefficient** of the old kind, init ÷ f̂, ranges from
+  3 to 710 within the completions shape (100 to 100,000 items), because f̂
+  no longer grows with the history. A per-tuple coefficient still needs N.
+  Rejected.
+- **The count alone** misses the walk: the open feed of a finished queue
+  appends nothing and walks everything.
+- **The count and its time** (chosen): `sqlFromFeed` now also writes
+  `count`, `SELECT count(*)` over the feed's joins and conditions with no
+  bookmark filter, ordering or limit. Under the backfill's join order it
+  walks what one backfill statement walks and sorts nothing, so its time T
+  stands for one statement's walk. Its cost is T: 0.9–320 ms here; 4–6% of
+  the init of a feed that appends 10,000 tuples or more, 10–25% of a small
+  one's, 40–90% of one that walks a long history to append few (it is the
+  same walk). It runs once per instance.
+
+### The change
+
+- **`DemandTracker`** (`demand.ts`). An instance is initialized only once
+  its init cost is known: measured, after an earlier init, or probed. The
+  probe's estimate is `initCostMs + initTupleMs·N + initScanRatio·T·(⌊N /
+  10,000⌋ + 1)`, defaults 6, 0.023 and 1.1, the fit rounded (98% / 100% of
+  inits within 2×, idle / under load). `wantsProbe` asks for one probe per
+  instance, when its net saving first exceeds `initCostMs`, the least an
+  init can cost. A count that runs past `probeTimeoutMs` (5,000; every count
+  measured took at most 320 ms) is stopped, and the instance's init is then
+  taken as at least what that walk costs, `initCostMs + initScanRatio ·
+  5,000`. `initReadRatio` is gone, and a configuration that sets it is
+  refused. An instance whose init cost is not known adds nothing to its
+  shape's surplus (`shapePays`).
+- **`PostgresFeedLog.probe`** (`feed-log.ts`) runs `count` in a read-only
+  transaction with the backfill's join order (`join_collapse_limit` and
+  `from_collapse_limit` 1) and the timeout, set in one statement, on a
+  pooled connection, after the read that asked for it; the read is not
+  delayed. A probe that fails for another reason records nothing, so a
+  later read probes again. `stats()` reports `probes`, `probesExceeded`,
+  `probeMsTotal` and, per instance, `initCostKnown`.
+- **After an init** the trigger records the connection time the init's
+  checkouts held (`lastInit.connectionMs`), not its wall time from start to
+  ready, so an init that waited for the pool is not charged for the wait.
+  A re-initialization after an eviction uses it.
+- **Unchanged:** the 6 h horizon, 1 ms per landing write, the read
+  pricing, the shape term and eviction. The remeasurement below gave no
+  reason to change them.
+
+### The decision, remeasured
+
+`decision.sh`: the queue-worker protocol of [Workers polling
+queues](#workers-polling-queues-1) (two all-completed queues, workers polling
+both feeds every 5 minutes compressed 150×, a producer at 1 item per hour per
+queue, 30 s measured) for 100 to 50,000 items and 1, 5, 20 and 50 workers per
+queue, one run per mechanism: the fallback; the log forced, with the cache,
+whose instances report their measured init; and the cost trigger with the
+cache after 200 s of settling (1.5 compressed horizons, so the decayed counts
+reach 77% of steady state). With `BASE` a worktree of 6a4566e, its trigger
+ran the 5-worker cells too. `ana.py` → `ana-decision.md`.
+
+**After the fact**, per feed instance and horizon: a log saves K · 72 ·
+(f − l) − landing writes · 1 ms against an init it pays once, with f the
+store's fallback read (the trigger's per-instance measure; the pool's hold per
+request, both feeds' mean, agrees within its spread), l the log's hold per
+request with the cache, and the init measured in the forced run.
+
+| history | workers | feed | fallback read ms | init ms | saved per horizon ms | after the fact | probe trigger | its estimate | trigger at 6a4566e |
+|---|---|---|---|---|---|---|---|---|---|
+| 100 | 1–50 | both | 5–17 | 8–23 | 356–59,466 | pays | logged | 9–28 | logged (K = 5) |
+| 1,000 | 1–50 | both | 4.5–10 | 15–64 | 332–27,204 | pays | logged | 20–61 | logged (K = 5) |
+| 10,000 | 1 | completions | 4.31 | 361 | 296 | **does not pay** | **not logged** | 327 | – |
+| 10,000 | 1 | open | 4.66 | 58 | 314 | pays | logged | 77 | – |
+| 10,000 | 5 | completions | 7.32 | 332 | 2,568 | pays | logged | 347 | logged |
+| 10,000 | 5 | open | 3.94 | 53 | 1,345 | pays | logged | 99 | logged |
+| 10,000 | 20, 50 | both | 3.6–6.9 | 57–434 | 5,765–20,640 | pays | logged | 69–421 | – |
+| 50,000 | 1 | completions | 4.04 | 2,657 | 277 | **does not pay** | **not logged** | 2,576 | – |
+| 50,000 | 1 | open | 2.52 | 202 | 161 | **does not pay** | **not logged** | 240 | – |
+| 50,000 | 5 | completions | 3.56 | 2,728 | 1,217 | **does not pay** | **not logged** | 2,369 | **logged** |
+| 50,000 | 5 | open | 3.76 | 240 | 1,283 | pays | logged | 264 | logged |
+| 50,000 | 20 | completions | 3.49 | 2,364 | 4,896 | pays | not logged † | 3,311 | – |
+| 50,000 | 20 | open | 3.38 | 230 | 4,731 | pays | logged | 215 | – |
+| 50,000 | 50 | completions | 3.54 | 2,253 | 12,738 | pays | logged | 2,251 | – |
+| 50,000 | 50 | open | 2.47 | 205 | 8,880 | pays | logged | 273 | – |
+
+Per-cell rows are in `ana-decision.md`. The fallback reads of the 100- and
+1,000-item rows are the few made before the log was ready, while the server
+warmed, and run high; those cells pay by 10× or more either way.
+
+- **The trigger now agrees with the comparison in 31 of 32 feed-cells.** It
+  leaves on the fallback what a log would not repay within a horizon: the
+  completions feed of a 10,000-item queue with one worker, of a 50,000-item
+  queue with up to 5 (by 2.2–9.6×), and the open feed of a 50,000-item queue
+  with one (161 ms saved against a 202 ms init). The trigger at 6a4566e
+  logged all four instances at 50,000 items and 5 workers, as in [Workers
+  polling queues](#workers-polling-queues-1).
+- **†, the one disagreement, is the settle, not the estimate.** At 50,000
+  items and 20 workers each completions instance had 847–965 decayed reads of
+  the 1,440 it reaches at steady state; scaled up, its net (≈ 4,100 ms)
+  passes the estimate of one queue (2,561) and about matches the other's
+  (4,061, which the probe overestimated 1.7×: four probes ran at once beside
+  40 workers' reads).
+- **What the probes cost**, 4 instances per cell: 12–20 ms at 100 items,
+  40–49 at 1,000, 170–220 at 10,000, 730–1,200 at 50,000 (180–300 ms per
+  instance, against an init of 2.3–2.7 s for completions and about 0.2 s for
+  the open feed). Where the trigger leaves a long history alone, that is the
+  whole price of knowing: at 50,000 items and one worker 856 ms, about one
+  horizon of what those reads would have saved, paid once per instance in
+  the life of the process.
+- **Estimate against the init it stood for**, where both were measured in the
+  same cell: 0.87–1.4× for completions (one queue's 1.7× above aside) and
+  0.93–1.9× for the open feed, whose small inits carry the fixed part.
+
+**The blog matrix** (`matrix.sh`, the cells of `results/cost-trigger/`, one
+run each, the trigger of this change against 6a4566e's in the same session):
+
+| R | W | reads/s: probe / 6a4566e | logs ready | init wall ms, summed: probe / 6a4566e | Postgres CPU ms per read |
+|---|---|---|---|---|---|
+| 10 | 1 | 7,602 / 8,130 | 13 / 13 | 994 / 672 | 0.121 / 0.116 |
+| 10 | 16 | 8,000 / 7,839 | 13 / 13 | 1,032 / 723 | 0.118 / 0.119 |
+| 100 | 1 | 10,264 / 11,034 | 66 / 66 | 15,828 / 6,291 | 0.074 / 0.069 |
+| 100 | 16 | 9,580 / 9,787 | 66 / 66 | 17,976 / 8,102 | 0.114 / 0.112 |
+| 500 | 1 | 15,758 / 14,098 | 114 / 114 | 44,880 / 25,551 | 0.049 / 0.052 |
+| 500 | 16 | 18,543 / 18,242 | 114 / 114 | 50,596 / 29,563 | 0.061 / 0.061 |
+
+Closed-loop readers read each instance hundreds of times a second, so every
+instance repays its init (8–100 ms) in its first second either way: both
+triggers logged the same 13, 66 and 114 instances. Reads per second and CPU
+per read are within one run's spread (±10%). The inits' summed wall time,
+from start to ready, is 1.5–2.5× higher with the probe; it includes waiting
+for the pool of 20, which the probes and the inits that follow them share
+with 100–500 spinning readers during warm-up. Not isolated, and not what the
+trigger records since this change (the connection time the init held).
+
+### Revised rule
+
+Log a feed instance when, over the 6 h horizon, its reads save more than
+its init and its landing writes cost:
+
+    Σ_reads (f − l) − 1 ms · W  >  6 + 0.023 · N + 1.1 · T · (⌊N / 10⁴⌋ + 1)   ms
+
+with f the connection time of a fallback read, l of a log read (0 from the
+cache), W the writes that land in it, N its tuples and T what counting them
+in the backfill's join order takes. In terms of what the backfill walks,
+T ≈ 0.003 ms per row of the feed's first join (N_walked), so the right side
+is about 8 + 0.022 · N + 0.0033 · N_walked · (⌊N / 10⁴⌋ + 1) ms.
+
+For K workers polling every five minutes, each read saving about 3 ms with
+the cache, the left side is about K · 216 ms, so a queue's completions feed
+(N = N_walked = items) is logged from about **K ≥ 1.5 at 10,000 items, K ≥
+11 at 50,000 and K ≥ 28 at 100,000**, and its open feed (N = 0, N_walked =
+items) from about one worker up to 50,000 items and 1.5 at 100,000. A blog instance of a few thousand
+tuples needs about 10–100 ms, a few dozen reads. The horizon, the write
+cost and the read pricing are unchanged; nothing in these runs argued for
+changing them. Keep a log while it saves anything; after an eviction, its
+re-init is priced at what the last init held.
+
+### Tests
+
+- `test/feeds/feedLogDemandSpec.ts`, "does not initialize an instance on what
+  its fallback reads cost, before its init cost is known": five workers poll
+  every five minutes for 200 polls at 3 ms a read, through the tracker's
+  existing API. **Before** (6a4566e, the test alone): fails, `logged` true,
+  since net passed 20 · f̂ = 60 ms after about 30 reads. **After**: passes.
+  New beside it: the poll model logs a queue iff K · 72 · (f − l) passes
+  the probe's estimate, across 1–50 workers and 100–100,000 items (five
+  workers log 10,000 items and not 50,000; fifty log both); an instance is
+  probed once, when net first passes `initCostMs`; a count stopped at its
+  timeout prices the init at the walk to it; a measured init replaces the
+  estimate. The hourly-reader test now expects a 100-tuple instance (init
+  about 11 ms) to be logged and a 1,000-tuple one not.
+- `integration-test/jinaga-test/feed-log.test.js`, "does not log a
+  long-history queue whose caught-up reads do not repay its backfill": a
+  worker caught up on a 15,000-item queue's completions reads through a store
+  with the default trigger until net exceeds twice 20 · f̂ and the probe has
+  run; the instance must stay on the fallback, its probed init exceed net,
+  and the estimate be within 3× of the init forced afterwards, whose measured
+  cost the trigger then uses. **Before** (6a4566e's build): fails, the
+  instance `ready`. **After**: passes. It also runs the probe's statement
+  against a real database. Two existing tests change with the API: the
+  demand test sets `initScanRatio` where it set `initReadRatio` and checks a
+  probe ran; the one-worker queue test checks a probe ran.
+- `npm run build`, `npm test`; the whole `integration-test/jinaga-test` suite
+  on a fresh database (42 suites, 340 tests); the feed-log, stream-wake,
+  save-commit-order, schema-check and feed-newest-first suites 5 runs in a
+  row (57 tests each).
+
+### Not done
+
+- **The completions backfill is quadratic.** Each 10,000-row statement of a
+  backfill re-walks a feed whose bookmark bound is past its first join: at
+  100,000 items 11 walks take 4.1 s of a 6.1 s init. A cursor over one
+  statement in the same snapshot would walk once; not changed here, so the
+  estimate keeps the statement count.
+- **The probe is paid once per instance, used or not.** It is the same walk
+  as one backfill statement, so it costs most of the init of a feed that
+  walks a long history to append little (80% for a finished 100,000-item
+  queue's open feed), and about one horizon's saving for a long history read
+  by one worker. Nothing cheaper predicted the walk: the planner's rows are
+  1 for every feed. Probes of several instances run at once and can inflate
+  each other (1.7× once here).
+- **The estimate does not follow growth.** A probe's count stands until the
+  instance is initialized or its counts decay away; writes that land
+  meanwhile are not added to N.
+- **The trigger rows are single runs** after 1.5 compressed horizons; the
+  disagreement above is a counts-not-settled effect, not rerun with a longer
+  settle. The one-worker, hourly and rate-sweep scenarios were not rerun.

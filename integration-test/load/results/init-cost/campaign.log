@@ -1,0 +1,65 @@
+fallback h=100 rate/h=1: 64 req, 2 co/req, 4.036 ms hold/req, occ 0.01 (max 1), pg 2.187 ms/req, ready  cached 
+log-forced+cache h=100 rate/h=1: 64 req, 0.063 co/req, 0.119 ms hold/req, occ 0.003 (max 1), pg 0.781 ms/req, ready 4 cached 76
+log+cache h=100 rate/h=1: 65 req, 0.077 co/req, 0.11 ms hold/req, occ 0.002 (max 1), pg 0.769 ms/req, ready 4 cached 458
+fallback h=100 rate/h=1: 323 req, 2 co/req, 3.414 ms hold/req, occ 0.039 (max 2), pg 1.641 ms/req, ready  cached 
+log-forced+cache h=100 rate/h=1: 323 req, 0.115 co/req, 0.163 ms hold/req, occ 0.007 (max 1), pg 0.372 ms/req, ready 4 cached 366
+log+cache h=100 rate/h=1: 316 req, 0.095 co/req, 0.131 ms hold/req, occ 0.004 (max 1), pg 0.38 ms/req, ready 4 cached 2299
+log+cache h=100 rate/h=1: 316 req, 0.095 co/req, 0.126 ms hold/req, occ 0.005 (max 1), pg 0.316 ms/req, ready 4 cached 2204
+fallback h=100 rate/h=1: 1245 req, 1.614 co/req, 2.381 ms hold/req, occ 0.1 (max 2), pg 1.141 ms/req, ready  cached 
+log-forced+cache h=100 rate/h=1: 1245 req, 0.068 co/req, 0.091 ms hold/req, occ 0.007 (max 2), pg 0.112 ms/req, ready 4 cached 1446
+log+cache h=100 rate/h=1: 1261 req, 0.07 co/req, 0.091 ms hold/req, occ 0.006 (max 1), pg 0.079 ms/req, ready 4 cached 8757
+fallback h=100 rate/h=1: 2988 req, 1.292 co/req, 2.245 ms hold/req, occ 0.223 (max 3), pg 0.937 ms/req, ready  cached 
+log-forced+cache h=100 rate/h=1: 2998 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.023 ms/req, ready 4 cached 3643
+log+cache h=100 rate/h=1: 3040 req, 0.019 co/req, 0.03 ms hold/req, occ 0.004 (max 2), pg 0.033 ms/req, ready 4 cached 20003
+fallback h=1000 rate/h=1: 64 req, 2 co/req, 3.857 ms hold/req, occ 0.009 (max 1), pg 2.344 ms/req, ready  cached 
+log-forced+cache h=1000 rate/h=1: 64 req, 0.063 co/req, 0.112 ms hold/req, occ 0.003 (max 1), pg 0.781 ms/req, ready 4 cached 76
+log+cache h=1000 rate/h=1: 65 req, 0.077 co/req, 0.112 ms hold/req, occ 0.002 (max 1), pg 0.769 ms/req, ready 4 cached 449
+fallback h=1000 rate/h=1: 323 req, 2 co/req, 3.356 ms hold/req, occ 0.038 (max 2), pg 1.579 ms/req, ready  cached 
+log-forced+cache h=1000 rate/h=1: 323 req, 0.115 co/req, 0.176 ms hold/req, occ 0.008 (max 1), pg 0.433 ms/req, ready 4 cached 366
+log+cache h=1000 rate/h=1: 316 req, 0.095 co/req, 0.13 ms hold/req, occ 0.005 (max 1), pg 0.285 ms/req, ready 4 cached 2285
+log+cache h=1000 rate/h=1: 318 req, 0.094 co/req, 0.125 ms hold/req, occ 0.004 (max 1), pg 0.252 ms/req, ready 4 cached 2207
+fallback h=1000 rate/h=1: 1243 req, 1.585 co/req, 2.546 ms hold/req, occ 0.107 (max 3), pg 1.134 ms/req, ready  cached 
+log-forced+cache h=1000 rate/h=1: 1245 req, 0.065 co/req, 0.093 ms hold/req, occ 0.007 (max 2), pg 0.104 ms/req, ready 4 cached 1450
+log+cache h=1000 rate/h=1: 1258 req, 0.068 co/req, 0.084 ms hold/req, occ 0.006 (max 1), pg 0.095 ms/req, ready 4 cached 8772
+fallback h=1000 rate/h=1: 2989 req, 1.232 co/req, 1.835 ms hold/req, occ 0.183 (max 3), pg 0.826 ms/req, ready  cached 
+log-forced+cache h=1000 rate/h=1: 2991 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.013 ms/req, ready 4 cached 3617
+log+cache h=1000 rate/h=1: 3040 req, 0.021 co/req, 0.034 ms hold/req, occ 0.005 (max 2), pg 0.036 ms/req, ready 4 cached 20021
+fallback h=10000 rate/h=1: 64 req, 2 co/req, 3.636 ms hold/req, occ 0.009 (max 1), pg 1.719 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=1: 64 req, 0.063 co/req, 0.122 ms hold/req, occ 0.003 (max 1), pg 0.781 ms/req, ready 4 cached 76
+log+cache h=10000 rate/h=1: 63 req, 1.048 co/req, 1.905 ms hold/req, occ 0.005 (max 1), pg 1.429 ms/req, ready 2 cached 188
+fallback h=10000 rate/h=1: 323 req, 2 co/req, 3.321 ms hold/req, occ 0.038 (max 2), pg 1.548 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=1: 323 req, 0.115 co/req, 0.171 ms hold/req, occ 0.008 (max 2), pg 0.433 ms/req, ready 4 cached 366
+log+cache h=10000 rate/h=1: 316 req, 0.095 co/req, 0.137 ms hold/req, occ 0.005 (max 1), pg 0.316 ms/req, ready 4 cached 2095
+log+cache h=10000 rate/h=1: 314 req, 0.096 co/req, 0.142 ms hold/req, occ 0.005 (max 1), pg 0.287 ms/req, ready 4 cached 2208
+fallback h=10000 rate/h=1: 1245 req, 1.618 co/req, 2.741 ms hold/req, occ 0.116 (max 3), pg 1.261 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=1: 1248 req, 0.062 co/req, 0.088 ms hold/req, occ 0.008 (max 2), pg 0.112 ms/req, ready 4 cached 1450
+log+cache h=10000 rate/h=1: 1271 req, 0.072 co/req, 0.101 ms hold/req, occ 0.008 (max 1), pg 0.118 ms/req, ready 4 cached 8501
+fallback h=10000 rate/h=1: 2992 req, 1.276 co/req, 1.98 ms hold/req, occ 0.197 (max 4), pg 0.856 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=1: 2992 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.013 ms/req, ready 4 cached 3632
+log+cache h=10000 rate/h=1: 3047 req, 0.022 co/req, 0.029 ms hold/req, occ 0.004 (max 2), pg 0.026 ms/req, ready 4 cached 20003
+fallback h=50000 rate/h=1: 64 req, 2 co/req, 3.728 ms hold/req, occ 0.009 (max 1), pg 2.5 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=1: 64 req, 0.063 co/req, 0.107 ms hold/req, occ 0.002 (max 1), pg 0.625 ms/req, ready 4 cached 77
+log+cache h=50000 rate/h=1: 64 req, 2 co/req, 2.933 ms hold/req, occ 0.007 (max 1), pg 1.563 ms/req, ready 0 cached 0
+fallback h=50000 rate/h=1: 323 req, 2 co/req, 3.341 ms hold/req, occ 0.038 (max 2), pg 1.61 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=1: 323 req, 0.115 co/req, 0.164 ms hold/req, occ 0.007 (max 1), pg 0.495 ms/req, ready 4 cached 371
+log+cache h=50000 rate/h=1: 318 req, 1.085 co/req, 1.775 ms hold/req, occ 0.021 (max 2), pg 1.069 ms/req, ready 2 cached 953
+log+cache h=50000 rate/h=1: 322 req, 0.075 co/req, 0.109 ms hold/req, occ 0.004 (max 1), pg 0.342 ms/req, ready 4 cached 1978
+fallback h=50000 rate/h=1: 1245 req, 1.622 co/req, 2.409 ms hold/req, occ 0.101 (max 3), pg 1.133 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=1: 1248 req, 0.048 co/req, 0.081 ms hold/req, occ 0.007 (max 1), pg 0.112 ms/req, ready 4 cached 1438
+log+cache h=50000 rate/h=1: 1278 req, 0.764 co/req, 1.209 ms hold/req, occ 0.053 (max 2), pg 0.595 ms/req, ready 2 cached 3920
+fallback h=50000 rate/h=1: 2992 req, 1.275 co/req, 1.961 ms hold/req, occ 0.196 (max 4), pg 0.876 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=1: 2996 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.02 ms/req, ready 4 cached 3409
+log+cache h=50000 rate/h=1: 3052 req, 0.015 co/req, 0.021 ms hold/req, occ 0.003 (max 2), pg 0.026 ms/req, ready 4 cached 15990
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] sitePosts #99: fallback
+[log] postComments #98: fallback
+[log] postComments #98: fallback
+[log] postComments #98: fallback
+[log] postComments #98: fallback
+done
