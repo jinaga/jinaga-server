@@ -54,7 +54,8 @@ import {
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
 import { checkSchema } from "./schema-check";
-import { FeedLogController, PostgresFeedLog } from "./feed-log";
+import { FeedLogController, LoggedFact, PostgresFeedLog, SaveTicket, fencedErrorCode } from "./feed-log";
+import { isLogBookmark } from "../feeds/feed-log/log-bookmark";
 import { FeedLogTrigger } from "../feeds/feed-log/demand";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
 
@@ -404,7 +405,8 @@ export class PostgresStore implements Storage {
                 feedStatements: this.feedStatements,
                 loadFactTypesFromFeed: (feed, connection) => this.loadFactTypesFromFeed(feed, connection),
                 loadRolesFromFeed: (feed, factTypes, connection) => this.loadRolesFromFeed(feed, factTypes, connection),
-                idOrderValidated: () => this.idOrderValidated()
+                idOrderValidated: () => this.idOrderValidated(),
+                saveLockKey: saveFactsLockKey
             }, feedLog)
             : null;
     }
@@ -437,6 +439,9 @@ export class PostgresStore implements Storage {
         if (this.readyPromise === null) {
             this.readyPromise = this.connectionFactory
                 .with(connection => checkSchema(connection, this.schema, this.feedLog !== null))
+                // A store that keeps feed logs recovers them before its first
+                // save is issued (`PostgresFeedLog.start`).
+                .then(() => this.feedLog ? this.feedLog.start() : undefined)
                 .catch(reason => {
                     this.readyPromise = null;
                     throw reason;
@@ -488,79 +493,120 @@ export class PostgresStore implements Storage {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
             await this.ready();
-            const { newEnvelopes, recover } = await this.connectionFactory.withThen(async (connection): Promise<{
-                newEnvelopes: FactEnvelope[];
-                factTypes: FactTypeMap;
-                roles: RoleMap;
-            }> => {
-                const factTypes = await storeFactTypes(facts, this.factTypeMap, connection, this.schema);
-                const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
-                const newFacts = sortByPredecessor(
-                    facts.filter(f => !hasFact(existingFacts, f.hash, ensureGetFactTypeId(factTypes, f.type))));
-                if (newFacts.length === 0) {
-                    return {
-                        newEnvelopes: [],
-                        factTypes,
-                        roles: emptyRoleMap()
-                    };
+            for (let attempt = 0; ; attempt++) {
+                const epoch = this.feedLog?.epoch ?? null;
+                try {
+                    return await this.saveOnce(facts, envelopes, epoch);
                 }
-
-                // `addRole` mutates the inner map it is given and
-                // `copyRoleMap` leaves those shared, so a shallow copy would
-                // put a role id into the store's own map before this save
-                // has succeeded, where a concurrent save through this store
-                // would read it. The ids this save assigns stay local until
-                // it succeeds and `mergeRoleMaps` takes them, as in
-                // `readAsIfSaved`.
-                const roles = await storeRoles(newFacts, factTypes, deepCopyRoleMap(this.roleMap), connection, this.schema);
-
-                // For each new fact, find all of the signatures that were provided.
-                const newEnvelopes = newFacts.map(fact => {
-                    const predicate = factReferenceEquals(fact);
-                    const signatures = envelopes
-                        .filter(envelope => predicate(envelope.fact))
-                        .flatMap(envelope => envelope.signatures);
-                    return {
-                        fact,
-                        signatures
-                    };
-                });
-                const publicKeys = await storePublicKeys(newEnvelopes, connection, this.schema);
-                const signatures = newEnvelopes.flatMap(envelope => envelope.signatures.map(signature => ({
-                    fact: envelope.fact,
-                    publicKeyId: getPublicKeyId(publicKeys, signature.publicKey),
-                    signature: signature.signature
-                })));
-
-                await insertFactsUnderSaveLock(newFacts, signatures, factTypes, connection, roles, this.schema);
-                return {
-                    newEnvelopes,
-                    factTypes,
-                    roles
-                };
-            }, async (connection, committed) => {
-                this.factTypeMap = mergeFactTypes(this.factTypeMap, committed.factTypes);
-                this.roleMap = mergeRoleMaps(this.roleMap, committed.roles);
-                if (this.feedLog && committed.newEnvelopes.length > 0) {
-                    // After the commit, so that the logs append only
-                    // committed tuples; on the save's own connection, so that
-                    // a logged save checks out one connection, not one per
-                    // statement; and before returning, so that the observers
-                    // the caller notifies next read logs that already hold
-                    // them. What could not be evicted on this connection is
-                    // evicted on another once this one is released.
-                    return { ...committed, recover: await this.feedLog.afterSave(committed.newEnvelopes.map(envelope => envelope.fact), connection) };
+                catch (error: any) {
+                    // A later process started on this schema and fenced this
+                    // one's saves (`PostgresFeedLog.restart`). Nothing was
+                    // inserted: recover again and save under the new epoch.
+                    if (this.feedLog && error?.code === fencedErrorCode && attempt < 3) {
+                        await this.feedLog.restart(epoch);
+                        continue;
+                    }
+                    throw error;
                 }
-                return { ...committed, recover: null };
-            });
-            if (recover) {
-                await recover();
             }
-            return newEnvelopes;
         }
         else {
             return [];
         }
+    }
+
+    private async saveOnce(facts: FactRecord[], envelopes: FactEnvelope[], epoch: number | null): Promise<FactEnvelope[]> {
+        const feedLog = this.feedLog;
+        const { newEnvelopes } = await this.connectionFactory.withThen(async (connection): Promise<{
+            newEnvelopes: FactEnvelope[];
+            factTypes: FactTypeMap;
+            roles: RoleMap;
+            logged: LoggedFact[];
+        }> => {
+            const factTypes = await storeFactTypes(facts, this.factTypeMap, connection, this.schema);
+            const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
+            const newFacts = sortByPredecessor(
+                facts.filter(f => !hasFact(existingFacts, f.hash, ensureGetFactTypeId(factTypes, f.type))));
+            if (newFacts.length === 0) {
+                return {
+                    newEnvelopes: [],
+                    factTypes,
+                    roles: emptyRoleMap(),
+                    logged: []
+                };
+            }
+
+            // `addRole` mutates the inner map it is given and
+            // `copyRoleMap` leaves those shared, so a shallow copy would
+            // put a role id into the store's own map before this save
+            // has succeeded, where a concurrent save through this store
+            // would read it. The ids this save assigns stay local until
+            // it succeeds and `mergeRoleMaps` takes them, as in
+            // `readAsIfSaved`.
+            const roles = await storeRoles(newFacts, factTypes, deepCopyRoleMap(this.roleMap), connection, this.schema);
+
+            // For each new fact, find all of the signatures that were provided.
+            const newEnvelopes = newFacts.map(fact => {
+                const predicate = factReferenceEquals(fact);
+                const signatures = envelopes
+                    .filter(envelope => predicate(envelope.fact))
+                    .flatMap(envelope => envelope.signatures);
+                return {
+                    fact,
+                    signatures
+                };
+            });
+            const publicKeys = await storePublicKeys(newEnvelopes, connection, this.schema);
+            const signatures = newEnvelopes.flatMap(envelope => envelope.signatures.map(signature => ({
+                fact: envelope.fact,
+                publicKeyId: getPublicKeyId(publicKeys, signature.publicKey),
+                signature: signature.signature
+            })));
+
+            // Outstanding from just before the insert until its facts are
+            // pending, or, if it fails, until they are looked up: the save
+            // may have committed and lost its reply (`PostgresFeedLog.failed`).
+            const ticket: SaveTicket | null = feedLog ? feedLog.issue() : null;
+            let inserted: FactMap;
+            try {
+                inserted = await insertFactsUnderSaveLock(newFacts, signatures, factTypes, connection, roles, this.schema, epoch, ticket ? ticket.token : null);
+            }
+            catch (error) {
+                if (feedLog && ticket) {
+                    feedLog.failed(ticket, newFacts);
+                }
+                throw error;
+            }
+            const logged = newFacts.map(fact => ({
+                id: inserted.get(fact.hash)!.get(ensureGetFactTypeId(factTypes, fact.type))!,
+                type: fact.type,
+                hash: fact.hash
+            }));
+            if (feedLog && ticket) {
+                await feedLog.returned(ticket, logged);
+            }
+            return {
+                newEnvelopes,
+                factTypes,
+                roles,
+                logged
+            };
+        }, async (connection, committed) => {
+            this.factTypeMap = mergeFactTypes(this.factTypeMap, committed.factTypes);
+            this.roleMap = mergeRoleMaps(this.roleMap, committed.roles);
+            if (feedLog && committed.logged.length > 0) {
+                // After the commit, so that the logs append only
+                // committed tuples; on the save's own connection, so that
+                // a logged save checks out one connection, not one per
+                // statement; and before returning, so that the observers
+                // the caller notifies next read logs that already hold
+                // them. Work that fails here stays pending and reruns in
+                // the background.
+                await feedLog.afterSave(committed.logged, connection);
+            }
+            return committed;
+        });
+        return newEnvelopes;
     }
 
     /**
@@ -811,6 +857,13 @@ export class PostgresStore implements Storage {
      * `plan_cache_mode` arrived in 12.
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
+        if (!this.feedLog && isLogBookmark(bookmark)) {
+            // A position in a log this store does not keep (the log was
+            // turned off since the reader was served from it). It says
+            // nothing about fact ids, so replay from the start, as a store
+            // with the log does for a log bookmark it cannot place.
+            bookmark = "";
+        }
         if (this.feedLog) {
             await this.ready();
             const outcome = await this.feedLog.read(feed, start, bookmark);
@@ -1525,12 +1578,12 @@ async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: Fact
  * the call then commits as it completes, inside PostgreSQL, and the lock is
  * never held while the backend waits on this process.
  */
-async function insertFactsUnderSaveLock(facts: FactRecord[], signatures: SignatureRecord[], factTypes: FactTypeMap, connection: PoolClient, roles: RoleMap, schema: string) {
+async function insertFactsUnderSaveLock(facts: FactRecord[], signatures: SignatureRecord[], factTypes: FactTypeMap, connection: PoolClient, roles: RoleMap, schema: string, epoch: number | null, token: string | null) {
     const { sql, parameters } = sqlInsertFacts(facts, signatures, roles, factTypes, schema);
     const { rows }: FactResult = await connection.query(
         'SELECT fact_id, fact_type_id, hash' +
-        ' FROM public.jinaga_insert_under_save_lock($1::integer, $2::text, $3::text, $4::text[]);',
-        [saveFactsLockKey, schema, sql, parameters]);
+        ' FROM public.jinaga_insert_under_save_lock($1::integer, $2::text, $3::text, $4::text[], $5::bigint, $6::uuid);',
+        [saveFactsLockKey, schema, sql, parameters, epoch, token]);
     return addInsertedFacts(rows, facts, emptyFactMap());
 }
 

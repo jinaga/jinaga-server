@@ -11,26 +11,41 @@ type RequiredFunction = {
 };
 
 /**
+ * A unique index a statement relies on (an `ON CONFLICT` target, or a key
+ * that turns a duplicate into an error), by the name `setup.sql` gives it and
+ * the columns it covers. It is found by its columns, so a copy of the table
+ * whose indexes PostgreSQL named for itself (`CREATE TABLE … LIKE`) passes.
+ */
+type RequiredIndex = {
+    name: string,
+    columns: string[]
+};
+
+/**
  * A table the server writes, by the columns it names, the unique indexes its
  * statements rely on, and the privileges it uses.
  */
 type RequiredTable = {
     name: string,
     columns: string[],
-    indexes: string[],
+    indexes: RequiredIndex[],
     privileges: string[]
 };
 
 const saveFunctions: RequiredFunction[] = [
     {
-        signature: "public.jinaga_insert_under_save_lock(integer, text, text, text[])",
+        signature: "public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint, uuid)",
         result: "TABLE(fact_id integer, fact_type_id integer, hash character varying)"
     }
 ];
 
 const feedLogFunctions: RequiredFunction[] = [
-    { signature: "public.jinaga_feed_log_append(text, integer[], jsonb)", result: "bigint" },
-    { signature: "public.jinaga_feed_log_remove(text, integer[], jsonb)", result: "bigint" },
+    {
+        signature: "public.jinaga_revoke_save(integer, text, uuid, text[], text[])",
+        result: "TABLE(fact_id integer, name character varying, hash character varying)"
+    },
+    { signature: "public.jinaga_feed_log_append(text, integer[], integer[], jsonb)", result: "bigint" },
+    { signature: "public.jinaga_feed_log_remove(text, integer[], integer[], jsonb)", result: "bigint" },
     {
         signature: "public.jinaga_feed_log_evict(text, integer[], text[], integer[])",
         result: "TABLE(instance_id integer, specification text)"
@@ -42,14 +57,29 @@ const feedLogTables: RequiredTable[] = [
         name: "feed_log_instance",
         columns: ["instance_id", "instance_key", "shape_key", "specification", "givens", "labels",
             "fact_types", "generation", "state", "watermark"],
-        indexes: ["ux_feed_log_instance_key"],
+        indexes: [{ name: "ux_feed_log_instance_key", columns: ["instance_key"] }],
         privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]
     },
     {
         name: "feed_log_tuple",
         columns: ["instance_id", "generation", "position", "hashes", "fact_bookmark", "removed"],
-        indexes: ["ux_feed_log_tuple", "ux_feed_log_tuple_position"],
+        indexes: [
+            { name: "ux_feed_log_tuple", columns: ["instance_id", "hashes"] },
+            { name: "ux_feed_log_tuple_position", columns: ["instance_id", "position"] }
+        ],
         privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]
+    },
+    {
+        name: "feed_log_mark",
+        columns: ["id", "high", "epoch"],
+        indexes: [{ name: "feed_log_mark_pkey", columns: ["id"] }],
+        privileges: ["SELECT", "INSERT", "UPDATE"]
+    },
+    {
+        name: "feed_log_revoked",
+        columns: ["token"],
+        indexes: [{ name: "feed_log_revoked_pkey", columns: ["token"] }],
+        privileges: ["SELECT", "INSERT", "DELETE"]
     }
 ];
 
@@ -121,9 +151,12 @@ async function tableErrors(connection: PoolClient, schema: string, table: Requir
     }
     for (const index of table.indexes) {
         const { rows: [{ found }] } = await connection.query(
-            `SELECT to_regclass($1) IS NOT NULL AS found`, [`${schema}.${index}`]);
+            `SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = $1::regclass AND i.indisunique` +
+            ` AND array(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS k (attnum, ord)` +
+            `   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum ORDER BY k.ord) = $2::text[]) AS found`,
+            [qualified, index.columns]);
         if (!found) {
-            errors.push(`The feed log table ${qualified} has no index ${index}.`);
+            errors.push(`The feed log table ${qualified} has no index ${index.name}.`);
         }
     }
     const { rows: [{ denied }] } = await connection.query(

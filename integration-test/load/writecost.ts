@@ -278,7 +278,7 @@ async function main() {
             }
             if (w0 && w1) {
                 const a = w0.write, b = w1.write;
-                const d = (k: string) => b[k] - a[k];
+                const d = (k: string) => (b[k] ?? 0) - (a[k] ?? 0);
                 row.as_saves = d("saves");
                 row.as_with_logged = d("savesWithLogged");
                 for (const k of ["totalMs", "lookupMs", "factIdMs", "removeMs", "appendMs"]) {

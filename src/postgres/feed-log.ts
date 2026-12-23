@@ -10,7 +10,7 @@ import {
     SpecificationParser,
     Trace
 } from "jinaga";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { PoolClient } from "pg";
 import { performance } from "perf_hooks";
 
@@ -58,14 +58,14 @@ import { sqlFromFeed } from "./specification-sql";
  *   order. See {@link PostgresFeedLog.initialize} for why no concurrent save
  *   is missed or doubled.
  * - **Append.** After a save commits, on the save's own connection,
- *   `afterSave` takes from this process's set of logged shapes those that
+ *   `afterSave` takes from this process's live instances the shapes that
  *   have an instance initializing or ready and pin one of the saved types,
- *   and runs their inverses (jinaga's `invertSpecification`) from each new
- *   fact they pin. An `add` inverse yields the tuples the fact completes, and
- *   a `remove` inverse the tuples it excludes. A result names the instance it
- *   belongs to by its given labels, so by its instance key, and only the
- *   instances so named are read. A save of a type no logged shape pins sends
- *   no statement.
+ *   with each instance's generation, and runs their inverses (jinaga's
+ *   `invertSpecification`) from each new fact they pin. An `add` inverse
+ *   yields the tuples the fact completes, and a `remove` inverse the tuples
+ *   it excludes. A result names the instance it belongs to by its given
+ *   labels, so by its instance key, which this process finds in memory. A
+ *   save of a type no logged shape pins sends no statement.
  * - **Removal.** A feed from `buildFeeds` carries at most one, unnested,
  *   negative level, so a tuple it excludes stays excluded. The tuple's row is
  *   marked removed; it keeps its position, which readers pass over (#158
@@ -119,23 +119,27 @@ import { sqlFromFeed } from "./specification-sql";
  * - Log bookmark of a stale generation, to a ready log: the reader starts the
  *   current log from position 0, which holds the whole history.
  * - Log bookmark to an instance with no ready log (evicted, or never
- *   initialized in this process): the fallback reads from the start. A log
- *   position says nothing about fact ids, so the only safe fact-id bookmark
- *   is the empty one.
+ *   initialized): the fallback reads from the start. A log position says
+ *   nothing about fact ids, so the only safe fact-id bookmark is the empty
+ *   one. A store with the log turned off reads every log bookmark so.
+ * - Log bookmark to a ready log an earlier run of the server left: served
+ *   from it at once, from its position when the generation matches.
  *
  * ## Limits
  *
  * - One process per database. The server assumes it, as the replicator's
- *   image (which wraps the Postgres image) deploys it. The set of logged
- *   shapes and the watermark cache are this process's memory, kept by its
- *   own commits: a second process saving to the same database would not
- *   append to this one's logs, nor drop its cached watermarks. Logs an
- *   earlier run left are found again: the shape set is loaded from
- *   `feed_log_instance` on first use.
+ *   image (which wraps the Postgres image) deploys it. The live instances
+ *   and their generations, the recovery state and the watermark cache are
+ *   this process's memory, kept by its own commits: a second process saving
+ *   to the same database would not append to this one's logs, nor drop its
+ *   cached watermarks. A process that starts fences the saves of every
+ *   earlier one (see "Crash recovery"). Logs an earlier run left are found
+ *   again: the live instances are loaded from `feed_log_instance` at start.
  * - Appends happen after the save commits, in the process that saved. A
- *   crash between the commit and the append leaves the log without the tuple
- *   (#210's outbox closes that). A failed append evicts the instance, so a
- *   log never serves with a tuple missing while the process lives.
+ *   crash between the commit and the calls loses nothing: the next start
+ *   reruns the work of every fact above the durable mark (see "Crash
+ *   recovery"). A failed call leaves its facts pending, and their work
+ *   reruns in the background until it commits.
  * - Appends to one instance are serialized by its row lock, so the writers
  *   of a hot instance queue for it. Appends to different instances do not.
  * - Shapes logged: feeds with no positive existential condition, no nested
@@ -144,6 +148,70 @@ import { sqlFromFeed } from "./specification-sql";
  *   fallback. An instance is logged only once all its givens are stored, so a
  *   late given cannot complete a tuple behind a bookmark (jinaga-spec#146).
  * - Purge is not reflected: a purge evicts every log.
+ *
+ * ## Crash recovery
+ *
+ * jinaga-spec states this protocol (`FeedLogRecovery.lean`) and proves it
+ * (`Proofs/FeedLogRecovery.lean`), over every interleaving of saves, their
+ * replies in any order, work completing in any order, failed calls, crashes
+ * at any point, recoveries and re-initializations.
+ *
+ * - **The mark.** `feed_log_mark.high` is `m`: every committed fact with
+ *   `fact_id <= m` has had its log work committed (`high_safe`). It is
+ *   written as `GREATEST(m, bound)` in a transaction of its own, at most
+ *   every `markIntervalMs` once work completes, where `bound` is the least
+ *   of `known` (the largest fact id this process knows committed), the floor
+ *   of every outstanding save, and every pending fact's id less one. A fact
+ *   is pending from its save's reply until its removal and append calls
+ *   have committed, so the mark never passes work a crash could lose.
+ * - **Saves.** A save is outstanding from just before its insert, with
+ *   `known` then as its floor: its ids are above it, whatever order the
+ *   replies come back in. Its reply makes its facts pending, and only then
+ *   is it dropped. A save whose insert fails may have committed and lost
+ *   its reply, or may still be waiting at the save lock in its backend, so
+ *   its floor stays until it is settled: `jinaga_revoke_save` revokes the
+ *   save's token and looks its facts up by hash in one call under the save
+ *   lock, and the insert, which carries the token, is refused once it is
+ *   revoked. So it committed before and its facts are found, each above the
+ *   floor becoming pending, or it never commits (assumption 9, `lost-reply`).
+ *   A lookup that fails is retried, the floor holding the mark meanwhile.
+ * - **Work.** A fact's work takes the live instances' generations before its
+ *   inverse queries, and each call writes an instance only in the generation
+ *   taken, so a tuple queried against one generation never lands in a later
+ *   one (`stale-generation`). A call that fails leaves the fact pending.
+ * - **Recovery.** Before the first save, `start` bumps the epoch and reads
+ *   the largest fact id under the save lock, evicts the instances an earlier
+ *   process left initializing, and makes every fact above the mark pending,
+ *   its work rerun through the same calls, beside new saves. Reruns are
+ *   absorbed by the append's unique key and `NOT EXISTS` and the tombstone
+ *   rule (`content_perm`). Once nothing is pending the mark reaches the
+ *   largest fact id (`quiet_advance`) and every ready log holds exactly the
+ *   feed's results (`quiet_exact`). With no mark yet, or too many facts
+ *   above it, recovery evicts every log and moves the mark instead, a
+ *   re-initialization the theorems cover (`evict-at-startup`, `deploy`):
+ *   an evicted log is served by the fallback until it is initialized again.
+ * - **Serving during recovery.** A ready log an earlier run left is served
+ *   at the first read: a tuple it lacks lands above its watermark, behind no
+ *   bookmark (`replay_above`), and a reader that keeps reading receives it
+ *   (`recovered_delivered`). Every reachable log is one the merged append
+ *   reaches (`reach_log`), so the theorems of "What a log holds" hold
+ *   through crashes.
+ * - **The fence.** PostgreSQL runs a dead client's statement to completion,
+ *   so a save of the previous process can still be waiting at the save lock
+ *   when this one starts. Each save passes this process's epoch to
+ *   `jinaga_insert_under_save_lock`, which refuses a stale one (JF001) once
+ *   it holds the lock; the bump took the same lock, and held it while
+ *   `known` was read (`admitted_awaited`, `late-commit-fenced`,
+ *   `late-commit-before-fence`). A store of this process that meets JF001
+ *   was fenced by another store on its schema: it recovers again and
+ *   retries the save, which keeps tests that open several stores working;
+ *   two live processes on one database remain unsupported.
+ *
+ * What the model leaves out, and how the server stands: one call writes
+ * several instances, and a save holds several facts, both one commit for
+ * all of them, so done-ness is one event per call; `initialize`'s own steps
+ * are argued in its comment, not modelled; the fact-id bookmark's crossing
+ * onto a log is argued under "Bookmarks".
  */
 
 /** What the store lends the log: its connections and its type and role caches. */
@@ -151,16 +219,44 @@ export interface FeedLogHost {
     connectionFactory: ConnectionFactory;
     schema: string;
     /**
-     * Whether the write path's repeated statements (inverses, fact ids,
-     * instance lookup) are sent named, as the read path's feed statements
-     * are. `"unnamed"` is for a transaction-mode pooler.
+     * Whether the write path's repeated statements (the inverses) are sent
+     * named, as the read path's feed statements are. `"unnamed"` is for a
+     * transaction-mode pooler.
      */
     feedStatements: FeedStatementMode;
     /** With a connection, any load runs on it rather than on a pooled one. */
     loadFactTypesFromFeed(feed: Specification, connection?: PoolClient): Promise<FactTypeMap>;
     loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap, connection?: PoolClient): Promise<RoleMap>;
     idOrderValidated(): Promise<boolean>;
+    /** The first key of the save lock (`PostgresStore`), which recovery takes to fence older processes. */
+    saveLockKey: number;
 }
+
+/** A committed fact whose log work is pending: its id, type and hash. */
+export interface LoggedFact {
+    id: number;
+    type: string;
+    hash: string;
+}
+
+/**
+ * A save issued and not yet settled, with its floor: the largest fact id
+ * this process knew committed when it was issued.
+ */
+export interface SaveTicket {
+    readonly floor: number;
+    /**
+     * The save's own token, which its insert carries. `failed` revokes it
+     * under the save lock, after which the insert is refused (JF002).
+     */
+    readonly token: string;
+}
+
+/** The steps of a fact's log work a test may hold (`PostgresFeedLog.onStep`). */
+export type FeedLogStep = "ret" | "lost" | "generation" | "query" | "remove" | "append" | "done" | "failed";
+
+/** The error a save meets when a later process has started on its schema. */
+export const fencedErrorCode = "JF001";
 
 /** The control surface a host or a load harness uses. */
 export interface FeedLogController {
@@ -188,7 +284,45 @@ export interface FeedLogController {
     idle(): Promise<void>;
     /** Turn the watermark cache on or off (on by default). */
     setWatermarkCache(enabled: boolean): void;
+    /**
+     * Advance the durable high-water mark `m` as far as the work this
+     * process knows committed allows, and resolve with it.
+     */
+    advanceMark(): Promise<number>;
     stats(): FeedLogStats;
+}
+
+/** The crash-recovery state of this process (jinaga-spec's `FeedLogRecovery.lean`). */
+export interface FeedLogRecoveryStats {
+    /** This process's epoch, the one its saves pass to the save lock's fence. */
+    epoch: number | null;
+    /** The durable mark `m` as this process last wrote or read it. */
+    high: number;
+    /** The largest fact id this process knows committed. */
+    known: number;
+    /** Saves issued and not settled. */
+    outstanding: number;
+    /** Committed facts whose log work has not committed. */
+    pending: number;
+    /** Of those, the ones whose work runs in the background (recovery, retries). */
+    rerun: number;
+    /** Facts found above `m` at startup, and whether the startup evicted every log instead. */
+    recoveredFacts: number;
+    evictedAtStartup: boolean;
+    /** Initializations an earlier process left unfinished, evicted at startup. */
+    abandonedInitializations: number;
+    /** From the start of recovery until nothing it found was pending, in ms; null until then. */
+    recoveryMs: number | null;
+    /** Background batches of log work run, and those that failed. */
+    rerunBatches: number;
+    rerunFailures: number;
+    /** Failed saves whose facts were looked up, and the facts found committed. */
+    lostReplies: number;
+    lostReplyFacts: number;
+    /** Writes of `m`. */
+    advances: number;
+    /** Restarts after this process's saves were fenced by a later one. */
+    restarts: number;
 }
 
 export interface FeedLogStats {
@@ -221,6 +355,7 @@ export interface FeedLogStats {
     probeMsTotal: number;
     /** Where the write path spends its time; cumulative. */
     write: FeedLogWriteStats;
+    recovery: FeedLogRecoveryStats;
     watermarkCache: { enabled: boolean; entries: number };
     /**
      * Per instance this process knows: decayed reads and landing writes, the
@@ -271,23 +406,11 @@ export interface FeedLogWriteStats {
     /** Wall time of every `afterSave`, end to end. */
     totalMs: number;
     /**
-     * The lookup of the logged shapes that pin a saved type, in this
-     * process's memory (and, for the first save, the load of the set).
+     * The lookup of the logged shapes that pin a saved type, and of the
+     * generations of their live instances, in this process's memory. No
+     * statement: the instances an inverse names are found there too.
      */
     shapesMs: number;
-    /**
-     * The query for the logged instances the inverses' results name, by
-     * instance key. It runs only when an inverse returned a row.
-     */
-    lookupMs: number;
-    lookupStatements: number;
-    /** Instance rows the lookup returned, summed over saves. */
-    lookupRows: number;
-    /** Instance keys the lookup asked for, summed over saves. */
-    lookupKeys: number;
-    /** The query for the saved facts' ids. */
-    factIdMs: number;
-    factIdStatements: number;
     /** Inverse queries, by shape key. */
     inverses: { [shapeKey: string]: FeedLogInverseStats };
     /** Removals: one call each, the instance locks and the tombstones. */
@@ -318,8 +441,6 @@ function emptyWriteStats(): FeedLogWriteStats {
     return {
         saves: 0, savesSkipped: 0, savesWithLogged: 0, totalMs: 0,
         shapesMs: 0,
-        lookupMs: 0, lookupStatements: 0, lookupRows: 0, lookupKeys: 0,
-        factIdMs: 0, factIdStatements: 0,
         inverses: {},
         removeMs: 0, removeStatements: 0,
         appendMs: 0, appendStatements: 0,
@@ -382,9 +503,33 @@ interface Candidate {
     key: string;
     shape: LogShape;
     operation: "add" | "remove";
-    fact: FactRecord;
+    fact: LoggedFact;
     tupleOf: (labels: LogLabel[], pinId: number) => LogTuple;
 }
+
+/**
+ * An instance live in the database (initializing or ready), as this process
+ * knows it. Every change of an instance's generation or state is made by
+ * this process (one process per database), and this record is replaced
+ * before anything that relies on it can observe the change: after step 1 of
+ * an initialization returns and before its backfill snapshot, and after an
+ * eviction commits.
+ */
+interface LiveInstance {
+    id: number;
+    key: string;
+    specification: string;
+    labels: LogLabel[];
+    generation: number;
+    state: "initializing" | "ready";
+}
+
+/**
+ * The live instances by shape text, then by instance key. Each shape's map is
+ * replaced, never changed, so a writer that takes it before its inverse
+ * queries holds the generations of that moment however long the queries run.
+ */
+type LiveShapes = Map<string, ReadonlyMap<string, LiveInstance>>;
 
 /**
  * The live instances an eviction selects: every one, unless `instanceIds`
@@ -403,7 +548,15 @@ interface Evicted {
 
 interface AppendBatch {
     instanceId: number;
+    /** The generation noted before the tuples were queried: the call writes the instance only in it. */
+    generation: number;
     tuples: LogTuple[];
+}
+
+/** The tuples a call writes to one instance, by their hashes, with the generation noted before they were queried. */
+interface RemoveBatch {
+    generation: number;
+    tuples: Map<string, LogTuple>;
 }
 
 /** The fallback's page size, so a page is the same size on either path. */
@@ -418,6 +571,29 @@ const pageLimit = 100;
 const BACKFILL_SETTINGS =
     "SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true)";
 const unlimited = 2147483647;
+/**
+ * How often, at most, the durable mark is written. Recovery reruns the work of
+ * the facts above it, so a lagging mark costs only that.
+ */
+const defaultMarkIntervalMs = 100;
+/** Facts per background batch of log work (recovery, retries). */
+const rerunBatch = 200;
+/** Failed background batches in a row after which the logs their facts' types pin are evicted. */
+const evictAfterFailures = 3;
+/**
+ * Above this many facts past the mark at startup, recovery evicts every log
+ * and moves the mark to the largest fact id, rather than rerunning each
+ * fact's work: as many as a store with the log turned off for a while saves.
+ */
+const recoveryLimit = 100_000;
+
+function delay(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isFenced(error: unknown): boolean {
+    return (error as any)?.code === fencedErrorCode;
+}
 
 export class PostgresFeedLog implements FeedLogController {
     private readonly demand: DemandTracker;
@@ -454,14 +630,49 @@ export class PostgresFeedLog implements FeedLogController {
      */
     private readonly watermarks: WatermarkCache;
     /**
-     * The number of instances initializing or ready in the database, by
-     * shape text: the shapes whose inverses a save runs. See `initialize`
-     * for why a save that commits during a backfill finds its shape here.
-     * Read once from `feed_log_instance`, for the logs an earlier run of the
-     * server left, and kept by this process from then on.
+     * The instances initializing or ready in the database: the shapes whose
+     * inverses a save runs, and the generation each instance's calls write.
+     * See `initialize` for why a save that commits during a backfill finds
+     * its instance here. Read at startup from `feed_log_instance`, for the
+     * logs an earlier run of the server left, and kept by this process from
+     * then on.
      */
-    private loggedShapes: Map<string, number> | null = null;
-    private loadingShapes: Promise<Map<string, number>> | null = null;
+    private live: LiveShapes = new Map();
+    private readonly liveById = new Map<number, LiveInstance>();
+
+    // ---- Crash recovery (jinaga-spec's FeedLogRecovery.lean) ----
+    //
+    // The process's memory of the protocol: lost in a crash, rebuilt by
+    // `start`. `known` rises only from a save's returned ids, from the ids a
+    // failed save's lookup finds, and from `start`'s read under the save lock.
+    private started: Promise<void> | null = null;
+    private restarting: Promise<void> | null = null;
+    private epochValue: number | null = null;
+    private known = 0;
+    private high = 0;
+    private readonly outstanding = new Set<SaveTicket>();
+    private readonly pending = new Map<number, LoggedFact>();
+    /** Pending facts whose work the background drain runs: recovery's, and retries. */
+    private readonly rerun = new Set<number>();
+    private draining: Promise<void> | null = null;
+    private advancing: Promise<unknown> | null = null;
+    private advanceAgain = false;
+    private markTimer: NodeJS.Timeout | null = null;
+    private lastAdvance = 0;
+    private recoveryBegan = 0;
+    private recoveryIds = new Set<number>();
+    private recovery = {
+        recoveredFacts: 0, evictedAtStartup: false, abandonedInitializations: 0, recoveryMs: null as number | null,
+        rerunBatches: 0, rerunFailures: 0, lostReplies: 0, lostReplyFacts: 0, advances: 0, restarts: 0
+    };
+    /** At most one write of the mark per this many ms (`Infinity`: only `advanceMark` writes it). */
+    markIntervalMs = defaultMarkIntervalMs;
+    /**
+     * A test seam: when set, each step of a fact's log work awaits it first,
+     * so a test can hold, fail or abandon the work at that step. Never set in
+     * production.
+     */
+    onStep: ((step: FeedLogStep, facts: number[]) => Promise<void> | void) | undefined = undefined;
 
     constructor(
         private readonly host: FeedLogHost,
@@ -593,6 +804,11 @@ export class PostgresFeedLog implements FeedLogController {
             readyInstances: instances.filter(i => i.status === "ready").length,
             initializingInstances: instances.filter(i => i.status === "initializing").length,
             ...this.counters,
+            recovery: {
+                epoch: this.epochValue, high: this.high, known: this.known,
+                outstanding: this.outstanding.size, pending: this.pending.size, rerun: this.rerun.size,
+                ...this.recovery
+            },
             watermarkCache: this.watermarks.stats(),
             write: {
                 ...this.write,
@@ -611,6 +827,16 @@ export class PostgresFeedLog implements FeedLogController {
     async read(feed: Specification, start: FactReference[], bookmark: string): Promise<{ served: FactFeed } | { fallbackBookmark: string }> {
         const instance = this.instanceOf(feed, start);
         this.considerSweep();
+        if (instance.status === "none" && instance.work === null && this.modeOf(instance) !== "fallback" &&
+            this.liveInstance(instance)?.state === "ready") {
+            // A ready log an earlier run left (or this process kept while it
+            // held no state for the instance). It is served at once: once
+            // recovery has rerun the work above the mark it is exact
+            // (`quiet_exact`), and before that every tuple it lacks lands
+            // above its watermark, behind no bookmark (`replay_above`,
+            // `recovered_delivered`).
+            instance.status = "ready";
+        }
         if (instance.status === "none" && instance.shape.refusal === null) {
             const mode = this.modeOf(instance);
             if (mode === "log" || (mode === "auto" && this.worthLogging(instance))) {
@@ -873,7 +1099,11 @@ export class PostgresFeedLog implements FeedLogController {
         return this.track(instance, this.initialize(instance, cost)
             .then(ready => {
                 instance.status = ready ? "ready" : "none";
-                if (ready) {
+                if (ready === "adopted") {
+                    // A log an earlier run left ready: nothing was built, so
+                    // nothing is learned of what building it costs.
+                }
+                else if (ready) {
                     cost.wallMs = performance.now() - began;
                     this.demand.recordInit(instance.key, cost.connectionMs);
                     this.counters.initializations++;
@@ -903,40 +1133,41 @@ export class PostgresFeedLog implements FeedLogController {
      * snapshot sees it, or a writer appends it. The order of the steps is
      * what guarantees that.
      *
-     * 1. Count the instance in its shape's entry of `loggedShapes`, then, in
-     *    one transaction, insert the instance row in state `initializing`.
-     *    From that commit on, every writer finds the shape in the shape set
-     *    and the instance in its lookup.
+     * 1. In one statement, insert the instance row in state `initializing`
+     *    (or move an evicted row to the next generation), and once it
+     *    returns record the instance and its generation in this process's
+     *    live set (`setLive`).
      * 2. Only then take the backfill snapshot.
      *
      * A tuple comes to exist when the save holding its last fact commits.
-     * After its save has committed, a writer reads the shape set, runs the
-     * inverses of the shapes it holds, and looks up the instances they name,
-     * each after the commit and after the one before it.
+     * After its save has committed, a writer takes the live set: the shapes
+     * whose inverses it runs and the generation of each of their instances
+     * (`work`). It runs the inverses after that, and writes each tuple
+     * only into the generation it took.
      *
      * - If that save committed before the snapshot was taken, the snapshot
      *   sees the tuple, and the backfill appends it.
-     * - If it committed after the snapshot was taken, then the writer's read
-     *   of the shape set came after that commit, so after the snapshot, so
-     *   after step 1. The set is this process's memory, and this process
-     *   runs one turn at a time, so the read finds the shape counted. The
-     *   writer runs the shape's inverse, which names the instance, and its
-     *   lookup, a statement that starts after step 1 committed, sees the
-     *   instance row. The writer appends the tuple.
+     * - If it committed after the snapshot was taken, then the writer took
+     *   the live set after that commit, so after the snapshot, so after step
+     *   1 was recorded. The set is this process's memory, and this process
+     *   runs one turn at a time, so the writer finds the instance in this
+     *   generation and appends the tuple to it.
      *
-     * The count of a shape falls only once the transaction that marks one of
-     * its instances evicted has committed, so it stays above zero while any
-     * instance of the shape is initializing or ready. The count may run
-     * above the truth (a step 1 that failed in a way that leaves its commit
-     * unknown keeps its count), which costs a save inverses that name no
-     * instance; it never runs below. This rests on the server's assumption
-     * of one process per database: an instance another process initialized
-     * would be in no count here.
+     * A writer that took the set before step 1 was recorded holds no entry
+     * for the instance, or an earlier generation, which the calls refuse; its
+     * save committed before it took the set, so before the snapshot, which
+     * sees the tuple. That is also why a tuple queried against an earlier
+     * generation must not land in this one (jinaga-spec's
+     * `stale-generation`): this backfill read a later graph, which may hold a
+     * witness that excludes it. An instance leaves the live set only once
+     * the eviction that ends it has committed. This rests on the server's
+     * assumption of one process per database: an instance another process
+     * initialized would not be in this set.
      *
      * Saves take their fact ids under the save lock, in commit order, but the
      * argument does not lean on that: it reads only the order of commits and
      * statements. Both cases can hold at once, when a save commits before the
-     * snapshot but looks up after step 1. Then the backfill and the writer
+     * snapshot but takes the live set after step 1. Then the backfill and the writer
      * both append the tuple. Both appends hold the instance row's lock, so the
      * second sees the first's row and does not insert it again: the tuple
      * takes one position and leaves no gap.
@@ -955,8 +1186,12 @@ export class PostgresFeedLog implements FeedLogController {
      * not an output of the feed, so no inverse appends the tuples it completes
      * (jinaga-spec#146).
      */
-    private async initialize(instance: InstanceState, cost: FeedLogInitCost): Promise<boolean> {
+    private async initialize(instance: InstanceState, cost: FeedLogInitCost): Promise<boolean | "adopted"> {
         const s = this.host.schema;
+        await this.ensureStarted();
+        if (this.liveInstance(instance)?.state === "ready") {
+            return "adopted";
+        }
         // Every checkout below goes through `connections`, which adds the
         // time each holds its connection to the cost.
         const factory = this.host.connectionFactory;
@@ -985,12 +1220,10 @@ export class PostgresFeedLog implements FeedLogController {
             : feed.matches.map(m => ({ name: m.unknown.name, type: m.unknown.type }));
         const givens = instance.start.map(r => ({ type: r.type, hash: r.hash }));
 
-        // Step 1: the shape's count, then the instance row, visible to
-        // writers once it commits. One statement outside a transaction
-        // block, so the row lock it takes on an evicted row it reuses is
-        // held only while PostgreSQL works.
-        const counts = await this.shapeCounts(connections);
-        counts.set(instance.shape.text, (counts.get(instance.shape.text) ?? 0) + 1);
+        // Step 1: the instance row, visible to writers once this process
+        // records it below. One statement outside a transaction block, so
+        // the row lock it takes on an evicted row it reuses is held only
+        // while PostgreSQL works.
         const created = await connections.with(async connection => {
             const { rows } = await connection.query(
                 `INSERT INTO ${s}.feed_log_instance` +
@@ -1008,14 +1241,21 @@ export class PostgresFeedLog implements FeedLogController {
             return rows.length === 0 ? undefined : rows[0] as { instance_id: number; generation: number };
         });
         if (!created) {
-            // Already initializing or ready, and counted when that began:
-            // left by an earlier run of the server, or by an eviction that
-            // failed.
-            this.release([instance.shape.text]);
-            return await this.isReady(instance.key);
+            // Live in the database, and not ready in this process's view:
+            // left initializing by a step 1 of this process whose outcome
+            // it never learned. No reader is served from it; evict it so the
+            // next read can build it.
+            await this.evictKey(instance.key);
+            return false;
         }
         const instanceId = created.instance_id;
         const generation = created.generation;
+        // Before the snapshot: a writer that notes the instance's generation
+        // from here on writes into this one.
+        this.setLive({
+            id: instanceId, key: instance.key, specification: instance.shape.text,
+            labels, generation, state: "initializing"
+        });
 
         try {
             // Step 2: the backfill, in one snapshot taken after step 1 committed.
@@ -1054,7 +1294,7 @@ export class PostgresFeedLog implements FeedLogController {
 
             // Step 3: append the backfill through the same append writers use.
             const appendBegan = cost.connectionMs;
-            await this.append([{ instanceId, tuples }], connections);
+            await this.append([{ instanceId, generation, tuples }], connections);
             cost.appendMs = cost.connectionMs - appendBegan;
             cost.tuples = tuples.length;
             this.counters.backfilledTuples += tuples.length;
@@ -1065,19 +1305,18 @@ export class PostgresFeedLog implements FeedLogController {
                 ` WHERE instance_id = $1 AND generation = $2 AND state = 'initializing'`,
                 [instanceId, generation]));
             this.watermarks.invalidate([instanceId]);
+            if (rowCount === 1) {
+                this.setLive({
+                    id: instanceId, key: instance.key, specification: instance.shape.text,
+                    labels, generation, state: "ready"
+                });
+            }
             return rowCount === 1;
         }
         catch (error) {
             await this.evictRow(instanceId, connections).catch(e => Trace.error(e));
             throw error;
         }
-    }
-
-    private async isReady(instanceKey: string): Promise<boolean> {
-        const { rows } = await this.host.connectionFactory.with(connection => connection.query(
-            `SELECT state FROM ${this.host.schema}.feed_log_instance WHERE instance_key = $1`,
-            [instanceKey]));
-        return rows[0]?.state === "ready";
     }
 
     // ---- Eviction ----
@@ -1121,80 +1360,464 @@ export class PostgresFeedLog implements FeedLogController {
      * append that held the lock before it committed.
      */
     private async evictWhere(selection: EvictionSelection, connections: Connections, alsoIds: number[] = []): Promise<void> {
-        // Loaded before the eviction, so that the load counts the instances
-        // as they stand before it, and the release below uncounts them once.
-        await this.shapeCounts(connections);
+        // Started first, so that the live set it changes below is loaded.
+        await this.ensureStarted();
+        this.evicted(await this.evictRows(selection, connections, alsoIds));
+    }
+
+    /** The eviction's call alone, which changes nothing in this process. */
+    private async evictRows(selection: EvictionSelection, connections: Connections, alsoIds: number[] = []): Promise<Evicted> {
         const { rows } = await connections.with(connection => connection.query(
             `SELECT instance_id, specification` +
             ` FROM public.jinaga_feed_log_evict($1::text, $2::integer[], $3::text[], $4::integer[])`,
             [this.host.schema, selection.instanceIds ?? null, selection.factTypes ?? null, alsoIds]));
-        this.evicted({
+        return {
             ids: rows.map(r => r.instance_id as number),
             specifications: rows.map(r => r.specification as string)
-        });
+        };
     }
 
-    /** After an eviction commits: drop the cached watermarks and uncount the shapes. */
+    /** After an eviction commits: drop the cached watermarks and the instances from the live set. */
     private evicted(evicted: Evicted): void {
         this.watermarks.invalidate(evicted.ids);
-        this.release(evicted.specifications);
+        this.dropLive(evicted.ids);
+    }
+
+    // ---- Crash recovery ----
+
+    /**
+     * Recover, once, before this process issues its first save: the store's
+     * `ready` awaits it (jinaga-spec's `FeedLogRecovery.lean`, `recover`).
+     *
+     * 1. Under the save lock, bump the epoch and read the largest fact id,
+     *    so `known` counts every fact committed before this process, and a
+     *    save of an earlier process still waiting at the lock in its backend
+     *    is refused when it gets the lock (`jinaga_insert_under_save_lock`).
+     * 2. With no mark yet (the first run with this table), or with more than
+     *    `recoveryLimit` facts above it, evict every log and set the mark to
+     *    that largest id: a re-initialization of every log, which the
+     *    theorems cover (`evict-at-startup`). Otherwise evict the instances
+     *    an earlier process left initializing, which nothing would finish,
+     *    and make every fact above the mark pending, its work rerun in the
+     *    background through the same calls as a save's (`work`).
+     * 3. Load the live instances.
+     */
+    start(): Promise<void> {
+        if (this.started === null) {
+            this.started = this.recover(true).catch(error => {
+                this.started = null;
+                throw error;
+            });
+        }
+        return this.started;
+    }
+
+    private ensureStarted(): Promise<void> {
+        return this.start();
+    }
+
+    /** This process's epoch, which its saves pass to the save lock's fence. */
+    get epoch(): number | null {
+        return this.epochValue;
+    }
+
+    /**
+     * After a save of this process was fenced at epoch `seen`: a later
+     * process started on this schema, so this one is no longer the only
+     * one. Recover again, taking a new epoch, as a process starting would,
+     * except that it evicts no initialization (the other process's may be
+     * running). A deployment runs one process per database, so this happens
+     * only to a process whose successor has started; tests that open two
+     * stores on one schema rely on it.
+     */
+    restart(seen: number | null): Promise<void> {
+        if (seen !== this.epochValue) {
+            return this.start();
+        }
+        if (this.restarting === null) {
+            this.recovery.restarts++;
+            this.restarting = this.recover(false).finally(() => {
+                this.restarting = null;
+            });
+        }
+        return this.restarting;
+    }
+
+    private async recover(startup: boolean): Promise<void> {
+        const s = this.host.schema;
+        const factory = this.host.connectionFactory;
+        this.recoveryBegan = performance.now();
+        const { high, epoch, maxId } = await factory.with(async connection => {
+            await connection.query('BEGIN');
+            try {
+                await connection.query('SELECT pg_advisory_xact_lock($1, hashtext(lower($2)))', [this.host.saveLockKey, s]);
+                const { rows: [mark] } = await connection.query(
+                    `INSERT INTO ${s}.feed_log_mark AS m (id, high, epoch) VALUES (true, NULL, 1)` +
+                    ` ON CONFLICT (id) DO UPDATE SET epoch = m.epoch + 1 RETURNING high, epoch`);
+                // Every earlier token is fenced by the epoch now.
+                await connection.query(`DELETE FROM ${s}.feed_log_revoked`);
+                // After the lock: every save that held it has committed.
+                const { rows: [max] } = await connection.query(`SELECT coalesce(max(fact_id), 0) AS max FROM ${s}.fact`);
+                await connection.query('COMMIT');
+                return {
+                    high: mark.high === null ? null : Number(mark.high),
+                    epoch: Number(mark.epoch),
+                    maxId: Number(max.max)
+                };
+            }
+            catch (error) {
+                await connection.query('ROLLBACK').catch(() => undefined);
+                throw error;
+            }
+        });
+        this.epochValue = epoch;
+        this.known = Math.max(this.known, maxId);
+        let found: LoggedFact[] = [];
+        if (high === null || maxId - high > recoveryLimit) {
+            const evicted = await this.evictRows({}, factory);
+            this.watermarks.invalidate(evicted.ids);
+            await factory.with(connection => connection.query(
+                `UPDATE ${s}.feed_log_mark SET high = GREATEST(coalesce(high, 0), $1)`, [maxId]));
+            this.high = Math.max(this.high, maxId);
+            this.recovery.evictedAtStartup = true;
+        }
+        else {
+            this.high = Math.max(this.high, high);
+            if (startup) {
+                const { rows } = await factory.with(connection => connection.query(
+                    `SELECT instance_id FROM ${s}.feed_log_instance WHERE state = 'initializing'`));
+                if (rows.length > 0) {
+                    const ids = rows.map(r => r.instance_id as number);
+                    const evicted = await this.evictRows({ instanceIds: ids }, factory, ids);
+                    this.watermarks.invalidate(evicted.ids);
+                    this.recovery.abandonedInitializations += evicted.ids.length;
+                }
+            }
+            const { rows } = await factory.with(connection => connection.query(
+                `SELECT f.fact_id, t.name, f.hash FROM ${s}.fact f` +
+                ` JOIN ${s}.fact_type t ON t.fact_type_id = f.fact_type_id` +
+                ` WHERE f.fact_id > $1 ORDER BY f.fact_id`, [high]));
+            found = rows.map(r => ({ id: Number(r.fact_id), type: r.name as string, hash: r.hash as string }));
+        }
+        const { rows: instances } = await factory.with(connection => connection.query(
+            `SELECT instance_id, instance_key, specification, labels, generation, state` +
+            ` FROM ${s}.feed_log_instance WHERE state <> 'evicted'`));
+        this.live = new Map();
+        this.liveById.clear();
+        for (const row of instances) {
+            this.setLive({
+                id: row.instance_id, key: row.instance_key, specification: row.specification,
+                labels: row.labels, generation: row.generation, state: row.state
+            });
+        }
+        for (const fact of found) {
+            this.pending.set(fact.id, fact);
+            this.rerun.add(fact.id);
+            this.recoveryIds.add(fact.id);
+        }
+        this.recovery.recoveredFacts += found.length;
+        this.checkRecovered();
+        this.scheduleDrain();
+    }
+
+    private checkRecovered(): void {
+        if (this.recovery.recoveryMs === null && [...this.recoveryIds].every(id => !this.pending.has(id))) {
+            this.recovery.recoveryMs = performance.now() - this.recoveryBegan;
+            this.recoveryIds.clear();
+        }
+    }
+
+    // ---- Saves: outstanding, returned, failed ----
+
+    /**
+     * A save is about to send its insert: record it outstanding, with the
+     * largest fact id this process knows committed as its floor. Every id the
+     * save is given is above it, whatever order saves come back in.
+     */
+    issue(): SaveTicket {
+        const ticket = { floor: this.known, token: randomUUID() };
+        this.outstanding.add(ticket);
+        return ticket;
+    }
+
+    /** The save's insert committed with these facts: they are pending until their log work commits. */
+    async returned(ticket: SaveTicket, facts: LoggedFact[]): Promise<void> {
+        await this.step("ret", facts.map(f => f.id));
+        for (const fact of facts) {
+            this.pending.set(fact.id, fact);
+            this.known = Math.max(this.known, fact.id);
+        }
+        this.outstanding.delete(ticket);
+    }
+
+    /**
+     * The save's insert failed, perhaps after it committed: a reset
+     * connection can lose the reply of a call that committed. The floor stays
+     * outstanding until the facts are looked up by hash; every one found
+     * above the floor was committed by this save or one that ran beside it,
+     * and becomes pending, its work run in the background. Only then is the
+     * floor dropped. A lookup that fails is retried; the floor holds the
+     * mark back meanwhile.
+     */
+    failed(ticket: SaveTicket, facts: FactReference[]): void {
+        if (facts.length === 0) {
+            this.outstanding.delete(ticket);
+            return;
+        }
+        this.recovery.lostReplies++;
+        const settle = async () => {
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    const found = await this.host.connectionFactory.with(connection => this.revoke(ticket, facts, connection));
+                    for (const fact of found) {
+                        if (fact.id > ticket.floor && !this.pending.has(fact.id)) {
+                            this.pending.set(fact.id, fact);
+                            this.rerun.add(fact.id);
+                            this.known = Math.max(this.known, fact.id);
+                            this.recovery.lostReplyFacts++;
+                        }
+                    }
+                    this.outstanding.delete(ticket);
+                    this.scheduleDrain();
+                    await this.step("lost", found.map(f => f.id)).catch(() => undefined);
+                    return;
+                }
+                catch (error) {
+                    Trace.error(error);
+                    await delay(Math.min(5000, 50 * 2 ** attempt));
+                }
+            }
+        };
+        this.trackBackground(settle());
+    }
+
+    /**
+     * Settle a failed save and look its facts up, in one call under the save
+     * lock (`jinaga_revoke_save`): its token is revoked, so an insert of it
+     * that has not taken the lock yet is refused, and one that took it
+     * before has committed, and its facts are found (assumption 9).
+     */
+    private async revoke(ticket: SaveTicket, facts: FactReference[], connection: PoolClient): Promise<LoggedFact[]> {
+        const { rows } = await connection.query(
+            `SELECT fact_id, name, hash FROM public.jinaga_revoke_save($1, $2, $3, $4::text[], $5::text[])`,
+            [this.host.saveLockKey, this.host.schema, ticket.token, facts.map(f => f.type), facts.map(f => f.hash)]);
+        return rows.map(r => ({ id: Number(r.fact_id), type: r.name as string, hash: r.hash as string }));
+    }
+
+    // ---- The mark ----
+
+    /**
+     * How far the mark may advance (`Proc.bound`): below every pending fact
+     * and the floor of every outstanding save, and no further than the
+     * facts known committed.
+     */
+    private bound(): number {
+        let bound = this.known;
+        for (const ticket of this.outstanding) {
+            bound = Math.min(bound, ticket.floor);
+        }
+        for (const id of this.pending.keys()) {
+            bound = Math.min(bound, id - 1);
+        }
+        return bound;
+    }
+
+    /**
+     * Write `m := GREATEST(m, bound)` in a transaction of its own. A fact
+     * leaves `pending` only once its calls have committed, so the bound never
+     * passes a fact whose work might be lost (`high_safe`). A lower mark is
+     * always safe, so concurrent writes need only `GREATEST`.
+     */
+    async advanceMark(): Promise<number> {
+        await this.ensureStarted();
+        const bound = this.bound();
+        if (bound > this.high) {
+            await this.host.connectionFactory.with(connection => connection.query(
+                `UPDATE ${this.host.schema}.feed_log_mark SET high = GREATEST(high, $1)`, [bound]));
+            this.high = Math.max(this.high, bound);
+            this.recovery.advances++;
+        }
+        return this.high;
+    }
+
+    /** Write the mark soon: at most once per `markIntervalMs`, never two at once. */
+    private considerAdvance(): void {
+        if (this.advancing) {
+            this.advanceAgain = true;
+            return;
+        }
+        if (this.markTimer || !Number.isFinite(this.markIntervalMs)) {
+            return;
+        }
+        const wait = this.lastAdvance + this.markIntervalMs - this.now();
+        if (wait > 0) {
+            this.markTimer = setTimeout(() => {
+                this.markTimer = null;
+                this.considerAdvance();
+            }, wait);
+            this.markTimer.unref();
+            return;
+        }
+        this.lastAdvance = this.now();
+        this.advancing = this.trackBackground(this.advanceMark()
+            .catch(error => Trace.error(error))
+            .finally(() => {
+                this.advancing = null;
+                if (this.advanceAgain) {
+                    this.advanceAgain = false;
+                    this.considerAdvance();
+                }
+            }));
     }
 
     // ---- Write path ----
 
     /**
      * Append the tuples that newly saved facts complete, and remove those they
-     * exclude, in every log. Called after the save commits,
-     * on the save's connection: every statement runs on it, so a logged save
-     * checks out no connection beyond the save's own. A removal and an
-     * append are one call each, and each call is its own transaction.
+     * exclude, in every log. Called after the save commits, on the save's
+     * connection: every statement runs on it, so a logged save checks out no
+     * connection beyond the save's own. A removal and an append are one call
+     * each, and each call is its own transaction.
      *
      * A failure here does not fail the save, whose facts are already
-     * committed. It evicts the logs it could not keep, so that none is served
-     * with a tuple missing. If even the eviction fails on this connection,
-     * the returned function retries it on a pooled one; the caller runs it
-     * once it has released this connection.
+     * committed. The facts stay pending and their work is rerun in the
+     * background until it commits (`fail` in jinaga-spec's model): a log may
+     * lack their tuples meanwhile, which then land above its watermark,
+     * behind no bookmark (`replay_above`).
      */
-    async afterSave(facts: FactRecord[], connection: PoolClient): Promise<(() => Promise<void>) | null> {
+    async afterSave(facts: LoggedFact[], connection: PoolClient): Promise<void> {
         if (facts.length === 0) {
-            return null;
+            return;
         }
         const began = performance.now();
         this.write.saves++;
+        this.demand.recordSave([...new Set(facts.map(f => f.type))]);
         try {
-            return await this.keepLogs(facts, connection);
+            await this.work(facts, heldConnection(connection));
+            for (const fact of facts) {
+                this.pending.delete(fact.id);
+            }
+            this.considerAdvance();
+            await this.step("done", facts.map(f => f.id));
+        }
+        catch (error) {
+            Trace.error(error);
+            for (const fact of facts) {
+                this.rerun.add(fact.id);
+            }
+            this.scheduleDrain();
         }
         finally {
             this.write.totalMs += performance.now() - began;
         }
     }
 
-    private async keepLogs(facts: FactRecord[], connection: PoolClient): Promise<(() => Promise<void>) | null> {
+    /** Run the pending facts in `rerun` in batches, in fact-id order, until none is left. */
+    private scheduleDrain(): void {
+        if (this.draining || this.rerun.size === 0) {
+            return;
+        }
+        this.draining = this.trackBackground(this.drain().finally(() => {
+            this.draining = null;
+            this.scheduleDrain();
+        }));
+    }
+
+    private async drain(): Promise<void> {
+        let failures = 0;
+        while (this.rerun.size > 0) {
+            const batch = [...this.rerun].sort((a, b) => a - b).slice(0, rerunBatch)
+                .map(id => this.pending.get(id))
+                .filter((f): f is LoggedFact => f !== undefined);
+            if (batch.length === 0) {
+                this.rerun.clear();
+                break;
+            }
+            this.recovery.rerunBatches++;
+            try {
+                await this.host.connectionFactory.with(connection => this.work(batch, heldConnection(connection)));
+                for (const fact of batch) {
+                    this.pending.delete(fact.id);
+                    this.rerun.delete(fact.id);
+                }
+                failures = 0;
+                this.checkRecovered();
+                this.considerAdvance();
+                await this.step("done", batch.map(f => f.id));
+            }
+            catch (error) {
+                Trace.error(error);
+                this.recovery.rerunFailures++;
+                failures++;
+                if (failures >= evictAfterFailures) {
+                    // Allowed, and the facts stay pending: a log that keeps
+                    // failing is not served with their tuples missing.
+                    await this.evictWhere({ factTypes: [...new Set(batch.map(f => f.type))] }, this.host.connectionFactory)
+                        .catch(e => Trace.error(e));
+                }
+                await delay(Math.min(5000, 50 * 2 ** (failures - 1)));
+            }
+        }
+    }
+
+    private async step(step: FeedLogStep, facts: number[]): Promise<void> {
+        if (this.onStep) {
+            await this.onStep(step, facts);
+        }
+    }
+
+    /**
+     * One batch of committed facts' log work (jinaga-spec's `query`, `remove`
+     * and `append`): take the live instances of the shapes a fact's type
+     * pins, with their generations, before any inverse query; run the
+     * inverses; then the removal call, then the append call, each writing an
+     * instance only in the generation taken. It throws when a call fails,
+     * and the caller leaves the facts pending. Rerun, it writes nothing twice:
+     * the append skips a tuple already positioned and the removal marks again.
+     */
+    private async work(facts: LoggedFact[], held: Connections): Promise<void> {
+        const ids = facts.map(f => f.id);
+        try {
+            await this.workSteps(facts, ids, held);
+        }
+        catch (error) {
+            await this.step("failed", ids).catch(() => undefined);
+            throw error;
+        }
+    }
+
+    private async workSteps(facts: LoggedFact[], ids: number[], held: Connections): Promise<void> {
         const w = this.write;
         const s = this.host.schema;
-        const held = heldConnection(connection);
         const types = [...new Set(facts.map(f => f.type))];
-        this.demand.recordSave(types);
         const candidates: Candidate[] = [];
-        const adds = new Map<number, Map<string, LogTuple>>();
-        const removes = new Map<number, Map<string, LogTuple>>();
+        const adds = new Map<number, RemoveBatch>();
+        const removes = new Map<number, RemoveBatch>();
         const affected = new Set<number>();
-        try {
-            // The shapes with an instance initializing or ready that pin a
-            // saved type. See `initialize` for why a save that commits after
-            // a backfill snapshot finds its shape here.
-            let t = performance.now();
-            const counts = await this.shapeCounts(held);
-            const shapes = [...counts]
-                .filter(([, n]) => n > 0)
-                .map(([text]) => this.shapeOfText(text))
-                .filter(shape => shape.refusal === null && shape.factTypes.some(type => types.includes(type)));
-            w.shapesMs += performance.now() - t;
-            if (shapes.length === 0) {
-                w.savesSkipped++;
-                return null;
-            }
 
+        await this.step("generation", ids);
+        // The shapes with an instance initializing or ready that pin a saved
+        // type, and their instances' generations, taken before any inverse
+        // query. See `initialize` for why a save that commits after a
+        // backfill snapshot finds its instance here.
+        let t = performance.now();
+        const noted: LiveShapes = new Map();
+        for (const [text, instances] of this.live) {
+            if (instances.size > 0) {
+                noted.set(text, instances);
+            }
+        }
+        const shapes = [...noted.keys()]
+            .map(text => this.shapeOfText(text))
+            .filter(shape => shape.refusal === null && shape.factTypes.some(type => types.includes(type)));
+        w.shapesMs += performance.now() - t;
+        if (shapes.length === 0) {
+            w.savesSkipped++;
+            return;
+        }
+        await this.step("query", ids);
+
+        await held.with(async connection => {
             // Run each relevant inverse from each fact it pins. A row names the
             // instance it belongs to by its givens, and so by its instance key.
             for (const shape of shapes) {
@@ -1240,91 +1863,47 @@ export class PostgresFeedLog implements FeedLogController {
                     }
                 }
             }
-            if (candidates.length === 0) {
-                return null;
-            }
+        });
 
-            // Only the instances the inverses named, by their unique key.
-            const keys = [...new Set(candidates.map(c => c.key))];
-            t = performance.now();
-            const { rows: logged } = await this.statement(connection,
-                `SELECT instance_id, instance_key, specification, labels FROM ${s}.feed_log_instance` +
-                ` WHERE instance_key = ANY($1::text[]) AND state <> 'evicted'`,
-                [keys]);
-            w.lookupMs += performance.now() - t;
-            w.lookupStatements++;
-            w.lookupKeys += keys.length;
-            w.lookupRows += logged.length;
-            if (logged.length === 0) {
-                return null;
+        for (const candidate of candidates) {
+            // Only the instances live when the generations were taken, in
+            // the generation taken. One that is not there was initialized
+            // after, and its backfill sees the fact.
+            const target = noted.get(candidate.shape.text)?.get(candidate.key);
+            if (!target) {
+                continue;
             }
-            w.savesWithLogged++;
-            const instanceByKey = new Map(logged.map(row => [row.instance_key as string, row]));
-
-            // A pinned fact is the inverse's given, so its id is not among the
-            // query's outputs. It is read once per save, and only for a save
-            // that lands in a logged instance.
-            t = performance.now();
-            const pinIds = await this.factIds(facts, connection);
-            w.factIdMs += performance.now() - t;
-            w.factIdStatements++;
-
-            for (const candidate of candidates) {
-                const target = instanceByKey.get(candidate.key);
-                if (!target || target.specification !== candidate.shape.text) {
-                    // Not logged; or logged from the same shape under other
-                    // label names, whose text is then in the shape set too,
-                    // and whose own inverse keeps it.
-                    continue;
-                }
-                const instanceId: number = target.instance_id;
-                if (!affected.has(instanceId)) {
-                    // One landing write per save and instance, as one append
-                    // or removal serves it.
-                    this.demand.recordWrites(candidate.key);
-                }
-                affected.add(instanceId);
-                const pinId = pinIds.get(`${candidate.fact.type}:${candidate.fact.hash}`);
-                if (pinId === undefined) {
-                    throw new Error(`The saved fact ${candidate.fact.type} ${candidate.fact.hash} has no id.`);
-                }
-                const tuple = candidate.tupleOf(target.labels, pinId);
-                w.inverses[candidate.shape.shapeKey].matched++;
-                const into = candidate.operation === "add" ? adds : removes;
-                const map = into.get(instanceId) ?? new Map<string, LogTuple>();
-                map.set(tuple.hashes.join(","), tuple);
-                into.set(instanceId, map);
+            if (!affected.has(target.id)) {
+                // One landing write per save and instance, as one append
+                // or removal serves it.
+                this.demand.recordWrites(candidate.key);
             }
-
-            if (removes.size > 0) {
-                t = performance.now();
-                await this.remove(removes, held);
-                w.removeMs += performance.now() - t;
-                w.removeStatements++;
-            }
-            if (adds.size > 0) {
-                await this.append([...adds.entries()].map(([instanceId, tuples]) => ({
-                    instanceId,
-                    tuples: [...tuples.values()]
-                })), held);
-            }
-            return null;
+            affected.add(target.id);
+            const tuple = candidate.tupleOf(target.labels, candidate.fact.id);
+            w.inverses[candidate.shape.shapeKey].matched++;
+            const into = candidate.operation === "add" ? adds : removes;
+            const batch = into.get(target.id) ?? { generation: target.generation, tuples: new Map<string, LogTuple>() };
+            batch.tuples.set(tuple.hashes.join(","), tuple);
+            into.set(target.id, batch);
         }
-        catch (error) {
-            Trace.error(error);
-            // The instances it reached, or, if it failed before it knew
-            // them, every live instance of every shape a saved type pins.
-            const evict = (connections: Connections) => affected.size > 0
-                ? this.evictWhere({ instanceIds: [...affected] }, connections, [...affected])
-                : this.evictWhere({ factTypes: types }, connections);
-            try {
-                await evict(held);
-                return null;
-            }
-            catch (e) {
-                Trace.error(e);
-                return () => evict(this.host.connectionFactory).catch(e => Trace.error(e));
-            }
+        if (affected.size > 0) {
+            w.savesWithLogged++;
+        }
+
+        if (removes.size > 0) {
+            await this.step("remove", ids);
+            t = performance.now();
+            await this.remove(removes, held);
+            w.removeMs += performance.now() - t;
+            w.removeStatements++;
+        }
+        if (adds.size > 0) {
+            await this.step("append", ids);
+            await this.append([...adds.entries()].map(([instanceId, batch]) => ({
+                instanceId,
+                generation: batch.generation,
+                tuples: [...batch.tuples.values()]
+            })), held);
         }
     }
 
@@ -1332,23 +1911,12 @@ export class PostgresFeedLog implements FeedLogController {
      * Send one of the write path's repeated statements: named, so that a
      * connection plans it once, unless the store sends feed statements
      * unnamed. The name is derived from the text, as the read path's are,
-     * so there is one per inverse of each logged shape, plus the fact-id
-     * and the instance lookup.
+     * so there is one per inverse of each logged shape.
      */
     private statement(connection: PoolClient, text: string, values: any[]) {
         return this.host.feedStatements === "unnamed"
             ? connection.query(text, values)
             : connection.query({ name: logStatementName(text), text, values });
-    }
-
-    private async factIds(facts: FactRecord[], connection: PoolClient): Promise<Map<string, number>> {
-        const s = this.host.schema;
-        const { rows } = await this.statement(connection,
-            `SELECT t.name, f.hash, f.fact_id FROM ${s}.fact f` +
-            ` JOIN ${s}.fact_type t ON t.fact_type_id = f.fact_type_id` +
-            ` JOIN unnest($1::text[], $2::text[]) AS v (name, hash) ON v.name = t.name AND v.hash = f.hash`,
-            [facts.map(f => f.type), facts.map(f => f.hash)]);
-        return new Map(rows.map(r => [`${r.name}:${r.hash}`, Number(r.fact_id)]));
     }
 
     /**
@@ -1362,16 +1930,16 @@ export class PostgresFeedLog implements FeedLogController {
      * transaction, as `append` is, so the locks are held only while
      * PostgreSQL works.
      */
-    private async remove(removes: Map<number, Map<string, LogTuple>>, connections: Connections): Promise<void> {
+    private async remove(removes: Map<number, RemoveBatch>, connections: Connections): Promise<void> {
         const ids = [...removes.keys()].sort((a, b) => a - b);
-        const tuples = ids.flatMap(instanceId => [...removes.get(instanceId)!.values()].map(t => ({
+        const tuples = ids.flatMap(instanceId => [...removes.get(instanceId)!.tuples.values()].map(t => ({
             instance_id: instanceId,
             hashes: t.hashes,
             fact_bookmark: t.factBookmark
         })));
         const { rows } = await connections.with(connection => this.statement(connection,
-            `SELECT public.jinaga_feed_log_remove($1::text, $2::integer[], $3::jsonb) AS removed`,
-            [this.host.schema, ids, JSON.stringify(tuples)]));
+            `SELECT public.jinaga_feed_log_remove($1::text, $2::integer[], $3::integer[], $4::jsonb) AS removed`,
+            [this.host.schema, ids, ids.map(id => removes.get(id)!.generation), JSON.stringify(tuples)]));
         this.counters.removedTuples += Number(rows[0].removed);
     }
 
@@ -1391,7 +1959,7 @@ export class PostgresFeedLog implements FeedLogController {
      * `fresh` is exact, positions stay `1 … W` with no gap, and a reader
      * that sees `W` sees every row at or below it. A failure rolls back
      * everything, `W` included: nothing is stranded and no position is
-     * skipped. The caller evicts what it could not keep.
+     * skipped. The caller leaves the facts pending, and their work reruns.
      *
      * The transaction is one call, `jinaga_feed_log_append` (`setup.sql`),
      * sent outside a transaction block on the connection given, so it
@@ -1440,8 +2008,8 @@ export class PostgresFeedLog implements FeedLogController {
                 fact_bookmark: tuple.factBookmark
             })));
             const { rows } = await connections.with(connection => this.statement(connection,
-                `SELECT public.jinaga_feed_log_append($1::text, $2::integer[], $3::jsonb) AS fresh`,
-                [this.host.schema, nonEmpty.map(b => b.instanceId), JSON.stringify(tuples)]));
+                `SELECT public.jinaga_feed_log_append($1::text, $2::integer[], $3::integer[], $4::jsonb) AS fresh`,
+                [this.host.schema, nonEmpty.map(b => b.instanceId), nonEmpty.map(b => b.generation), JSON.stringify(tuples)]));
             w.appendStatements++;
             this.counters.appendedTuples += Number(rows[0].fresh);
         }
@@ -1501,44 +2069,38 @@ export class PostgresFeedLog implements FeedLogController {
         return instance.mode !== "auto" ? instance.mode : this.defaultMode;
     }
 
-    /**
-     * The shape counts, loaded on the first call from the instances an
-     * earlier run of the server left live. Every caller that changes a count
-     * awaits this before the transaction it counts, so the load and this
-     * process's own changes never count one instance twice.
-     */
-    private shapeCounts(connections: Connections): Promise<Map<string, number>> {
-        if (this.loggedShapes) {
-            return Promise.resolve(this.loggedShapes);
-        }
-        if (!this.loadingShapes) {
-            this.loadingShapes = connections.with(connection => connection.query(
-                `SELECT specification, count(*)::integer AS n FROM ${this.host.schema}.feed_log_instance` +
-                ` WHERE state <> 'evicted' GROUP BY specification`))
-                .then(({ rows }) => {
-                    this.loggedShapes = new Map(rows.map(row => [row.specification as string, row.n as number]));
-                    return this.loggedShapes;
-                }, error => {
-                    this.loadingShapes = null;
-                    throw error;
-                });
-        }
-        return this.loadingShapes;
+    /** The live instance of the key, as this process knows it. */
+    private liveInstance(instance: InstanceState): LiveInstance | undefined {
+        return this.live.get(instance.shape.text)?.get(instance.key);
     }
 
-    /** Uncount one instance of each shape text given. */
-    private release(specifications: string[]): void {
-        const counts = this.loggedShapes;
-        if (!counts) {
-            return;
+    /** Record an instance's generation and state, replacing its shape's map. */
+    private setLive(instance: LiveInstance): void {
+        const previous = this.liveById.get(instance.id);
+        if (previous && previous.specification !== instance.specification) {
+            this.dropLive([instance.id]);
         }
-        for (const text of specifications) {
-            const n = (counts.get(text) ?? 0) - 1;
-            if (n > 0) {
-                counts.set(text, n);
+        const map = new Map(this.live.get(instance.specification) ?? []);
+        map.set(instance.key, instance);
+        this.live.set(instance.specification, map);
+        this.liveById.set(instance.id, instance);
+    }
+
+    /** Forget instances whose eviction has committed. */
+    private dropLive(ids: number[]): void {
+        for (const id of ids) {
+            const instance = this.liveById.get(id);
+            if (!instance) {
+                continue;
+            }
+            this.liveById.delete(id);
+            const map = new Map(this.live.get(instance.specification) ?? []);
+            map.delete(instance.key);
+            if (map.size > 0) {
+                this.live.set(instance.specification, map);
             }
             else {
-                counts.delete(text);
+                this.live.delete(instance.specification);
             }
         }
     }
@@ -1558,6 +2120,15 @@ export class PostgresFeedLog implements FeedLogController {
             }
         });
         instance.work = tracked;
+        this.background.add(tracked);
+        return tracked;
+    }
+
+    /** Work that `idle` waits for and that belongs to no instance. */
+    private trackBackground<T>(work: Promise<T>): Promise<T> {
+        const tracked = work.finally(() => {
+            this.background.delete(tracked);
+        });
         this.background.add(tracked);
         return tracked;
     }

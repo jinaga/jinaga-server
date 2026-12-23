@@ -27,7 +27,7 @@ const setupSql = fs.readFileSync(path.join(__dirname, 'jinaga-server', 'setup.sq
 const grantSql = fs.readFileSync(path.join(__dirname, 'jinaga-server', 'grant.sql'), 'utf8')
     .replace(/:app_user/g, appUser);
 
-const saveFunction = 'public.jinaga_insert_under_save_lock(integer, text, text, text[])';
+const saveFunction = 'public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint, uuid)';
 
 Trace.off();
 
@@ -171,6 +171,17 @@ describe("the server's check of its database", () => {
             await expect(server(connectionString).ready()).resolves.toBeUndefined();
             const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
             expect(message).toContain('The feed log table public.feed_log_tuple does not exist');
+            expect(message).toContain('setup.sql');
+        });
+
+        it("refuses to start without the table that holds the feed log's mark", async () => {
+            // A database set up before crash recovery: the log's tables, but
+            // not the durable mark recovery reads at startup.
+            const connectionString = await scratchDatabase('DROP TABLE public.feed_log_mark');
+
+            await expect(server(connectionString).ready()).resolves.toBeUndefined();
+            const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
+            expect(message).toContain('The feed log table public.feed_log_mark does not exist');
             expect(message).toContain('setup.sql');
         });
 

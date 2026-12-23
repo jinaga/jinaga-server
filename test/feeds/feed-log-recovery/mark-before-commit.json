@@ -1,0 +1,27 @@
+{"steps":
+ [{"issue": {"save": 1}},
+  {"save": {"save": 1, "fact": 1}},
+  {"ret": {"save": 1}},
+  {"generation": {"fact": 1}},
+  {"query": {"fact": 1}},
+  {"advance": {}},
+  {"crash": {}},
+  {"fence": {}},
+  {"recover": {}},
+  {"generation": {"fact": 1}},
+  {"query": {"fact": 1}},
+  {"remove": {"fact": 1}},
+  {"append": {"fact": 1}},
+  {"advance": {}}],
+ "source": "jinaga-spec FeedLogRecovery.lean",
+ "name": "mark-before-commit",
+ "feed": [{"witnesses": [], "facts": [1]}],
+ "expected":
+ {"served": [0],
+  "rows": [{"tuple": 0, "position": 1}],
+  "removed": [],
+  "reader": {"got": [], "bookmark": 0},
+  "high": 1,
+  "facts": [1]},
+ "description":
+ "Fact 1's inverses are queried and m advances while its calls have not committed. Counted done once queried, fact 1 would be at or below m, and recovery after the crash would skip it."}

@@ -1,0 +1,26 @@
+{"steps":
+ [{"issue": {"save": 1}},
+  {"save": {"save": 1, "fact": 1}},
+  {"ret": {"save": 1}},
+  {"generation": {"fact": 1}},
+  {"query": {"fact": 1}},
+  {"remove": {"fact": 1}},
+  {"fail": {"fact": 1}},
+  {"advance": {}},
+  {"generation": {"fact": 1}},
+  {"query": {"fact": 1}},
+  {"remove": {"fact": 1}},
+  {"append": {"fact": 1}},
+  {"advance": {}}],
+ "source": "jinaga-spec FeedLogRecovery.lean",
+ "name": "failed-call-retried",
+ "feed": [{"witnesses": [], "facts": [1]}],
+ "expected":
+ {"served": [0],
+  "rows": [{"tuple": 0, "position": 1}],
+  "removed": [],
+  "reader": {"got": [], "bookmark": 0},
+  "high": 1,
+  "facts": [1]},
+ "description":
+ "Fact 1's removal commits, its append fails and rolls back. The work starts over and completes; nothing is evicted, and m advances past fact 1 only then."}

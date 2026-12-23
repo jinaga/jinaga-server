@@ -515,7 +515,7 @@ describe("feed log", () => {
         expect(stale.delivered.size).toBe(7);
     });
 
-    it("reads only the logged instances a save's inverses name, and none for a type no logged shape pins", async () => {
+    it("writes only the logged instances a save's inverses name, and runs no inverse for a type no logged shape pins", async () => {
         const sites = [];
         for (let i = 0; i < 4; i++) {
             const { site, start } = await newSite(logStore);
@@ -523,24 +523,26 @@ describe("feed log", () => {
             sites.push({ site, start });
         }
         const write = () => logStore.feedLogController.stats().write;
+        const watermarks = async () => Promise.all(sites.map(async s => Number((await instanceRow(excludingFeed, s.start)).watermark)));
 
-        // A post with its title lands in one of the four logs. The save reads
-        // that one instance row, not every logged instance of its types.
+        // A post with its title lands in one of the four logs, and only
+        // that one is written.
         const before = write();
         const post = new Post(sites[0].site, "lands");
         await logStore.save([...envelopes(post), ...envelopes(new Title(post, "lands"))]);
         const after = write();
-        expect(after.lookupRows - before.lookupRows).toBe(1);
+        expect(after.savesWithLogged - before.savesWithLogged).toBe(1);
+        expect(await watermarks()).toEqual([1, 0, 0, 0]);
         expect(sorted(await fullRead(logStore, excludingFeed, sites[0].start)))
             .toEqual(sorted(await fullRead(fallbackStore, excludingFeed, sites[0].start)));
         expect((await fullRead(logStore, excludingFeed, sites[0].start)).size).toBe(1);
 
         // A site is a given of the shape, never pinned by an inverse: its save
-        // looks up nothing.
+        // runs no inverse.
         await newSite(logStore);
         const afterSite = write();
-        expect(afterSite.lookupStatements - after.lookupStatements).toBe(0);
-        expect(afterSite.lookupRows - after.lookupRows).toBe(0);
+        expect(afterSite.savesSkipped - after.savesSkipped).toBe(1);
+        expect(afterSite.savesWithLogged - after.savesWithLogged).toBe(0);
     });
 
     it("agrees with the fallback when a save's predecessors commit in another transaction while it waits for the save lock", async () => {
@@ -752,6 +754,13 @@ describe("feed log", () => {
         return rows[0];
     }
 
+    // The generation a write to the instance names: its current one.
+    async function generationOf(instanceId) {
+        const { rows } = await pool.query(
+            `SELECT generation FROM public.feed_log_instance WHERE instance_id = $1`, [instanceId]);
+        return rows[0].generation;
+    }
+
     async function positionsOf(instanceId) {
         const { rows } = await pool.query(
             `SELECT position, hashes FROM public.feed_log_tuple
@@ -795,8 +804,8 @@ describe("feed log", () => {
             return [...picked].map(synthetic);
         });
         const union = new Set(batches.flat().map(t => t.hashes.join(",")));
-        await Promise.all(batches.map(tuples =>
-            log.append([{ instanceId, tuples }], log.host.connectionFactory)));
+        await Promise.all(batches.map(async tuples =>
+            log.append([{ instanceId, generation: await generationOf(instanceId), tuples }], log.host.connectionFactory)));
 
         const { watermark } = await instanceRow(excludingFeed, start);
         const rows = await positionsOf(instanceId);
@@ -810,7 +819,7 @@ describe("feed log", () => {
         expect(await logStore.feedLogController.force(excludingFeed, start, "log")).toBe(true);
         const { instance_id: instanceId } = await instanceRow(excludingFeed, start);
         const log = logStore.feedLogController;
-        const append = tuples => log.append([{ instanceId, tuples }], log.host.connectionFactory);
+        const append = async tuples => log.append([{ instanceId, generation: await generationOf(instanceId), tuples }], log.host.connectionFactory);
 
         await append([synthetic(1)]);
         // A tuple with no hashes violates NOT NULL, so its append fails after
@@ -832,7 +841,7 @@ describe("feed log", () => {
         const { instance_id: instanceId } = await instanceRow(excludingFeed, start);
         const log = logStore.feedLogController;
 
-        await log.append([{ instanceId, tuples: [synthetic(1), synthetic(2), synthetic(1)] }], log.host.connectionFactory);
+        await log.append([{ instanceId, generation: await generationOf(instanceId), tuples: [synthetic(1), synthetic(2), synthetic(1)] }], log.host.connectionFactory);
 
         expect(await positionsOf(instanceId)).toEqual([
             { position: 1, key: synthetic(1).hashes.join(",") },
@@ -857,8 +866,8 @@ describe("feed log", () => {
         const evicted = await instanceRow(excludingFeed, start);
         expect(evicted.state).toBe("evicted");
 
-        await log.append([{ instanceId, tuples: [synthetic(1)] }], log.host.connectionFactory);
-        await log.remove(new Map([[instanceId, new Map([["k", synthetic(2)]])]]), log.host.connectionFactory);
+        await log.append([{ instanceId, generation: await generationOf(instanceId), tuples: [synthetic(1)] }], log.host.connectionFactory);
+        await log.remove(new Map([[instanceId, { generation: await generationOf(instanceId), tuples: new Map([["k", synthetic(2)]]) }]]), log.host.connectionFactory);
 
         const { rows } = await pool.query(
             `SELECT count(*) AS n FROM public.feed_log_tuple WHERE instance_id = $1`, [instanceId]);
@@ -901,7 +910,7 @@ describe("feed log", () => {
         await blocker.connect();
         try {
             const first = await holdAsAppend(blocker, instanceId, synthetic(1));
-            const appending = log.append([{ instanceId, tuples: [synthetic(1), synthetic(2)] }], log.host.connectionFactory)
+            const appending = log.append([{ instanceId, generation: await generationOf(instanceId), tuples: [synthetic(1), synthetic(2)] }], log.host.connectionFactory)
                 .then(() => null, e => e);
             await lockWaiters(1);
             await blocker.query("COMMIT");
@@ -1063,7 +1072,7 @@ describe("feed log", () => {
             for (let round = 0; pair === null; round++) {
                 expect(round).toBeLessThan(20);
                 for (const { id } of [...logged].sort((x, y) => y.id - x.id)) {
-                    await log.append([{ instanceId: id, tuples: [synthetic(100 + round)] }], log.host.connectionFactory);
+                    await log.append([{ instanceId: id, generation: await generationOf(id), tuples: [synthetic(100 + round)] }], log.host.connectionFactory);
                 }
                 const { rows } = await pool.query(
                     `SELECT instance_id FROM public.feed_log_instance WHERE instance_id = ANY($1::integer[]) ORDER BY ctid`,
@@ -1081,7 +1090,8 @@ describe("feed log", () => {
             await blocker.query("BEGIN");
             await blocker.query(`SELECT 1 FROM public.feed_log_instance WHERE instance_id = $1 FOR UPDATE`, [a]);
             const appending = log.append(
-                [{ instanceId: a, tuples: [synthetic(20)] }, { instanceId: b, tuples: [synthetic(21)] }],
+                [{ instanceId: a, generation: await generationOf(a), tuples: [synthetic(20)] },
+                    { instanceId: b, generation: await generationOf(b), tuples: [synthetic(21)] }],
                 log.host.connectionFactory).then(() => null, e => e);
             await lockWaiters(1);
             const evicting = evictStore.feedLogController.evictWhere(
@@ -1204,22 +1214,31 @@ describe("feed log", () => {
         // tuples of their own, to the same log, on the shared pool.
         async function writeWhileStopped(pid, statement) {
             const state = await waitingForClient(pid);
-            const appended = log().append([{ instanceId, tuples: [synthetic(1000 + counter++)] }], log().host.connectionFactory);
+            const appended = log().append([{ instanceId, generation: await generationOf(instanceId), tuples: [synthetic(1000 + counter++)] }], log().host.connectionFactory);
             writes.push(appended);
             const append = await settledOrBlockedBy(appended, pid);
-            const removed = log().remove(new Map([[instanceId, new Map([["k", synthetic(1000 + counter++)]])]]), log().host.connectionFactory);
+            const removed = log().remove(new Map([[instanceId, { generation: await generationOf(instanceId), tuples: new Map([["k", synthetic(1000 + counter++)]]) }]]), log().host.connectionFactory);
             writes.push(removed);
             const removal = await settledOrBlockedBy(removed, pid);
             stops.push({ statement: statement.trim().split(/\s+/).slice(0, 3).join(' '), state, append, removal });
         }
 
-        function stalledStore() {
-            return new PostgresStore(stallingPool(writeWhileStopped), "public", "named", thresholds);
+        // A store whose statements stall once it is ready. Its startup, which
+        // fences earlier stores and reads the mark under the save lock, is
+        // not a save's log write, so it runs unstalled.
+        async function stalledStore() {
+            let stalling = false;
+            const store = new PostgresStore(
+                stallingPool((pid, statement) => stalling ? writeWhileStopped(pid, statement) : Promise.resolve()),
+                "public", "named", thresholds);
+            await store.ready();
+            stalling = true;
+            return store;
         }
 
         it("lets other writers of a log proceed while a save's append is not read", async () => {
             const post = new Post(site, "stalled append");
-            await stalledStore().save([...envelopes(post), ...envelopes(new Title(post, "stalled append"))]);
+            await (await stalledStore()).save([...envelopes(post), ...envelopes(new Title(post, "stalled append"))]);
 
             expect(stops.length).toBeGreaterThan(0);
             expect(stops.filter(stop => stop.append !== "settled" || stop.removal !== "settled")).toEqual([]);
@@ -1236,7 +1255,7 @@ describe("feed log", () => {
             await logStore.save([...envelopes(post), ...envelopes(new Title(post, "stalled removal"))]);
             const before = log().stats().removedTuples;
 
-            await stalledStore().save(envelopes(new PostDeleted(post)).slice(-1));
+            await (await stalledStore()).save(envelopes(new PostDeleted(post)).slice(-1));
 
             expect(stops.length).toBeGreaterThan(0);
             expect(stops.filter(stop => stop.append !== "settled" || stop.removal !== "settled")).toEqual([]);
@@ -1244,7 +1263,7 @@ describe("feed log", () => {
         });
 
         it("lets other writers of a log proceed while an eviction is not read", async () => {
-            const stalled = stalledStore();
+            const stalled = await stalledStore();
 
             await stalled.feedLogController.evictAll();
 
