@@ -29,6 +29,7 @@ import { performance } from "perf_hooks";
 import { describeDeclaration, describeSpecification, FactReference } from "jinaga";
 import { ADMIN_URI, latencySummary, postgresCpuSeconds, ref, Rng, round, sleep } from "./common";
 import { feedName, loadQueues, mq, queueFeeds, queueRef, queueSpecification, Q } from "./queue";
+import { keyOf } from "./mechanism";
 
 function opt(name: string, def: string): string {
     const i = process.argv.indexOf(name);
@@ -213,6 +214,9 @@ async function main() {
         const statements = await pss(admin);
 
         const requests = m.pages;
+        // Which queue and feed each log instance is.
+        const names = new Map<string, string>();
+        qs.forEach((q, i) => queueFeeds.forEach(f => names.set(keyOf(f, [q.ref]), `q${i}-${feedName(f)}`)));
         const p = st.pool;
         const allCheckouts = p.read.checkouts + p.write.checkouts + p.notify.checkouts + p.other.checkouts;
         const allHold = p.read.holdMs + p.write.holdMs + p.notify.holdMs + p.other.holdMs;
@@ -241,8 +245,10 @@ async function main() {
             deliver_p50_ms: round(del.p50, 1), deliver_p99_ms: round(del.p99, 1),
             log_ready: st.log?.readyInstances ?? "", log_reads: st.log?.logReads ?? "", cached_reads: st.log?.cachedReads ?? "",
             fallback_reads: st.log?.fallbackReads ?? "", inits: st.log?.initializations ?? "",
+            probes: st.log?.probes ?? "", probes_exceeded: st.log?.probesExceeded ?? "", probe_ms: round(st.log?.probeMsTotal ?? 0, 1),
+            init_conn_ms: round(st.log?.initConnectionMsTotal ?? 0, 1),
             force_ms: round(initMs, 1), forced, pin_pg_cpu_s: round(pinCpu, 2),
-            instances: st.log ? JSON.stringify(st.log.instances.map((i: any) => ({ s: i.status, r: round(i.reads, 1), f: i.fallbackMs === null ? null : round(i.fallbackMs, 2), l: i.logMs === null ? null : round(i.logMs, 2), n: round(i.net, 1), c: round(i.initCost ?? 0, 1) }))).replace(/,/g, ";") : "",
+            instances: st.log ? JSON.stringify(st.log.instances.map((i: any) => ({ id: names.get(i.instanceKey) ?? "?", s: i.status, r: round(i.reads, 1), f: i.fallbackMs === null ? null : round(i.fallbackMs, 2), l: i.logMs === null ? null : round(i.logMs, 2), n: round(i.net, 1), c: round(i.initCost ?? 0, 1), k: i.initCostKnown ?? null }))).replace(/,/g, ";") : "",
         };
         mkdirSync(O.out, { recursive: true });
         const file = `${O.out}/runs.csv`;

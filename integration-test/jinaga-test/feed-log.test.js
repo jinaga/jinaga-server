@@ -451,9 +451,10 @@ describe("feed log", () => {
         const controller = logStore.feedLogController;
         controller.setDefaultMode("auto");
         // A fallback read saves what it cost (a log read is priced at
-        // nothing), and an init costs 2.5 fallback reads: the trigger logs the
-        // instance after a few reads, from their observed cost.
-        controller.setTrigger({ logReadMs: 0, initCostMs: 0, initReadRatio: 2.5, hitCostMs: 1, shapeCostMs: 0 });
+        // nothing), and an init costs 2.5 times what the probe's count of the
+        // feed took: the trigger probes the instance on its first read, and
+        // logs it once the reads' observed cost passes that estimate.
+        controller.setTrigger({ logReadMs: 0, initCostMs: 0, initTupleMs: 0, initScanRatio: 2.5, hitCostMs: 1, shapeCostMs: 0 });
         const { site, start } = await newSite(logStore);
         const post = new Post(site, "demand");
         await logStore.save([...envelopes(post), ...envelopes(new Title(post, "demand"))]);
@@ -464,8 +465,9 @@ describe("feed log", () => {
             reads++;
             await controller.idle();
         }
-        expect(reads).toBeGreaterThanOrEqual(3);
+        expect(reads).toBeGreaterThanOrEqual(2);
         expect(reads).toBeLessThan(20);
+        expect(controller.stats().probes).toBeGreaterThanOrEqual(1);
         const ready = controller.stats().instances.find(i => i.status === "ready");
         expect(ready.fallbackMs).toBeGreaterThan(0);
         const page = await logStore.feed(excludingFeed, start, "");
@@ -1358,10 +1360,11 @@ describe("feed log for workers polling a queue", () => {
             expect(empty).toBe(78);
             await server.feedLog.idle();
             const stats = server.feedLog.stats();
-            // The feed of completions joins every item of the history to
-            // find none past the bookmark; its empty reads soon repay its
-            // log's init, and the trigger logs it from what they cost.
+            // The open feed's backfill appends nothing and walks 3,000
+            // items; its empty reads soon repay that, and the trigger logs
+            // it once the probe has estimated it.
             expect(stats.readyInstances).toBeGreaterThanOrEqual(1);
+            expect(stats.probes).toBeGreaterThanOrEqual(1);
             const logged = stats.instances.filter(i => i.status === "ready");
             for (const instance of logged) {
                 expect(instance.net).toBeGreaterThan(stats.trigger.initCostMs);
@@ -1373,6 +1376,54 @@ describe("feed log for workers polling a queue", () => {
             await server.close();
         }
     }, 120000);
+
+    it("does not log a long-history queue whose caught-up reads do not repay its backfill", async () => {
+        // A worker that starts caught up on the completions of a 15,000-item
+        // queue: each empty read costs the fallback a couple of milliseconds,
+        // and initializing a log would append 15,000 tuples, about 0.4 s.
+        // The reads continue until they have saved twice what 20 of them
+        // cost, the init the trigger used to assume, which logged the queue
+        // by then. The probe's count of the feed shows the init costs more.
+        const store = new PostgresStore(pool, "public", "named", { ...defaultTrigger });
+        try {
+            const { start } = await completedQueue(store, 15000);
+            const { bookmark } = await drain(fallbackStoreFor(pool), completionsFeed, start, "");
+            const controller = store.feedLogController;
+            let reads = 0, instance;
+            while (reads < 2000) {
+                const page = await store.feed(completionsFeed, start, bookmark);
+                expect(page.tuples.length).toBe(0);
+                expect(page.bookmark).not.toMatch(/^L/);
+                reads++;
+                await controller.idle();
+                instance = controller.stats().instances.find(i => i.fallbackMs !== null);
+                expect(instance.status).toBe("none");
+                if (instance.net > 2 * Math.max(10, 20 * instance.fallbackMs) && instance.initCostKnown) {
+                    break;
+                }
+            }
+            expect(instance.initCostKnown).toBe(true);
+            expect(instance.net).toBeGreaterThan(2 * Math.max(10, 20 * instance.fallbackMs));
+            expect(instance.initCost).toBeGreaterThan(instance.net);
+            const stats = controller.stats();
+            expect(stats.probes).toBeGreaterThanOrEqual(1);
+            expect(stats.initializations).toBe(0);
+
+            // The estimate is that of the init it stands for, within 3×.
+            const estimate = instance.initCost;
+            expect(await controller.force(completionsFeed, start, "log")).toBe(true);
+            const init = controller.stats().lastInit;
+            expect(init.tuples).toBe(15000);
+            expect(estimate / init.connectionMs).toBeGreaterThan(1 / 3);
+            expect(estimate / init.connectionMs).toBeLessThan(3);
+            // What the trigger compares from now on is the measured init.
+            expect(controller.stats().instances.find(i => i.status === "ready").initCost).toBeCloseTo(init.connectionMs, 6);
+        }
+        finally {
+            await store.feedLogController.idle();
+            await store.close();
+        }
+    }, 180000);
 
     it("answers a caught-up worker's empty read with no database connection", async () => {
         const countingPool = new Pool({ connectionString, max: 5 });

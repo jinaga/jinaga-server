@@ -182,6 +182,8 @@ app.get("/admin/stats", (_req, res) => {
                 initializations: st.initializations, evictions: st.evictions,
                 appendedTuples: st.appendedTuples, removedTuples: st.removedTuples,
                 backfilledTuples: st.backfilledTuples, initMsTotal: st.initMsTotal,
+                initConnectionMsTotal: st.initConnectionMsTotal ?? 0,
+                probes: st.probes ?? 0, probesExceeded: st.probesExceeded ?? 0, probeMsTotal: st.probeMsTotal ?? 0,
                 afterSaves: st.write?.saves, afterSaveMs: st.write?.totalMs,
                 trigger: describeTrigger(controller),
                 instances: st.instances,

@@ -29,6 +29,13 @@ interface SpecificationSqlQuery {
      * bounded by, so a caller can compare it with the store's high-water mark.
      */
     newestFirst?: { sql: string; bound: number };
+    /**
+     * The number of tuples in the whole feed, whatever the bookmark: the
+     * statement's joins and conditions in its written order, with no
+     * bookmark filter, ordering or limit, so Postgres stops at no row and
+     * sorts none. The feed log's init probe runs it (`feed-log.ts`).
+     */
+    count: { sql: string; parameters: (string | number | number[])[] };
 };
 
 // An identity condition between two labels that are both already bound
@@ -176,7 +183,8 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
         })),
         labelNames: queryDescription.outputs.map(output => output.label),
         bookmark: "[]",
-        ...(newestFirst ? { newestFirst } : {})
+        ...(newestFirst ? { newestFirst } : {}),
+        count: { sql: `SELECT count(*) AS n FROM (${matches}) AS matches`, parameters: [...queryDescription.parameters] }
     };
 }
 

@@ -91,10 +91,11 @@ import { sqlFromFeed } from "./specification-sql";
  *
  * ## Which reads it serves
  *
- * Cost decides (`demand.ts`): an instance gets a log once the Postgres CPU
- * its store reads would have saved over the decay horizon, less what the
- * writes landing in it would have cost the log, exceeds the cost of building
- * it, and loses it when that net saving turns negative, when its shape no
+ * Cost decides (`demand.ts`): an instance gets a log once the connection
+ * time its store reads would have saved over the decay horizon, less what
+ * the writes landing in it would have cost the log, exceeds the cost of
+ * building it, which a probe counting the feed's tuples estimates before the
+ * first init (`probe`), and loses it when that net saving turns negative, when its shape no
  * longer pays for itself, or when the budget of logs needs its place. Until a
  * log is ready every read runs the feed query, which this module calls the
  * fallback. A test or a load harness can pin an instance, or every instance,
@@ -210,6 +211,14 @@ export interface FeedLogStats {
     /** Wall time of successful initializations, from start to ready, summed and largest. */
     initMsTotal: number;
     initMsMax: number;
+    /** Connection time successful initializations held, summed: what the trigger records as their cost. */
+    initConnectionMsTotal: number;
+    /** The last successful initialization, by part. */
+    lastInit: FeedLogInitCost | null;
+    /** Init probes run (`probe`), those whose count ran past its budget, and the count statements' wall time, summed. */
+    probes: number;
+    probesExceeded: number;
+    probeMsTotal: number;
     /** Where the write path spends its time; cumulative. */
     write: FeedLogWriteStats;
     watermarkCache: { enabled: boolean; entries: number };
@@ -221,7 +230,24 @@ export interface FeedLogStats {
     instances: {
         instanceKey: string; status: InstanceStatus; mode: FeedLogMode; reads: number; writes: number;
         fallbackMs: number | null; logMs: number | null; net: number; initCost: number;
+        /** Whether `initCost` was measured or estimated by the probe, rather than only bounded below. */
+        initCostKnown: boolean;
     }[];
+}
+
+/**
+ * What one initialization cost. Times are milliseconds: `connectionMs` the
+ * connection time it held from checkout to release, summed over its
+ * checkouts, of which `snapshotMs` is the backfill's snapshot (its `pages`
+ * statements of up to 10,000 rows) and `appendMs` the append of its `tuples`.
+ */
+export interface FeedLogInitCost {
+    tuples: number;
+    pages: number;
+    wallMs: number;
+    connectionMs: number;
+    snapshotMs: number;
+    appendMs: number;
 }
 
 /**
@@ -332,6 +358,8 @@ interface InstanceState {
     mode: FeedLogMode;
     status: InstanceStatus;
     work: Promise<unknown> | null;
+    /** Whether an init probe of the instance is running. */
+    probing: boolean;
 }
 
 /**
@@ -402,7 +430,12 @@ export class PostgresFeedLog implements FeedLogController {
         removedTuples: 0,
         backfilledTuples: 0,
         initMsTotal: 0,
-        initMsMax: 0
+        initMsMax: 0,
+        initConnectionMsTotal: 0,
+        lastInit: null as FeedLogInitCost | null,
+        probes: 0,
+        probesExceeded: 0,
+        probeMsTotal: 0
     };
     private write = emptyWriteStats();
     /**
@@ -541,7 +574,8 @@ export class PostgresFeedLog implements FeedLogController {
             const { reads, writes, fallbackMs, logMs } = this.demand.counts(i.key);
             return {
                 instanceKey: i.key, status: i.status, mode: i.mode, reads, writes, fallbackMs, logMs,
-                net: this.demand.net(i.key), initCost: this.demand.initCost(i.key)
+                net: this.demand.net(i.key), initCost: this.demand.initCost(i.key),
+                initCostKnown: this.demand.initCostKnown(i.key)
             };
         });
         return {
@@ -572,6 +606,9 @@ export class PostgresFeedLog implements FeedLogController {
             const mode = this.modeOf(instance);
             if (mode === "log" || (mode === "auto" && this.worthLogging(instance))) {
                 this.startInitialize(instance);
+            }
+            else if (mode === "auto") {
+                this.considerProbe(instance);
             }
         }
         if (instance.status === "ready" && this.modeOf(instance) !== "fallback") {
@@ -739,6 +776,79 @@ export class PostgresFeedLog implements FeedLogController {
         };
     }
 
+    // ---- Init probe ----
+
+    /** Start a probe of the instance's init cost when the trigger wants one and none is running. */
+    private considerProbe(instance: InstanceState): void {
+        if (instance.probing || instance.work) {
+            return;
+        }
+        if (!this.demand.wantsProbe(instance.key)) {
+            return;
+        }
+        instance.probing = true;
+        const tracked: Promise<unknown> = this.probe(instance, this.demand.current.probeTimeoutMs)
+            .catch(error => Trace.error(error))
+            .finally(() => {
+                instance.probing = false;
+                this.background.delete(tracked);
+            });
+        this.background.add(tracked);
+    }
+
+    /**
+     * Count the feed's tuples as the backfill would find them, with its join
+     * order and no ordering or limit, and record the count and the
+     * connection time it took (`DemandTracker.recordProbe`). A count that
+     * runs past `timeoutMs` is stopped, and that is recorded instead
+     * (`recordProbeExceeded`). A probe that fails otherwise records nothing,
+     * so the next read of the instance probes it again.
+     */
+    private async probe(instance: InstanceState, timeoutMs: number): Promise<void> {
+        const s = this.host.schema;
+        const { feed } = instance.shape;
+        const factTypes = await this.host.loadFactTypesFromFeed(feed);
+        const roleMap = await this.host.loadRolesFromFeed(feed, factTypes);
+        const idOrderValidated = await this.host.idOrderValidated();
+        const sql = sqlFromFeed(feed, instance.start, s, "", backfillPage, factTypes, roleMap, idOrderValidated);
+        this.counters.probes++;
+        if (sql === null) {
+            // A type or role the store has never seen: no tuples, nothing to walk.
+            this.demand.recordProbe(instance.key, 0, 0);
+            return;
+        }
+        const timeout = Math.max(1, Math.ceil(timeoutMs));
+        await this.host.connectionFactory.with(async connection => {
+            await connection.query('BEGIN READ ONLY');
+            let ok = false;
+            try {
+                await connection.query(
+                    `SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true),` +
+                    ` set_config('statement_timeout', $1, true)`, [String(timeout)]);
+                const began = performance.now();
+                try {
+                    const { rows } = await connection.query(sql.count.sql, sql.count.parameters);
+                    const ms = performance.now() - began;
+                    this.counters.probeMsTotal += ms;
+                    this.demand.recordProbe(instance.key, Number(rows[0].n), ms);
+                    ok = true;
+                }
+                catch (error: any) {
+                    if (error?.code !== '57014') {
+                        throw error;
+                    }
+                    // query_canceled: the count ran past its timeout.
+                    this.counters.probeMsTotal += performance.now() - began;
+                    this.counters.probesExceeded++;
+                    this.demand.recordProbeExceeded(instance.key, timeout);
+                }
+            }
+            finally {
+                await connection.query(ok ? 'COMMIT' : 'ROLLBACK');
+            }
+        });
+    }
+
     // ---- Initialization ----
 
     private startInitialize(instance: InstanceState): Promise<unknown> {
@@ -750,15 +860,18 @@ export class PostgresFeedLog implements FeedLogController {
         }
         instance.status = "initializing";
         const began = performance.now();
-        return this.track(instance, this.initialize(instance)
+        const cost: FeedLogInitCost = { tuples: 0, pages: 0, wallMs: 0, connectionMs: 0, snapshotMs: 0, appendMs: 0 };
+        return this.track(instance, this.initialize(instance, cost)
             .then(ready => {
                 instance.status = ready ? "ready" : "none";
                 if (ready) {
-                    const elapsed = performance.now() - began;
-                    this.demand.recordInit(instance.key, elapsed);
+                    cost.wallMs = performance.now() - began;
+                    this.demand.recordInit(instance.key, cost.connectionMs);
                     this.counters.initializations++;
-                    this.counters.initMsTotal += elapsed;
-                    this.counters.initMsMax = Math.max(this.counters.initMsMax, elapsed);
+                    this.counters.initMsTotal += cost.wallMs;
+                    this.counters.initMsMax = Math.max(this.counters.initMsMax, cost.wallMs);
+                    this.counters.initConnectionMsTotal += cost.connectionMs;
+                    this.counters.lastInit = { ...cost };
                 }
                 else {
                     this.counters.failedInitializations++;
@@ -833,8 +946,22 @@ export class PostgresFeedLog implements FeedLogController {
      * not an output of the feed, so no inverse appends the tuples it completes
      * (jinaga-spec#146).
      */
-    private async initialize(instance: InstanceState): Promise<boolean> {
+    private async initialize(instance: InstanceState, cost: FeedLogInitCost): Promise<boolean> {
         const s = this.host.schema;
+        // Every checkout below goes through `connections`, which adds the
+        // time each holds its connection to the cost.
+        const factory = this.host.connectionFactory;
+        const connections: Connections = {
+            with: callback => factory.with(async connection => {
+                const t = performance.now();
+                try {
+                    return await callback(connection);
+                }
+                finally {
+                    cost.connectionMs += performance.now() - t;
+                }
+            })
+        };
         const { feed } = instance.shape;
         const factTypes = await this.host.loadFactTypesFromFeed(feed);
         const roleMap = await this.host.loadRolesFromFeed(feed, factTypes);
@@ -853,9 +980,9 @@ export class PostgresFeedLog implements FeedLogController {
         // writers once it commits. One statement outside a transaction
         // block, so the row lock it takes on an evicted row it reuses is
         // held only while PostgreSQL works.
-        const counts = await this.shapeCounts(this.host.connectionFactory);
+        const counts = await this.shapeCounts(connections);
         counts.set(instance.shape.text, (counts.get(instance.shape.text) ?? 0) + 1);
-        const created = await this.host.connectionFactory.with(async connection => {
+        const created = await connections.with(async connection => {
             const { rows } = await connection.query(
                 `INSERT INTO ${s}.feed_log_instance` +
                 ` (instance_key, shape_key, specification, givens, labels, fact_types, generation, state, watermark)` +
@@ -883,7 +1010,8 @@ export class PostgresFeedLog implements FeedLogController {
 
         try {
             // Step 2: the backfill, in one snapshot taken after step 1 committed.
-            const tuples = await this.host.connectionFactory.with(async connection => {
+            const snapshotBegan = cost.connectionMs;
+            const tuples = await connections.with(async connection => {
                 await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
                 try {
                     if (!await givensStored(connection, s, instance.start, factTypes)) {
@@ -899,6 +1027,7 @@ export class PostgresFeedLog implements FeedLogController {
                     while (true) {
                         const sql = sqlFromFeed(feed, instance.start, s, bookmark, backfillPage, factTypes, roleMap, idOrderValidated)!;
                         const { rows } = await connection.query(sql.sql, sql.parameters);
+                        cost.pages++;
                         for (const row of rows) {
                             all.push({
                                 hashes: sql.labels.map(l => row[`hash${l.index}`]),
@@ -915,17 +1044,21 @@ export class PostgresFeedLog implements FeedLogController {
                     await connection.query('COMMIT');
                 }
             });
+            cost.snapshotMs = cost.connectionMs - snapshotBegan;
             if (tuples === null) {
-                await this.evictRow(instanceId);
+                await this.evictRow(instanceId, connections);
                 return false;
             }
 
             // Step 3: append the backfill through the same append writers use.
-            await this.append([{ instanceId, tuples }], this.host.connectionFactory);
+            const appendBegan = cost.connectionMs;
+            await this.append([{ instanceId, tuples }], connections);
+            cost.appendMs = cost.connectionMs - appendBegan;
+            cost.tuples = tuples.length;
             this.counters.backfilledTuples += tuples.length;
 
             // Step 4: open it to readers.
-            const { rowCount } = await this.host.connectionFactory.with(connection => connection.query(
+            const { rowCount } = await connections.with(connection => connection.query(
                 `UPDATE ${s}.feed_log_instance SET state = 'ready'` +
                 ` WHERE instance_id = $1 AND generation = $2 AND state = 'initializing'`,
                 [instanceId, generation]));
@@ -933,7 +1066,7 @@ export class PostgresFeedLog implements FeedLogController {
             return rowCount === 1;
         }
         catch (error) {
-            await this.evictRow(instanceId).catch(e => Trace.error(e));
+            await this.evictRow(instanceId, connections).catch(e => Trace.error(e));
             throw error;
         }
     }
@@ -1330,7 +1463,7 @@ export class PostgresFeedLog implements FeedLogController {
         const key = shape.keyer(namedStart);
         let instance = this.instances.get(key);
         if (!instance) {
-            instance = { key, shape, start, mode: "auto", status: "none", work: null };
+            instance = { key, shape, start, mode: "auto", status: "none", work: null, probing: false };
             this.instances.set(key, instance);
         }
         return instance;

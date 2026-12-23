@@ -1,4 +1,4 @@
-import { defaultTrigger, DemandTracker, FeedLogTrigger, shapePays } from "../../src/feeds/feed-log/demand";
+import { backfillRows, defaultTrigger, DemandTracker, FeedLogTrigger, shapePays } from "../../src/feeds/feed-log/demand";
 import { feedLogTrigger } from "../../src/feeds/feed-log/config";
 import { formatLogBookmark, isLogBookmark, parseLogBookmark } from "../../src/feeds/feed-log/log-bookmark";
 import { parseBookmarkPositions } from "../../src/util/bookmark";
@@ -8,6 +8,9 @@ describe("feed log trigger", () => {
     let now = 0;
     const clock = () => now;
     const t: FeedLogTrigger = defaultTrigger;
+    /** The init cost the probe's count of `tuples` in `ms` estimates. */
+    const estimate = (tuples: number, ms: number) =>
+        t.initCostMs + t.initTupleMs * tuples + t.initScanRatio * ms * (Math.floor(tuples / backfillRows) + 1);
 
     beforeEach(() => {
         now = 1_000_000;
@@ -47,8 +50,10 @@ describe("feed log trigger", () => {
     it("initializes once the observed saving, net of landing writes, exceeds the init cost", () => {
         const demand = new DemandTracker(t, clock);
         const f = 3;
-        // Before an init is measured, its cost is the larger of the floor and initReadRatio fallback reads.
-        const init = Math.max(t.initCostMs, t.initReadRatio * f);
+        // Before an init is measured, its cost is what the probe's count estimates.
+        demand.recordProbe("a", 2000, 8);
+        const init = estimate(2000, 8);
+        expect(init).toBeCloseTo(6 + 46 + 8.8, 10);
         const n = Math.floor(init / (f - t.logReadMs)) + 1;
         for (let i = 1; i < n; i++) {
             demand.recordFallbackRead("a", f);
@@ -73,9 +78,10 @@ describe("feed log trigger", () => {
     it("logs the first instances of a shape only when their surplus repays the saves the shape pins", () => {
         const demand = new DemandTracker(t, clock);
         const f = 1;
-        const init = Math.max(t.initCostMs, t.initReadRatio * f);
+        const init = estimate(100, 2);
         const reads = Math.ceil(init / (f - t.logReadMs)) + 5;
         for (const key of ["a", "b"]) {
+            demand.recordProbe(key, 100, 2);
             for (let i = 0; i < reads; i++) {
                 demand.recordFallbackRead(key, f);
             }
@@ -92,6 +98,11 @@ describe("feed log trigger", () => {
         expect(demand.shouldInitialize("a")).toBe(true);
         expect(demand.shapePays(["a", "b"], ["Post"])).toBe(false);
         expect(demand.shapePays(["a", "b"], ["Title"])).toBe(true);
+        // An instance whose init cost is not known adds nothing either.
+        for (let i = 0; i < reads; i++) {
+            demand.recordFallbackRead("c", f);
+        }
+        expect(demand.shapePays(["c"], ["Title"])).toBe(false);
         // Instances that do not repay their own init add nothing to the surplus.
         expect(shapePays([{ net: 11, init: 10 }, { net: 5, init: 10 }], 0.99)).toBe(true);
         expect(shapePays([{ net: 11, init: 10 }, { net: 5, init: 10 }], 1)).toBe(false);
@@ -121,40 +132,108 @@ describe("feed log trigger", () => {
      * that costs the fallback `f` ms of connection time. No write lands. The
      * saving after n polls, a unit decaying per poll, is
      * K · (f − l) · Σ_{j<n} e^{−j·period/horizon}, and the trigger
-     * initializes iff that passes max(initCostMs, initReadRatio · f).
+     * initializes iff that passes the init the probe estimates. When the
+     * trigger asks for a probe, the store's count is simulated: the feed's
+     * `tuples` in `countMs`, or past the timeout when that is longer.
      */
-    function poll(K: number, f: number, periodMs: number, polls: number): boolean {
+    function poll(K: number, f: number, periodMs: number, polls: number, tuples: number, countMs: number): { initialized: boolean; probes: number } {
         const demand = new DemandTracker(t, clock);
-        let initialized = false;
-        for (let n = 0; n < polls; n++) {
+        let initialized = false, probes = 0;
+        for (let n = 0; n < polls && !initialized; n++) {
             now += periodMs;
             for (let k = 0; k < K; k++) {
                 demand.recordFallbackRead("q", f);
                 initialized ||= demand.shouldInitialize("q");
+                if (!initialized && demand.wantsProbe("q")) {
+                    probes++;
+                    if (countMs > t.probeTimeoutMs) {
+                        demand.recordProbeExceeded("q", t.probeTimeoutMs);
+                    }
+                    else {
+                        demand.recordProbe("q", tuples, countMs);
+                    }
+                }
             }
         }
-        return initialized;
+        return { initialized, probes };
     }
 
-    it("logs a queue polled every five minutes when its empty reads cost more than its init within a horizon", () => {
-        const periodMs = 300_000, polls = 200;
-        const sum = (1 - Math.exp(-polls * periodMs / t.horizonMs)) / (1 - Math.exp(-periodMs / t.horizonMs));
-        for (const K of [1, 2, 5]) {
-            for (const f of [0.6, 1.4, 5, 31, 100]) {
-                const expected = K * (f - t.logReadMs) * sum > Math.max(t.initCostMs, t.initReadRatio * f);
-                expect([K, f, poll(K, f, periodMs, polls)]).toEqual([K, f, expected]);
+    it("does not initialize an instance on what its fallback reads cost, before its init cost is known", () => {
+        // Five workers poll a queue every five minutes, finding nothing, for
+        // 200 polls; each read costs the fallback 3 ms whatever the queue's
+        // history. Priced at 20 such reads, an init looked repaid after about
+        // 30 reads, though a backfill of a 50,000-item queue's completions
+        // costs about 2.4 s, more than those reads save in a horizon (about
+        // 0.8 s).
+        const demand = new DemandTracker(t, clock);
+        let logged = false;
+        for (let n = 0; n < 200; n++) {
+            now += 300_000;
+            for (let k = 0; k < 5; k++) {
+                demand.recordFallbackRead("q", 3);
+                logged ||= demand.shouldInitialize("q");
             }
         }
-        // At the defaults: one worker every five minutes logs a queue whose
-        // empty read costs more than about one millisecond.
-        expect(poll(1, 1.4, periodMs, polls)).toBe(true);
-        expect(poll(1, 100, periodMs, polls)).toBe(true);
-        expect(poll(1, 0.6, periodMs, polls)).toBe(false);
+        expect(demand.net("q")).toBeGreaterThan(20 * 3);
+        expect(logged).toBe(false);
+        // What the trigger asks for instead is a probe of the init's cost.
+        expect(demand.wantsProbe("q")).toBe(true);
     });
 
-    it("leaves alone an instance read once an hour", () => {
-        expect(poll(1, 1.4, 3_600_000, 50)).toBe(false);
-        expect(poll(1, 100, 3_600_000, 50)).toBe(false);
+    it("logs a queue polled every five minutes when its empty reads repay its estimated init within a horizon", () => {
+        const periodMs = 300_000, polls = 200, f = 3;
+        const sum = (1 - Math.exp(-polls * periodMs / t.horizonMs)) / (1 - Math.exp(-periodMs / t.horizonMs));
+        // Tuples and probe ms per history, as measured (RESULTS.md, "Feed-log setup cost").
+        const histories: [number, number][] = [[100, 2.4], [1000, 9], [10_000, 36], [50_000, 170], [100_000, 300]];
+        for (const K of [1, 5, 20, 50]) {
+            for (const [tuples, countMs] of histories) {
+                const expected = K * (f - t.logReadMs) * sum > estimate(tuples, countMs);
+                expect([K, tuples, poll(K, f, periodMs, polls, tuples, countMs).initialized]).toEqual([K, tuples, expected]);
+            }
+        }
+        // At the defaults: five workers log a 10,000-item queue (about 0.3 s
+        // to initialize) and not a 50,000-item one (about 2.4 s); fifty log
+        // both.
+        expect(poll(5, f, periodMs, polls, 10_000, 36).initialized).toBe(true);
+        expect(poll(5, f, periodMs, polls, 50_000, 170).initialized).toBe(false);
+        expect(poll(50, f, periodMs, polls, 50_000, 170).initialized).toBe(true);
+    });
+
+    it("probes an instance once, when its net saving first exceeds the least an init costs", () => {
+        const demand = new DemandTracker(t, clock);
+        demand.recordFallbackRead("p", 3);
+        demand.recordFallbackRead("p", 3);
+        expect(demand.net("p")).toBeLessThan(t.initCostMs);
+        expect(demand.wantsProbe("p")).toBe(false);
+        demand.recordFallbackRead("p", 3);
+        expect(demand.wantsProbe("p")).toBe(true);
+        expect(demand.initCostKnown("p")).toBe(false);
+        demand.recordProbe("p", 50_000, 170);
+        expect(demand.wantsProbe("p")).toBe(false);
+        expect(demand.initCost("p")).toBeCloseTo(estimate(50_000, 170), 10);
+        for (let i = 0; i < 2000; i++) demand.recordFallbackRead("p", 3);
+        expect(demand.wantsProbe("p")).toBe(false);
+        expect(demand.shouldInitialize("p")).toBe(true);
+        // In the poll model: one probe however many reads follow.
+        expect(poll(50, 3, 300_000, 200, 50_000, 170).probes).toBe(1);
+        // A count stopped at its timeout: the init costs at least the walk to it.
+        demand.recordProbeExceeded("x", t.probeTimeoutMs);
+        expect(demand.initCost("x")).toBeCloseTo(t.initCostMs + t.initScanRatio * t.probeTimeoutMs, 10);
+        expect(demand.initCostKnown("x")).toBe(true);
+        // Once the init is measured, that replaces the estimate and no probe is wanted.
+        const m = new DemandTracker(t, clock);
+        for (let i = 0; i < 10; i++) m.recordFallbackRead("m", 3);
+        m.recordInit("m", 40);
+        expect(m.wantsProbe("m")).toBe(false);
+        expect(m.initCost("m")).toBe(40);
+        expect(m.shouldInitialize("m")).toBe(false);
+    });
+
+    it("leaves alone an instance read once an hour unless its init costs no more than a few reads save", () => {
+        // Read hourly, about 6.5 reads count within a horizon: 14 ms saved at 3 ms a read.
+        expect(poll(1, 3, 3_600_000, 50, 100, 2.4).initialized).toBe(true);     // init ≈ 11 ms
+        expect(poll(1, 3, 3_600_000, 50, 1000, 9).initialized).toBe(false);     // init ≈ 39 ms
+        expect(poll(1, 100, 3_600_000, 50, 50_000, 170).initialized).toBe(false);
     });
 
     it("changes its constants at runtime and refuses unusable ones", () => {
@@ -232,6 +311,9 @@ describe("feed log configuration", () => {
     it("refuses settings that are not usable, and the read-rate window it replaced", () => {
         expect(() => feedLogTrigger({ enabled: true, horizonMs: -1 })).toThrow(RangeError);
         expect(() => feedLogTrigger({ enabled: true, initReads: 30 } as any)).toThrow(/replaced/);
+        expect(() => feedLogTrigger({ enabled: true, initReadRatio: 20 } as any)).toThrow(/init probe replaced/);
+        expect(() => feedLogTrigger({ enabled: true, initTupleMs: -1 })).toThrow(RangeError);
+        expect(() => feedLogTrigger({ enabled: true, probeTimeoutMs: 0 })).toThrow(RangeError);
     });
 });
 

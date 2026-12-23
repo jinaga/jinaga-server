@@ -12,10 +12,14 @@ export interface FeedLogConfig {
     enabled: boolean;
     /** Time constant of the decay, and the time a log must repay its init in. Default 21 600 000 (six hours). */
     horizonMs?: number;
-    /** Init cost of an instance before its fallback reads have been observed. Default 10. */
+    /** What an init costs besides its tuples and its walk, and the least it can cost. Default 6. */
     initCostMs?: number;
-    /** Init cost of an instance never initialized, as a multiple of its observed fallback read. Default 20. */
-    initReadRatio?: number;
+    /** What an init costs per tuple it backfills. Default 0.023. */
+    initTupleMs?: number;
+    /** What an init's walk costs per backfill statement, as a multiple of the init probe's count. Default 1.1. */
+    initScanRatio?: number;
+    /** The longest the init probe's count may run. Default 5 000. */
+    probeTimeoutMs?: number;
     /** Saved per read before the instance's reads have been observed. Default 0.5. */
     readSavingMs?: number;
     /** Cost of a log read before one has been observed. Default 0.8. */
@@ -41,6 +45,9 @@ export function feedLogTrigger(config: FeedLogConfig | undefined): FeedLogTrigge
     const old = replaced.filter(k => k in config);
     if (old.length > 0) {
         throw new RangeError(`feedLog.${old.join(", feedLog.")} configured the read-rate window, which the cost-based trigger replaced: set horizonMs and the cost constants instead.`);
+    }
+    if ("initReadRatio" in config) {
+        throw new RangeError("feedLog.initReadRatio priced an init as a multiple of a fallback read, which the init probe replaced: set initTupleMs and initScanRatio instead.");
     }
     const trigger: FeedLogTrigger = { ...defaultTrigger };
     for (const k of Object.keys(defaultTrigger) as (keyof FeedLogTrigger)[]) {
