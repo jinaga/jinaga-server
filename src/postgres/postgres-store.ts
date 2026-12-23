@@ -202,6 +202,64 @@ function advanceBookmark(bookmark: string, highWaterMark: number | null): string
 }
 
 /**
+ * How far behind the high-water mark, in fact ids, a bookmark may be for a
+ * feed read to walk newest first.
+ *
+ * `sqlFromFeed` offers a second join order for a feed whose bookmark bound
+ * falls on an edge the written order reaches only after walking the feed
+ * instance's history: a queue's completions feed walks every item of the
+ * queue to find the completions past the bookmark. The newest-first order
+ * starts from the edges past the bookmark instead, so it reads what was saved
+ * since, in the whole store, rather than the instance's history. Neither is
+ * cheaper in every case. Measured on a store of 352k facts
+ * (`integration-test/load/results/completions/plans.csv`), a caught-up read
+ * of the completions feed of a 50,000-item queue costs 350,259 buffers
+ * (122 ms) in the written order and 12 (0.25 ms) newest first. What newest
+ * first pays grows with the edges past the bookmark that have the anchor's
+ * role, each of which it probes: with 1,000 facts past the bookmark, all of
+ * them queue items and completions, it costs 2,500 to 4,800 buffers
+ * (2.2–4.5 ms), where the written order costs a 100-item queue 714 buffers
+ * (0.7 ms); with blog facts past it, 7 buffers. The window caps that worst
+ * case at about 1.5 ms over the written order for the smallest instances,
+ * and leaves a reader further behind on the written order, as before.
+ *
+ * Both orders return the same rows, so the window decides cost, never
+ * results.
+ */
+export const NEWEST_FIRST_WINDOW = 1000;
+
+/**
+ * The statement text to read newest first, or undefined to read in the
+ * written order. Newest first needs the high-water mark, which is read only
+ * when every given is stored; without it the written order serves, as it
+ * did before.
+ */
+export function chooseNewestFirst(newestFirst: { sql: string; bound: number } | undefined, highWaterMark: number | null): string | undefined {
+    if (!newestFirst || highWaterMark === null) {
+        return undefined;
+    }
+    return highWaterMark - newestFirst.bound <= NEWEST_FIRST_WINDOW
+        ? newestFirst.sql
+        : undefined;
+}
+
+/**
+ * The planner settings of a newest-first read.
+ *
+ * Pinning the join order with the collapse limits leaves Postgres to choose
+ * how to join each pair, and a generic plan prices the bound
+ * `successor_fact_id >= $n` at a third of the edge table. Against that many
+ * rows it hashes the next edge's whole role, which reads the history newest
+ * first exists to avoid, and the plan's cost passes `jit_above_cost`, so a
+ * read that touches a dozen buffers spends 10 to 25 ms compiling itself
+ * (measured with `random_page_cost` 4). The order is written for index probes
+ * from a few rows, so its transaction allows nested loops only and no JIT.
+ * `set_config(..., true)` is `SET LOCAL`: it ends with the transaction.
+ */
+export const NEWEST_FIRST_SETTINGS =
+    "SELECT set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true), set_config('jit', 'off', true)";
+
+/**
  * The first key of the advisory lock that serializes the saves which insert
  * facts.
  *
@@ -785,15 +843,22 @@ export class PostgresStore implements Storage {
             ? await this.readHighWaterMark(start, factTypes)
             : null;
 
+        // Near the head, walk from the edges past the bookmark rather than
+        // from the given; see `chooseNewestFirst`.
+        const newestFirst = chooseNewestFirst(sql.newestFirst, highWaterMark);
+        const text = newestFirst ?? sql.sql;
         const { rows } = await this.connectionFactory.withTransaction(async (connection) => {
             await connection.query('SET LOCAL join_collapse_limit = 1');
             await connection.query('SET LOCAL from_collapse_limit = 1');
+            if (newestFirst) {
+                await connection.query(NEWEST_FIRST_SETTINGS);
+            }
             if (this.feedStatements === "unnamed") {
-                return await connection.query(sql.sql, sql.parameters);
+                return await connection.query(text, sql.parameters);
             }
             await connection.query('SET LOCAL plan_cache_mode = force_generic_plan');
             return await connection.query(
-                { name: feedStatementName(sql.sql), text: sql.sql },
+                { name: feedStatementName(text), text },
                 sql.parameters);
         });
         const tuples = rows.map(row => loadFactTuple(sql.labels, row));

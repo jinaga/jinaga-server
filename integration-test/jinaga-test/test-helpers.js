@@ -43,9 +43,10 @@ async function explainWithWrittenJoinOrder(pool, sql, parameters) {
 // `ConnectionFactory` only ever calls `connect()`, so that is the only method a
 // store needs from what it is given.
 //
-// `calls` holds, per client, one `{ name, text }` per statement: `name` is the
-// prepared-statement name the driver was given, or `undefined` for a statement
-// sent unnamed (issue #382). `sessions` is the text-only view, derived from
+// `calls` holds, per client, one `{ name, text, parameters }` per statement:
+// `name` is the prepared-statement name the driver was given, or `undefined`
+// for a statement sent unnamed (issue #382), and `parameters` the values bound
+// to it, so a test can run again what was sent. `sessions` is the text-only view, derived from
 // `calls` rather than collected beside it, so the two cannot disagree about
 // what was sent.
 //
@@ -68,8 +69,8 @@ function recordingPool(pool) {
       return {
         query(sql, parameters) {
           statements.push(typeof sql === 'string'
-            ? { name: undefined, text: sql }
-            : { name: sql.name, text: sql.text });
+            ? { name: undefined, text: sql, parameters }
+            : { name: sql.name, text: sql.text, parameters });
           return client.query(sql, parameters);
         },
         release(err) {
