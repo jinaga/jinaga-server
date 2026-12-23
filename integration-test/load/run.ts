@@ -401,14 +401,22 @@ async function statementStats(admin: Client) {
         ORDER BY s.total_exec_time DESC`);
     const sum = (k: string) => rows.reduce((a, r) => a + Number(r[k]), 0);
     const where = (re: RegExp, k: string) => rows.filter(r => re.test(r.query)).reduce((a, r) => a + Number(r[k]), 0);
-    const COMMIT = /^\s*COMMIT/i, SAVE = /inserted_fact/, APPEND = /INSERT INTO \S*feed_log_tuple/, LOCK = /pg_advisory/i;
+    // CALL is the save's call of `jinaga_insert_under_save_lock`, which takes
+    // the save lock and runs the insert inside it. With
+    // `pg_stat_statements.track = all` the lock and the insert are counted as
+    // statements of their own, by LOCK and SAVE, so the call is left out of
+    // the totals rather than counted twice.
+    const COMMIT = /^\s*COMMIT/i, SAVE = /inserted_fact/, APPEND = /INSERT INTO \S*feed_log_tuple/, LOCK = /pg_advisory/i,
+        CALL = /jinaga_insert_under_save_lock/;
+    const outer = (k: string) => where(CALL, k);
     return {
         top: rows.slice(0, 25),
         commitCalls: where(COMMIT, "calls"), commitMs: where(COMMIT, "total_exec_time"),
         saveCalls: where(SAVE, "calls"), saveMs: where(SAVE, "total_exec_time"),
         appendCalls: where(APPEND, "calls"), appendMs: where(APPEND, "total_exec_time"),
         lockCalls: where(LOCK, "calls"), lockMs: where(LOCK, "total_exec_time"),
-        calls: sum("calls"), execMs: sum("total_exec_time"), planMs: sum("total_plan_time"),
+        callCalls: outer("calls"), callMs: outer("total_exec_time"),
+        calls: sum("calls") - outer("calls"), execMs: sum("total_exec_time") - outer("total_exec_time"), planMs: sum("total_plan_time"),
         rows: sum("rows"), blksHit: sum("shared_blks_hit"), blksRead: sum("shared_blks_read"),
     };
 }
@@ -438,7 +446,7 @@ function startWaitSampler(admin: Client, everyMs: number) {
     let samples = 0, stop = false;
     const kind = (q: string) => /^\s*COMMIT/i.test(q) ? "commit"
         : /feed_log_tuple|feed_log_instance/.test(q) ? (/INSERT|UPDATE|DELETE/i.test(q) ? "log-write" : "log-read")
-            : /INSERT INTO\s+\S*fact\b|inserted_fact/i.test(q) ? "save"
+            : /INSERT INTO\s+\S*fact\b|inserted_fact|jinaga_insert_under_save_lock/i.test(q) ? "save"
                 : /pg_advisory/i.test(q) ? "save-lock"
                     : /^\s*(BEGIN|ROLLBACK)/i.test(q) ? "txn" : "other";
     const loop = (async () => {
@@ -449,6 +457,14 @@ function startWaitSampler(admin: Client, everyMs: number) {
                     WHERE datname = current_database() AND pid <> pg_backend_pid()
                       AND (state = 'active' OR ($1 AND state = 'idle in transaction'))`, [O.sampleIdleInTxn]);
                 samples++;
+                // Who holds the save lock, and whether it is working or
+                // waiting for its client (idle in its transaction).
+                const holders = await admin.query(`SELECT a.state FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                    WHERE l.locktype = 'advisory' AND l.granted AND l.classid::bigint = 1263186513 AND a.datname = current_database()`);
+                for (const h of holders.rows) {
+                    const k = `lock-holder@${h.state === 'active' ? "active" : h.state === 'idle in transaction' ? "idle-in-txn" : h.state}`;
+                    counts.set(k, (counts.get(k) ?? 0) + 1);
+                }
                 for (const r of rows) {
                     // Idle in a transaction: the backend waits for the client's
                     // next statement, holding whatever locks it took.
@@ -688,6 +704,7 @@ async function main() {
         pss_save_calls: pss.saveCalls, pss_save_ms: round(pss.saveMs, 1),
         pss_append_calls: pss.appendCalls, pss_append_ms: round(pss.appendMs, 1),
         pss_lock_calls: pss.lockCalls, pss_lock_ms: round(pss.lockMs, 1),
+        pss_call_calls: pss.callCalls, pss_call_ms: round(pss.callMs, 1),
         wait_samples: waits ? waits.samples : "", waits: waits ? waits.text : "",
         top_statement: pss.top[0] ? String(pss.top[0].query).slice(0, 160) : "",
         error_sample: errorSamples[0] ?? "",

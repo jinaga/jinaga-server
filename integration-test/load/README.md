@@ -121,6 +121,12 @@ pool checkout and hold time (`read_*`, `write_*`, `conns_held_*`),
 `pg_stat_statements` sums for
 the save lock, the save statement, the append and `COMMIT` (`pss_lock_*`,
 `pss_save_*`, `pss_append_*`, `pss_commit_*`) and the wait profile (`waits`).
+A save now takes the lock and inserts inside one call of
+`jinaga_insert_under_save_lock`; with `pg_stat_statements.track = all` the
+lock and the insert inside it are counted as their own statements, and the
+call itself (`pss_call_*`) is left out of the totals. The wait profile also
+samples the save lock's holder: `lock-holder@active` while it works,
+`lock-holder@idle-in-txn` while it waits for its client.
 
 Defaults: 60 s measured after 15 s warm-up, pool 20 (`--pool`; the server's
 default is 10 via `POSTGRES_POOL_MAX`).

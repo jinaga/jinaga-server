@@ -31,6 +31,14 @@ cache made free, holding the save lock between round trips; not `NOTIFY`
 and not the heartbeat (0.1 ms of CPU per notification per listening process,
 one connection per process).
 
+**Save lock in one round trip (2026-12-23).** A save now takes the save lock
+and inserts in one call that is its own transaction, so the lock is never
+held while the backend waits for Node. With 16 writers and 500 cached readers
+in the writers' process, writes per second rose from 65 to 168 and write p50
+fell from 247 to 99 ms against bf85d4c; on the fallback, 212 → 437 writes/s
+and 75 → 36 ms. See [Save lock in one round
+trip](#save-lock-in-one-round-trip-2026-12-23).
+
 **Superseded in part (2026-12-22):** the read-rate window recommended below is
 replaced by a trigger on the observed connection time of each instance's
 reads, and a logged instance answers a caught-up read with no database
@@ -2291,3 +2299,206 @@ checked with `bash -n`, and their steps for this checkout run one by one.
   checkout's own `reset.sh`, as the others did, so it keeps its own tables.
   Their baseline halves were not run here.
 
+## Save lock in one round trip (2026-12-23)
+
+[The write regression](#the-write-regression-the-writers-event-loop) left one
+cause: a save held the save lock across round trips to its Node client. At
+bf85d4c a save sent `BEGIN`, its fact-type, existence and role lookups, then
+`SELECT pg_advisory_xact_lock(...)`, the insert, the public-key lookup (and,
+when signed, the signature insert) and `COMMIT`, each a round trip. From the
+lock to `COMMIT` the backend held the lock for three client waits, so
+whenever the writers' event loop was busy, the lock was held by a backend
+idle in its transaction and every other save queued behind it. The feed
+log's `afterSave` was never part of it: it runs after the commit, on the
+same connection (`withTransactionThen`).
+
+**What the lock protects.** `fact.fact_id` is a `SERIAL`, taken when a save
+inserts, not when it commits. The lock (#203, narrowed to the insert and keyed
+by schema in #252) makes saves that insert take ids one at a time, so ids are
+assigned in commit order and no fact can commit behind a feed bookmark a
+reader has already passed. The bookmark's meaning ("every tuple up to here")
+and the empty page's high-water mark (`feedMayAdvanceBookmark`) rest on it,
+and `repair-edge-order.sql` takes it to run between saves. The feed log does
+not rely on it (`afterSave` runs after the lock is released).
+
+**What the change has to keep.** Since #385 the insert resolves stored
+predecessors inside its own statement, so it sees every fact committed
+before the statement starts, including one another save commits while this
+one waits for the lock. Under `READ COMMITTED` a statement's snapshot is taken
+when it starts, so the lock must be granted before the insert's snapshot: a
+lock taken inside the insert statement waits in a snapshot that predates the
+other save's commit. Checked directly: a session holds the lock and inserts a
+row; a second statement that takes the lock in a CTE and then counts the rows
+sees 0 after the first commits; the function below sees 1.
+
+**The change.** `setup.sql` (and `integration-test/postgres/1-setup.sql`)
+defines `public.jinaga_insert_under_save_lock(lock_key, lock_schema,
+statement, parameters)`, a `VOLATILE` plpgsql function that takes the lock and
+then runs the insert with `RETURN QUERY EXECUTE`. PostgreSQL's documentation
+(*Function Volatility Categories*): "STABLE and IMMUTABLE functions use a
+snapshot established as of the start of the calling query, whereas VOLATILE
+functions obtain a fresh snapshot at the start of each query they execute."
+So the insert's snapshot follows the lock. The save calls it outside a
+transaction block: a statement sent outside one is its own transaction, which
+the server commits at the protocol's `Sync`, sent in the same write as the
+statement. Lock, insert, signatures and commit are one message and one
+transaction, and the lock is released by the server's commit, not by a
+statement from Node. The work before the lock (fact types, existence check,
+roles, public keys) assigns no fact id and commits statement by statement; a
+type, role or key stored for a save that then fails is one a later save would
+store the same. The signatures moved into the insert statement, so a fact
+still never commits without them. The insert's values travel as one `text[]`
+parameter, one slice per column, unnested; a reference per value (the first
+draft) made the planner copy the whole array per reference, and a 10,000-fact
+batch in `feed-bookmark-prune.test.js` ran the backend out of memory.
+
+**Rejected.** Pipelining the lock, insert and `COMMIT` in one network write:
+node-postgres 8.14 sends one query at a time and waits for `ReadyForQuery`.
+A multi-statement simple-protocol query (`BEGIN; SELECT lock; INSERT ...;
+COMMIT`): every value inlined as a literal; escaping is sound today but any
+later edit that forgets it is an injection, so not worth it when the function
+does the same. Releasing the lock before `COMMIT`: a transaction-scoped lock
+cannot be, and a session lock released early would let a later save take a
+higher id and commit first, which is the state the lock exists to prevent.
+Removing the lock in favour of `ON CONFLICT`: unique constraints say nothing
+about commit order, which is what the lock orders.
+
+**Deployment.** A database must run this checkout's `setup.sql`
+(`upgrade.sh`) before the server saves to it; a store on another schema
+calls the same function in `public`.
+
+### Tests
+
+- New, `save-commit-order.test.js`, "completes another save while the saving
+  client is not reading": the saving client's socket stops being read right
+  after each statement is sent; while it is stopped, and once its backend has
+  finished the statement, the test reads whether that backend holds the save
+  lock, and runs a second save. At bf85d4c it fails: the stops after the
+  lock, the insert and the public-key lookup each find the lock held and the
+  second save blocked. At ff0cfe8 it passes: no stop holds the lock and every
+  second save completes.
+- The commit-order tests held a save at its `COMMIT` from the client, which
+  can no longer happen. They now hold it inside PostgreSQL: a blocker
+  transaction inserts the same fact row first and keeps it uncommitted, so
+  the save's insert waits on `ux_fact` after taking the lock and an id.
+  Rolling the blocker back lets it go on; cancelling its backend rolls it
+  back while it holds the lock. Run against bf85d4c the rewritten tests pass
+  there too (7 of 9; the other two are the new test and the role test, whose
+  hook now names the new call). `feed-bookmark-prune.test.js`'s repair test
+  holds its save the same way.
+- "agrees with the fallback when a save's predecessors commit in another
+  transaction while it waits for the save lock" (`feed-log.test.js`) and
+  `test/postgres/saveResolvedPredecessorsSpec.ts` pass; the unit spec now
+  checks that the lock is taken inside the call that runs the insert and that
+  the save opens no transaction block.
+- `npm run build`, `npm test`; the whole `integration-test/jinaga-test` suite
+  on a fresh database with the `alt` schema (40 suites, 324 tests); the
+  feed-log, stream-wake, save-commit-order and bookmark-prune suites 5 runs in
+  a row.
+
+### Measured
+
+`results/save-lock/`: `split.sh` and `matrix.sh` run this checkout ("head")
+and bf85d4c ("base", a worktree with head's `run.ts` copied in, so one
+harness measures both) interleaved run by run, 2 reps; `campaign.sh` is the
+sequence, `finish.sh` the last two matrix runs, rerun after the container
+restarted mid-campaign. `pg_stat_statements.track = all` was set on the
+cluster for every run, so the lock and the insert inside the function are
+counted as statements. `run.ts` now also samples the save lock's holder every
+100 ms: "lock held" is the mean number of holders per sample, "idle share" the
+share of those samples in which the holder was idle in its transaction.
+`python3 ana.py split|matrix` prints `ana-*.md`.
+
+The split (`after-385/split.sh`, one process): 16 writers back to back with
+16 light readers (*alone*) or 500 closed-loop readers on the writers' event
+loop (*beside*), 30 s after 10 s warm-up.
+
+| setup | mechanism | writes/s base → head | write p50 / p99 ms base → head | lock wait ms / save | lock held, idle share | reads/s base → head | writer CPU % |
+|---|---|---|---|---|---|---|---|
+| alone | fallback | 489 → **679** | 30 / 64 → 22 / 42 | 29.5 → 20.4 | 1.00, 31% → 1.00, 0% | 465 → 467 | 45 → 44 |
+| alone | log + cache | 568 → **767** | 27 / 47 → 20 / 32 | 24.0 → 15.8 | 1.00, 29% → 1.00, 0% | 527 → 538 | 64 → 69 |
+| alone | log − cache | 584 → **743** | 27 / 45 → 21 / 34 | 23.3 → 16.0 | 1.00, 33% → 1.00, 0% | 524 → 548 | 65 → 71 |
+| beside | fallback | 212 → **437** | 75 / 102 → 36 / 53 | 40.1 → 5.9 | 1.00, 55% → 0.89, 0% | 8,442 → 9,025 | 81 → 84 |
+| beside | log + cache | 65 → **168** | 247 / 318 → 99 / 154 | 136 → 0.68 | 1.00, 73% → 0.34, 0% | 36,482 → 28,896 | 121 → 123 |
+| beside | log − cache | 132 → **284** | 120 / 162 → 57 / 92 | 71.5 → 1.6 | 1.00, 75% → 0.59, 0% | 18,396 → 17,366 | 123 → 117 |
+
+- **The lock is never held by a backend waiting for Node.** At head the idle
+  share is 0 in every cell. Alone, 16 back-to-back writers still keep the
+  lock held all the time, now by a backend working: it is the serialization
+  point, and it passes 27–39% more saves per second.
+- **Beside, with the cache**, writes per second rose 2.6× and p50 fell 60%;
+  about 9 writers queued on the lock at bf85d4c (`Lock:advisory`), 0.06 now,
+  and the lock is held a third of the time. Reads per second fell 21%: the
+  readers and the 2.6× more saves share one event loop at 120% of a core.
+- **The 98% in [the regression](#the-write-regression-the-writers-event-loop)**
+  was read from the wait profile (statement kind of each idle backend); the
+  holder sampled directly gives 73% at bf85d4c. Either way the cause is the
+  same.
+- **What remains** beside the cache is the event loop and the log's append:
+  its transaction (instance row locks, then the tuples) still spans round
+  trips, and is now the largest wait (`log-write@idle-in-txn` 1.9 backends,
+  `log-write@Lock:transactionid` 0.2). Folding the append into one call the
+  same way is the next lever; not done here.
+
+The reduced matrix, W = 16 cells (`after-385/matrix.sh`), 100 reads per write
+released, pool 20, 40 s after 10 s warm-up:
+
+| cell | mechanism | writes/s base → head | write p50 / p99 ms base → head | lock wait ms / save | idle share | reads/s base → head | reads per write |
+|---|---|---|---|---|---|---|---|
+| R=10 W=16 | fallback | 25.1 → 24.9 | 6.1 / 13.4 → **4.1 / 9.4** | 0.005 → 0.015 | 61% → 0% | 2,508 → 2,488 | 100 → 100 |
+| R=10 W=16 | log + cache | 105 → 99.5 | 9.5 / 22 → 8.8 / 27 | 0.006 → 0.15 | 54% → 0% | 10,516 → 9,952 | 100 → 100 |
+| R=100 W=16 | fallback | 42.2 → 42.6 | 18.8 / 31.8 → **14.5 / 25.9** | 0.009 → 0.018 | 65% → 0% | 4,215 → 4,264 | 100 → 100 |
+| R=100 W=16 | log + cache | 88.5 → **144** | 182 / 229 → **34 / 67** | 137 → 0.016 | 80% → 0% | 17,022 → 14,440 | 192 → 100 |
+| R=500 W=16 | fallback | 78.5 → 83.0 | 40.6 / 61.4 → **33.2 / 51.1** | 0.89 → 0.16 | 61% → 0% | 7,844 → 8,296 | 100 → 100 |
+| R=500 W=16 | log + cache | 57.0 → **155** | 289 / 375 → **110 / 173** | 162 → 0.91 | 71% → 0% | 31,866 → 26,499 | 560 → 172 |
+
+- Where the cache's readers saturate the loop (R ≥ 100), writes now keep the
+  100:1 ratio at R = 100 (192 reads per write before) and come much closer at
+  R = 500; write p50 fell 81% and 62%. Reads per second fell 15–17%, the
+  same trade as in the split: those cells now complete 1.6–2.7× the writes
+  on the same event loop.
+- On the fallback, where Node is not saturated, write p50 fell 18–33% (the
+  save is four round trips shorter: no `BEGIN`, lock, public-key lookup or
+  `COMMIT` statement, the commit riding with the insert); reads unchanged
+  within the spread. At R = 10 the lock was never contended.
+- The R = 500 log + cache rep 2 ran on both sides after the container
+  restarted, hence the ranges: head 22,530–30,468 reads/s and 94–127 ms,
+  base 26,718–37,013 and 243–336 ms.
+
+Write cost per save with no readers (`after-385/writecost.sh`, fallback,
+W = 1, 10 s per type, 2 reps; this session, both sides):
+
+| fact type | saves/s base → head | Postgres CPU ms / save | save p50 / p99 ms |
+|---|---|---|---|
+| post | 314 → 331 | 1.80 → 1.85 | 3.0 / 5.8 → 2.9 / 5.2 |
+| comment | 275 → 304 | 2.14 → 2.05 | 3.4 / 6.6 → 3.2 / 5.2 |
+| deletion | 308 → 336 | 1.89 → 1.87 | 3.1 / 5.8 → 2.9 / 5.1 |
+| title | 265 → 287 | 2.24 → 2.15 | 3.6 / 6.6 → 3.4 / 5.8 |
+
+One writer saves 5–11% more per second, from the round trips removed;
+Postgres CPU per save is unchanged within the spread (the function and the
+array parameter cost no more than the statements they replace). Both sides
+spend more per save than the after-#385 session (post 1.55 ms there), with
+`pg_stat_statements.track = all` on in this one.
+
+### Which parts are independent of the feed log
+
+All of it. The lock, the insert and the save's transaction predate the feed
+log; the log enters only as `afterSave`, which already ran after the commit
+on the save's connection and still does. The function and its grant, the
+`save` and `ConnectionFactory.withThen` changes, the insert statement's
+array parameter and signatures, the test instruments and the new test apply
+to main as they stand, with `withThen` taking the place of main's
+`withTransaction` (there is no `then` there). The `run.ts` and `writecost.ts`
+changes are harness only.
+
+### Not done
+
+- The feed log's append still holds its instance row locks across round
+  trips; the same treatment (one call) would apply.
+- The statements before the locked call now commit one by one (new fact
+  types, roles and public keys). A save that fails after them leaves a type,
+  role or key row that no fact names yet, which no reader sees.
+- A database that has not run this `setup.sql` fails every save that
+  inserts, with `function public.jinaga_insert_under_save_lock(...) does not
+  exist`. The server does not check for it at start.

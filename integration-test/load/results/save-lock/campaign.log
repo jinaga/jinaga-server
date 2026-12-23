@@ -1,0 +1,68 @@
+01:33:48 head-fallback_alone_rep1: "reads_per_s":464.6,"writes_per_s":686.31,"write_p50_ms":21.778,"loadgen_cpu_pct":44.3,
+01:34:31 base-fallback_alone_rep1: "reads_per_s":464.2,"writes_per_s":492.98,"write_p50_ms":29.905,"loadgen_cpu_pct":45.2,
+01:35:13 head-fallback_beside_rep1: "reads_per_s":9365.5,"writes_per_s":447.91,"write_p50_ms":35.071,"loadgen_cpu_pct":85.4,
+01:35:56 base-fallback_beside_rep1: "reads_per_s":8576.1,"writes_per_s":212.66,"write_p50_ms":74.46,"loadgen_cpu_pct":81.7,
+01:36:38 head-log+cache_alone_rep1: "reads_per_s":535.5,"writes_per_s":773.42,"write_p50_ms":20.23,"loadgen_cpu_pct":68.4,
+01:37:21 base-log+cache_alone_rep1: "reads_per_s":530.3,"writes_per_s":572.04,"write_p50_ms":27.123,"loadgen_cpu_pct":64.5,
+01:38:03 head-log+cache_beside_rep1: "reads_per_s":28829.1,"writes_per_s":167.04,"write_p50_ms":99.82,"loadgen_cpu_pct":122.4,
+01:38:46 base-log+cache_beside_rep1: "reads_per_s":36950.7,"writes_per_s":66.02,"write_p50_ms":243.184,"loadgen_cpu_pct":120.6,
+01:39:28 head-log-nocache_alone_rep1: "reads_per_s":553.4,"writes_per_s":725.08,"write_p50_ms":21.33,"loadgen_cpu_pct":71.6,
+01:40:11 base-log-nocache_alone_rep1: "reads_per_s":523.6,"writes_per_s":580.53,"write_p50_ms":26.626,"loadgen_cpu_pct":64.9,
+01:40:53 head-log-nocache_beside_rep1: "reads_per_s":17057.7,"writes_per_s":280.12,"write_p50_ms":57.57,"loadgen_cpu_pct":117.5,
+01:41:36 base-log-nocache_beside_rep1: "reads_per_s":18632.7,"writes_per_s":133.93,"write_p50_ms":118.65,"loadgen_cpu_pct":122.5,
+01:42:18 head-fallback_alone_rep2: "reads_per_s":469.1,"writes_per_s":672.61,"write_p50_ms":22.217,"loadgen_cpu_pct":44.1,
+01:43:01 base-fallback_alone_rep2: "reads_per_s":466.6,"writes_per_s":485.1,"write_p50_ms":30.421,"loadgen_cpu_pct":44,
+01:43:43 head-fallback_beside_rep2: "reads_per_s":8684.8,"writes_per_s":426.51,"write_p50_ms":36.946,"loadgen_cpu_pct":82.2,
+01:44:26 base-fallback_beside_rep2: "reads_per_s":8308.2,"writes_per_s":211.87,"write_p50_ms":75.098,"loadgen_cpu_pct":80.1,
+01:45:08 head-log+cache_alone_rep2: "reads_per_s":540.3,"writes_per_s":759.9,"write_p50_ms":20.565,"loadgen_cpu_pct":68.6,
+01:45:51 base-log+cache_alone_rep2: "reads_per_s":524.5,"writes_per_s":564.01,"write_p50_ms":27.448,"loadgen_cpu_pct":63.4,
+01:46:33 head-log+cache_beside_rep2: "reads_per_s":28957.9,"writes_per_s":168.42,"write_p50_ms":99.005,"loadgen_cpu_pct":122.9,
+01:47:16 base-log+cache_beside_rep2: "reads_per_s":36005,"writes_per_s":64.69,"write_p50_ms":250.112,"loadgen_cpu_pct":120.5,
+01:47:58 head-log-nocache_alone_rep2: "reads_per_s":542.6,"writes_per_s":761.78,"write_p50_ms":20.52,"loadgen_cpu_pct":69.9,
+01:48:41 base-log-nocache_alone_rep2: "reads_per_s":524.4,"writes_per_s":587.28,"write_p50_ms":26.37,"loadgen_cpu_pct":64.9,
+01:49:23 head-log-nocache_beside_rep2: "reads_per_s":17671.7,"writes_per_s":288.78,"write_p50_ms":55.953,"loadgen_cpu_pct":115.7,
+01:50:06 base-log-nocache_beside_rep2: "reads_per_s":18157.8,"writes_per_s":130.8,"write_p50_ms":121.457,"loadgen_cpu_pct":123,
+01:50:58 head-fallback_m1_R10_W16_rep1: "reads_per_s":2503.8,"writes_per_s":25.02,"write_p50_ms":4.168,"loadgen_cpu_pct":67.2,
+01:51:51 base-fallback_m1_R10_W16_rep1: "reads_per_s":2532.4,"writes_per_s":25.33,"write_p50_ms":6.166,"loadgen_cpu_pct":67.6,
+01:52:43 head-log+cache_m1_R10_W16_rep1: "reads_per_s":9112.4,"writes_per_s":91.12,"write_p50_ms":9.727,"loadgen_cpu_pct":119.1,
+01:53:36 base-log+cache_m1_R10_W16_rep1: "reads_per_s":10313.8,"writes_per_s":103.15,"write_p50_ms":9.693,"loadgen_cpu_pct":119.9,
+01:54:28 head-fallback_m1_R100_W16_rep1: "reads_per_s":4196.9,"writes_per_s":41.97,"write_p50_ms":14.7,"loadgen_cpu_pct":72,
+01:55:20 base-fallback_m1_R100_W16_rep1: "reads_per_s":4197.1,"writes_per_s":41.97,"write_p50_ms":18.824,"loadgen_cpu_pct":72.2,
+01:56:13 head-log+cache_m1_R100_W16_rep1: "reads_per_s":14388.6,"writes_per_s":143.87,"write_p50_ms":34.562,"loadgen_cpu_pct":119.6,
+01:57:05 base-log+cache_m1_R100_W16_rep1: "reads_per_s":16976.9,"writes_per_s":88.65,"write_p50_ms":181.296,"loadgen_cpu_pct":121.2,
+01:57:58 head-fallback_m1_R500_W16_rep1: "reads_per_s":8347.2,"writes_per_s":83.5,"write_p50_ms":33.034,"loadgen_cpu_pct":74.7,
+01:58:50 base-fallback_m1_R500_W16_rep1: "reads_per_s":8098.1,"writes_per_s":81,"write_p50_ms":39.348,"loadgen_cpu_pct":75.1,
+01:59:43 head-log+cache_m1_R500_W16_rep1: "reads_per_s":30466.7,"writes_per_s":178.99,"write_p50_ms":93.88,"loadgen_cpu_pct":122.3,
+02:00:36 base-log+cache_m1_R500_W16_rep1: "reads_per_s":37008.4,"writes_per_s":66.54,"write_p50_ms":242.664,"loadgen_cpu_pct":121.6,
+02:01:28 head-fallback_m1_R10_W16_rep2: "reads_per_s":2472,"writes_per_s":24.73,"write_p50_ms":4.074,"loadgen_cpu_pct":66.4,
+02:02:21 base-fallback_m1_R10_W16_rep2: "reads_per_s":2483.2,"writes_per_s":24.85,"write_p50_ms":6.033,"loadgen_cpu_pct":66.9,
+02:03:13 head-log+cache_m1_R10_W16_rep2: "reads_per_s":10791,"writes_per_s":107.9,"write_p50_ms":7.953,"loadgen_cpu_pct":119.8,
+02:04:05 base-log+cache_m1_R10_W16_rep2: "reads_per_s":10717.9,"writes_per_s":107.2,"write_p50_ms":9.378,"loadgen_cpu_pct":119.5,
+02:04:58 head-fallback_m1_R100_W16_rep2: "reads_per_s":4331.1,"writes_per_s":43.3,"write_p50_ms":14.272,"loadgen_cpu_pct":71.4,
+02:05:50 base-fallback_m1_R100_W16_rep2: "reads_per_s":4233.3,"writes_per_s":42.33,"write_p50_ms":18.726,"loadgen_cpu_pct":71,
+02:06:43 head-log+cache_m1_R100_W16_rep2: "reads_per_s":14490,"writes_per_s":144.83,"write_p50_ms":34.261,"loadgen_cpu_pct":119.6,
+02:07:35 base-log+cache_m1_R100_W16_rep2: "reads_per_s":17065.1,"writes_per_s":88.4,"write_p50_ms":181.862,"loadgen_cpu_pct":121,
+02:08:28 head-fallback_m1_R500_W16_rep2: "reads_per_s":8245.4,"writes_per_s":82.45,"write_p50_ms":33.277,"loadgen_cpu_pct":73.6,
+02:09:20 base-fallback_m1_R500_W16_rep2: "reads_per_s":7590.7,"writes_per_s":75.9,"write_p50_ms":41.8,"loadgen_cpu_pct":75.9,
+02:11:44 head-log+cache_m1_R500_W16_rep2: "reads_per_s":22523.9,"writes_per_s":130.29,"write_p50_ms":126.561,"loadgen_cpu_pct":123.7,
+02:12:38 base-log+cache_m1_R500_W16_rep2: "reads_per_s":26715.7,"writes_per_s":47.4,"write_p50_ms":335.6,"loadgen_cpu_pct":124,
+=== 02:12:39 rep 1 writecost-head: fallback - k=0
+W=1 title: 2831 saves, p50 3.413 ms, pg 2.1653 ms/save
+W=1 post: 3362 saves, p50 2.892 ms, pg 1.8233 ms/save
+W=1 comment: 3033 saves, p50 3.188 ms, pg 2.0508 ms/save
+W=1 deletion: 3387 saves, p50 2.868 ms, pg 1.8601 ms/save
+=== 02:13:33 rep 2 writecost-head: fallback - k=0
+W=1 title: 2903 saves, p50 3.352 ms, pg 2.1357 ms/save
+W=1 post: 3266 saves, p50 2.984 ms, pg 1.8769 ms/save
+W=1 comment: 3038 saves, p50 3.206 ms, pg 2.0408 ms/save
+W=1 deletion: 3333 saves, p50 2.94 ms, pg 1.8842 ms/save
+=== 02:14:39 rep 1 writecost-base: fallback - k=0
+W=1 title: 2609 saves, p50 3.62 ms, pg 2.2461 ms/save
+W=1 post: 3084 saves, p50 3.033 ms, pg 1.8061 ms/save
+W=1 comment: 2780 saves, p50 3.394 ms, pg 2.1223 ms/save
+W=1 deletion: 3200 saves, p50 2.925 ms, pg 1.8032 ms/save
+=== 02:15:34 rep 2 writecost-base: fallback - k=0
+W=1 title: 2684 saves, p50 3.495 ms, pg 2.2392 ms/save
+W=1 post: 3203 saves, p50 2.894 ms, pg 1.7889 ms/save
+W=1 comment: 2724 saves, p50 3.432 ms, pg 2.1586 ms/save
+W=1 deletion: 2958 saves, p50 3.204 ms, pg 1.9675 ms/save

@@ -55,6 +55,11 @@ type FactType = "title" | "post" | "comment" | "deletion";
 /** Statement categories, first match wins. Anything else is the save's own work. */
 const CATEGORIES: [string, RegExp][] = [
     ["txctl", /^(BEGIN|COMMIT|ROLLBACK)$/i],
+    // The save's call of `jinaga_insert_under_save_lock`. With
+    // `pg_stat_statements.track = all` the lock and the insert inside it are
+    // counted as statements of their own, under "save", so the call is kept
+    // apart rather than counted twice.
+    ["call", /jinaga_insert_under_save_lock/],
     ["lookup", /FROM public\.feed_log_instance WHERE instance_key = ANY/],
     ["factid", /AS v \(name, hash\)/],
     // The append, one transaction: its instance lock and its insert, which
