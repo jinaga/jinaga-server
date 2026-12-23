@@ -214,13 +214,13 @@ function advanceBookmark(bookmark: string, highWaterMark: number | null): string
  * cheaper in every case. Measured on a store of 352k facts
  * (`integration-test/load/results/completions/plans.csv`), a caught-up read
  * of the completions feed of a 50,000-item queue costs 350,259 buffers
- * (122 ms) in the written order and 12 (0.25 ms) newest first. What newest
+ * (120 ms) in the written order and 12 (0.17 ms) newest first. What newest
  * first pays grows with the edges past the bookmark that have the anchor's
  * role, each of which it probes: with 1,000 facts past the bookmark, all of
  * them queue items and completions, it costs 2,500 to 4,800 buffers
- * (2.2–4.5 ms), where the written order costs a 100-item queue 714 buffers
- * (0.7 ms); with blog facts past it, 7 buffers. The window caps that worst
- * case at about 1.5 ms over the written order for the smallest instances,
+ * (1.6–3.2 ms), where the written order costs a 100-item queue 714 buffers
+ * (0.5 ms); with blog facts past it, 7 buffers. The window caps that worst
+ * case at about 1 ms over the written order for the smallest instances,
  * and leaves a reader further behind on the written order, as before.
  *
  * Both orders return the same rows, so the window decides cost, never

@@ -39,6 +39,17 @@ fell from 247 to 99 ms against bf85d4c; on the fallback, 212 → 437 writes/s
 and 75 → 36 ms. See [Save lock in one round
 trip](#save-lock-in-one-round-trip-2026-12-23).
 
+**Completions feed empty read (2026-12-23).** A caught-up read of a queue's
+completions feed no longer walks the queue's history: at 50,000 items it
+costs 21 buffers and 1.6 ms of connection hold instead of 350,268 and 107 ms,
+the same as the open feed, because the store now reads a feed whose bound is
+past its first edge newest first when the bookmark is near the head. A
+worker's poll holds connections about 6 ms at every history (102 ms before at
+50,000). The log still pays for queue completions in connection count where
+the watermark cache answers, but at about **r ≥ 0.4–0.7 w** (was 0.04–0.12),
+and only once its reads repay an init that still grows with the history. See
+[Completions feed empty read](#completions-feed-empty-read-2026-12-23).
+
 **Superseded in part (2026-12-22):** the read-rate window recommended below is
 replaced by a trigger on the observed connection time of each instance's
 reads, and a logged instance answers a caught-up read with no database
@@ -1993,6 +2004,9 @@ the rule changes only where the writes were the cost.
   w · 2 ms, f and l its fallback and log hold per read: about **r ≥ 0.5 w**
   for the blog shapes, and for any instance whose fallback read walks a
   long history (a queue's completions feed: f = 17–49 ms) at r ≥ 0.04–0.12 w.
+  *(Superseded for the completions feed: its caught-up read no longer walks
+  the history, f = 2.9–3.2 ms, r ≥ 0.4–1.1 w; see [Completions feed empty
+  read](#completions-feed-empty-read-2026-12-23).)*
   Plus one connection per process for the listener *(no longer: the listener
   is removed)*.
 - **Demand.** The trigger's verdicts (6 h horizon, init repaid by observed
@@ -2705,3 +2719,340 @@ The W = 16 matrix cells, log + cache, 100 reads per write released, pool 20,
   off, the lock is an index scan of the primary key and returns ids in order
   anyway. If the planner settings were dropped, the `ORDER BY` would matter
   again, and no test of the append alone would notice its removal.
+
+## Completions feed empty read (2026-12-23)
+
+[The hypothesis, tested](#the-hypothesis-tested-which-empty-read-walks-the-history)
+found that a caught-up read of a queue's completions feed walks the queue's
+whole history: 350,268 buffers and 109 ms at 50,000 items for a read that
+returns nothing, against 17 buffers for the open feed. It left the fix, "a
+plan that starts from the edges above the bookmark", undone. This section
+does it. Measured at 71d3845 ("head") against 1582bdb ("base", a worktree),
+interleaved run by run, 2 reps. Raw rows: `results/completions/`
+(`campaign.sh` runs everything, `ana.py` writes `ana.md`).
+
+### Why the read walked the history
+
+The completions feed, as `specification-sql.ts` writes it for a caught-up
+bookmark B:
+
+```
+SELECT f2.hash, f3.hash, sort(array[f2.fact_id, f3.fact_id], 'desc') AS bookmark
+FROM fact f1
+JOIN edge e1 ON e1.predecessor_fact_id = f1.fact_id AND e1.role_id = $3     -- queue -> item
+JOIN fact f2 ON f2.fact_id = e1.successor_fact_id
+JOIN edge e2 ON e2.predecessor_fact_id = f2.fact_id AND e2.role_id = $4     -- item -> completion
+JOIN fact f3 ON f3.fact_id = e2.successor_fact_id
+WHERE f1.fact_type_id = $1 AND f1.hash = $2
+  AND e2.successor_fact_id >= $7                                            -- the #206 bound, B
+  AND sort(array[f2.fact_id, f3.fact_id], 'desc') > $5
+ORDER BY bookmark LIMIT $6
+```
+
+The feed read pins the written join order (`join_collapse_limit = 1`). The
+bound applies to the completion, the fact that carries the tuple's largest
+id, but the completion's edge is the last join. `EXPLAIN (ANALYZE,
+BUFFERS)` at 50,000 items: an index scan of `ix_predecessor` returns all
+50,000 items of the queue, each costs a `fact_pkey` lookup (200,000
+buffers) and an `ix_predecessor` probe of its completion edge with the
+bound in the index condition (150,000 buffers), and every probe finds
+nothing. **The bound restricts the last hop, not the walk to it.** The open
+feed's bound lands on its first edge (`e1.successor_fact_id >= $7` in the
+`ix_predecessor` scan under the queue), so its empty read scans nothing: 3
+index buffers, 0.06 ms. No index orders a queue's items by their
+completion's id, so the written order cannot be bounded; the walk has to
+start somewhere else.
+
+### The change
+
+`sqlFromFeed` now also writes a feed **newest first** when the bookmark
+bound falls on an edge other than the first (ids validated, one carrier
+output): the givens (one row each, pinned by hash), then the anchor edge,
+whose bound is the leading column of an edge index (`ix_successor` for
+`successor_fact_id`), then each remaining edge as a probe from what is
+known, then the facts on the edge columns that carry their ids. For the
+completions feed:
+
+```
+FROM fact f1
+JOIN edge e2 ON e2.role_id = $4                                             -- completions past B: ix_successor range
+CROSS JOIN LATERAL (SELECT e1.predecessor_fact_id, e1.successor_fact_id
+                    FROM edge e1
+                    WHERE e1.predecessor_fact_id = f1.fact_id               -- is the item in this queue?
+                      AND e1.successor_fact_id = e2.predecessor_fact_id
+                      AND e1.role_id = $3 OFFSET 0) e1
+JOIN fact f2 ON f2.fact_id = e2.predecessor_fact_id
+JOIN fact f3 ON f3.fact_id = e2.successor_fact_id
+WHERE …unchanged…
+```
+
+- **Same rows.** It names the same relations, each once, with the written
+  statement's WHERE clause, ordering and parameters, and every join is
+  inner, so it returns the same rows for every bookmark; only the order
+  Postgres walks them in differs.
+- **Probes, not walks.** A remaining edge is a `LATERAL` subquery Postgres
+  may not flatten (`OFFSET 0`), so every known end is an index condition.
+  Written as a plain join, a generic plan over a freshly loaded table
+  looked the edge back to the queue up by the queue alone and compared the
+  item afterwards, which reads every item again (441 buffers at 1,000
+  items, caught by the plan test below on a fresh database): an index path
+  naming fewer outer relations wins a tie on cost.
+- **Planner settings.** A generic plan prices `successor_fact_id >= $7` at
+  a third of the edge table. Against that it hashed the queue's whole item
+  edge (126,000 rows) and its cost passed `jit_above_cost`, so a 12-buffer
+  read spent 10–25 ms compiling itself at `random_page_cost` 4. The
+  newest-first transaction sets `enable_hashjoin`, `enable_mergejoin` and
+  `jit` off (`set_config(…, true)`, one statement beside the collapse
+  limits).
+- **When.** Newest first reads every edge past the bookmark in the whole
+  store and probes those of the anchor's role; the written order reads the
+  instance's history. `PostgresStore.feed` reads newest first when the
+  bookmark is within `NEWEST_FIRST_WINDOW` = 1,000 fact ids of the
+  high-water mark it already reads (#326), and in the written order
+  otherwise, as before. Without a high-water mark (a given not stored) it
+  keeps the written order.
+
+Which shapes it touches: any feed whose largest-id output is reached past
+the first edge. Of the load shapes, the queue's completions feed and
+siteLivePosts' deletions feed (site → post → deletion); sitePosts,
+postComments and both open/live feeds bound their first edge and are
+unchanged (same statement text, same plan). A reader far behind, and every
+catch-up page but the last few, still uses the written order.
+
+### Plans by distance from the head
+
+`newest-first.ts` (`plans.csv`): each order prepared and run as the store
+runs it, `EXPLAIN (ANALYZE, BUFFERS)`, median of 7, bookmark = high-water
+mark − gap, on the queue seed (352k facts, the newest 100k being the
+50,000-item queues' items and completions).
+
+| feed | instance | gap | written: ms / buffers | newest first: ms / buffers | rows |
+|---|---|---|---|---|---|
+| completions | 100 items | 0 | 0.55 / 709 | 0.21 / 12 | 0 |
+| completions | 100 items | 100 | 0.61 / 709 | 0.41 / 312 | 0 |
+| completions | 100 items | 1,000 | 0.51 / 714 | 1.57 / 2,482 | 1 |
+| completions | 100 items | 10,000 | 0.57 / 746 | 9.55 / 16,315 | 9 |
+| completions | 1000 items | 0 | 3.84 / 7,014 | 0.23 / 12 | 0 |
+| completions | 1000 items | 100 | 3.59 / 7,019 | 0.39 / 321 | 1 |
+| completions | 1000 items | 1,000 | 3.35 / 7,043 | 1.56 / 2,530 | 7 |
+| completions | 1000 items | 10,000 | 3.69 / 7,243 | 9.29 / 16,699 | 57 |
+| completions | 10000 items | 0 | 28.02 / 70,052 | 0.24 / 12 | 0 |
+| completions | 10000 items | 100 | 29.12 / 70,065 | 0.41 / 337 | 3 |
+| completions | 10000 items | 1,000 | 29.35 / 70,265 | 2.03 / 2,898 | 53 |
+| completions | 10000 items | 10,000 | 30.10 / 71,649 | 12.07 / 19,435 | 100 |
+| completions | 50000 items | 0 | 120.31 / 350,259 | 0.17 / 12 | 0 |
+| completions | 50000 items | 100 | 133.72 / 350,428 | 0.69 / 649 | 42 |
+| completions | 50000 items | 1,000 | 117.25 / 351,400 | 3.23 / 4,754 | 100 |
+| completions | 50000 items | 10,000 | 119.88 / 358,496 | 20.32 / 32,715 | 100 |
+| deletions (siteLivePosts) | 3228 posts | 0 | 10.10 / 22,618 | 0.10 / 3 | 0 |
+| deletions (siteLivePosts) | 3228 posts | 100 | 9.42 / 22,618 | 0.11 / 3 | 0 |
+| deletions (siteLivePosts) | 3228 posts | 1,000 | 9.25 / 22,618 | 0.10 / 7 | 0 |
+| deletions (siteLivePosts) | 3228 posts | 10,000 | 9.55 / 22,618 | 0.36 / 54 | 0 |
+| deletions (siteLivePosts) | 22 posts | 0 | 0.21 / 163 | 0.11 / 3 | 0 |
+| deletions (siteLivePosts) | 22 posts | 100 | 0.18 / 163 | 0.07 / 3 | 0 |
+| deletions (siteLivePosts) | 22 posts | 1,000 | 0.14 / 163 | 0.10 / 7 | 0 |
+| deletions (siteLivePosts) | 22 posts | 10,000 | 0.17 / 163 | 0.33 / 54 | 0 |
+| deletions (siteLivePosts) | 4 posts | 0 | 0.07 / 37 | 0.08 / 3 | 0 |
+| deletions (siteLivePosts) | 4 posts | 100 | 0.09 / 37 | 0.12 / 3 | 0 |
+| deletions (siteLivePosts) | 4 posts | 1,000 | 0.09 / 37 | 0.14 / 7 | 0 |
+| deletions (siteLivePosts) | 4 posts | 10,000 | 0.06 / 37 | 0.25 / 54 | 0 |
+
+- **Caught up (gap 0):** 12 buffers at every queue size, against 709 /
+  7,014 / 70,052 / 350,259. The deletions feed of the largest site (3,228
+  posts) falls from 22,618 buffers to 3.
+- **Newest first grows with the gap, the written order with the history.**
+  What it pays is a probe per edge of the anchor's role past the bookmark:
+  here the gap is all queue items and completions, so about 2.5–4.8
+  buffers per fact; with blog facts in the gap (the deletions rows), 7
+  buffers at 1,000 and 54 at 10,000.
+- **The window's worst case.** At gap 1,000, a 100-item queue costs 1.6 ms
+  newest first against 0.5 ms written; the crossover for that queue is
+  near a gap of 150 when every fact in the gap is a completion. Beyond
+  1,000 the store keeps the written order.
+
+### One read at a time, through `PostgresStore.feed`
+
+`queue-bench.ts --mechanism fallback`, base → head, means of 2 reps; hold is
+the time pooled connections are checked out (the high-water-mark read and
+the feed's transaction):
+
+| history | feed | read | wall ms | hold ms | checkouts | Postgres CPU ms | statement ms | buffers |
+|---|---|---|---|---|---|---|---|---|
+| 100 | completions | caught up, empty | 2.42 → 2.42 | 2.23 → 2.20 | 2 → 2 | 1.19 → 1.05 | 0.524 → 0.116 | 718 → 21 |
+| 100 | open | caught up, empty | 1.51 → 1.53 | 1.32 → 1.34 | 2 → 2 | 0.66 → 0.64 | 0.079 → 0.080 | 17 → 17 |
+| 1,000 | completions | caught up, empty | 4.87 → 1.92 | 4.67 → 1.73 | 2 → 2 | 3.78 → 0.96 | 3.167 → 0.108 | 7,023 → 21 |
+| 1,000 | open | caught up, empty | 0.96 → 1.27 | 0.85 → 1.13 | 2 → 2 | 0.45 → 0.57 | 0.053 → 0.070 | 17 → 17 |
+| 10,000 | completions | caught up, empty | 31.02 → 1.67 | 30.68 → 1.51 | 2 → 2 | 29.05 → 0.93 | 28.125 → 0.102 | 70,061 → 21 |
+| 10,000 | open | caught up, empty | 1.27 → 1.19 | 1.14 → 1.05 | 2 → 2 | 0.59 → 0.54 | 0.073 → 0.069 | 17 → 17 |
+| 50,000 | completions | caught up, empty | 107.58 → 1.72 | 107.27 → 1.57 | 2 → 2 | 105.62 → 0.91 | 104.835 → 0.106 | 350,268 → 21 |
+| 50,000 | completions | new reader, all 1,002 pages | 81,908.76 → 82,549.17 | 81,726.84 → 82,337.94 | 1,002 → 1,002 | 80,555.00 → 81,140.00 | 80,359.772 → 80,882.197 | 225,586,769 → 224,539,728 |
+| 50,000 | open | caught up, empty | 1.36 → 1.07 | 1.22 → 0.96 | 2 → 2 | 0.65 → 0.50 | 0.077 → 0.060 | 17 → 17 |
+
+The completions feed's caught-up read now costs what the open feed's does,
+at every history: 21 buffers (4 for the high-water mark, 12–17 for the
+statement), about 1.5–2.2 ms of connection hold and 0.9–1.05 ms of
+Postgres CPU, most of it round trips (statement time 0.10–0.12 ms). One
+more statement per read (8 against 7: the planner settings). Reads from the
+empty bookmark and a new reader's catch-up are unchanged (75–82 s for
+1,002 pages at 50,000 items): each page's bookmark is far behind the head,
+so it keeps the written order, which walks the history.
+
+### Workers polling queues
+
+`queue-worker.ts` through HTTP, the protocol of [Workers polling
+queues](#workers-polling-queues-queue-workerts): two queues, 5 workers each
+polling both feeds every 5 minutes (compressed 150×), 30 s measured, 2
+reps. The fallback in base and head; in head also the cost trigger with the
+watermark cache (after a 30 s settle) and the forced log with the cache.
+Per request is one GET of one feed's page:
+
+| writes / queue | history | fallback checkouts / req | hold ms / req | hold ms / poll | Postgres CPU ms / req | buffers / req | poll p50 ms | cost trigger + cache: checkouts / hold ms per req | logs ready |
+|---|---|---|---|---|---|---|---|---|---|
+| 1/h | 100 | 2.00 → 2.00 | 3.4 → 3.23 | 6.7 → 6.5 | 1.7 → 1.52 | 394 → 29 | 5.4 → 5.5 | 0.138 / 0.18 | 4, 4 |
+| 1/h | 1,000 | 2.00 → 2.00 | 6.1 → 3.11 | 12.2 → 6.2 | 4.4 → 1.49 | 3,684 → 29 | 9.4 → 5.1 | 0.138 / 0.17 | 4, 4 |
+| 1/h | 10,000 | 2.00 → 2.00 | 17.9 → 2.90 | 35.9 → 5.8 | 16.1 → 1.36 | 36,394 → 29 | 29.1 → 4.8 | 0.138 / 0.18 | 4, 4 |
+| 1/h | 50,000 | 1.67 → 2.00 | 50.8 → 3.09 | 101.7 → 6.2 | 49.2 → 1.49 | 151,015 → 30 | 101.4 → 5.2 | 0.114 / 0.14 | 4, 4 |
+| 1/day | 10,000 | 2.00 → 2.00 | 17.4 → 3.08 | 34.8 → 6.2 | 15.5 → 1.39 | 35,039 → 19 | 14.6 → 5.3 | 0.000 / 0.00 | 4, 4 |
+| 1/day | 50,000 | 1.51 → 2.00 | 42.2 → 3.04 | 84.4 → 6.1 | 40.8 → 1.36 | 132,000 → 21 | 14.4 → 5.0 | 0.000 / 0.00 | 4, 4 |
+| 1/min | 10,000 | 1.91 → 1.68 | 18.3 → 2.14 | 36.6 → 4.3 | 18.1 → 2.40 | 37,530 → 110 | 29.9 → 4.0 | 0.485 / 0.53 | 4, 4 |
+| 1/min | 50,000 | 1.69 → 1.74 | 52.5 → 2.36 | 104.9 → 4.7 | 52.4 → 2.50 | 151,767 → 112 | 101.0 → 4.1 | 0.424 / 0.51 | 4, 4 |
+
+Fallback figures are base → head; the cost trigger's are head's. A poll is two requests, one per feed.
+
+- **The fallback's cost no longer grows with the history.** A caught-up
+  worker's poll holds connections about 6 ms at every history from 100 to
+  50,000 items (6.7 / 12.2 / 35.9 / 101.7 ms before at 1/h), at about 1.4–1.5
+  ms of Postgres CPU per request and 19–30 buffers. Poll p50 is 5 ms
+  everywhere (101 ms before at 50,000). At 1/min the fallback holds 2.1–2.4
+  ms per request, below the 1/h rows, because more of its requests are
+  drain pages of a queue that had work.
+- **Per worker-hour** at the real period (12 polls, 24 requests), writes
+  1/day: the fallback now holds connections 24 × 3.05 ≈ 73 ms at 10,000 and
+  at 50,000 items (0.42 s and 1.0 s before) in 48 checkouts, and costs about
+  33 ms of Postgres CPU (0.37 s and 0.98 s before). A log holds about 23 ms
+  (24 × 0.95 ms, from [After #385](#queue-workers); not rerun here); the
+  cache none.
+- **The log with the cache is unchanged** (0.14–0.18 ms and 0.12–0.14
+  checkouts per request at 1/h, 0 at 1/day, about 0.5 at 1/min), as
+  expected: the change is to the fallback's statement only. The fallback's
+  checkouts stay at 2 per request (the high-water-mark read and the feed's
+  transaction); at 50,000 items they no longer fall to 1.5–1.7, because the
+  reads no longer last long enough to overlap and merge in flight.
+- **The cost trigger still logged all four instances** (2 queues × 2 feeds)
+  in every run, every history and write rate. It now does so on a smaller
+  observed saving (about 3 ms per read instead of 17–50 at 10,000–50,000),
+  against an init estimate that is now far too low; see the next section.
+
+### Revised threshold
+
+The rule in [Revised decision rule](#revised-decision-rule) prices an
+instance in connection time: it pays when r · (f − l) > w · c_w, with f and
+l its fallback and log hold per read and c_w ≈ 1.3–2.0 ms the connection
+time a landing write adds to its save. With f = 17–49 ms for the
+completions feed at 10,000–50,000 items, that gave **r ≥ 0.04–0.12 w**.
+
+After the fix f is the same at every history: 2.9–3.2 ms per request
+through HTTP (1.5–2.2 ms at the store), and the completions feed no longer
+differs from the open feed or from the blog shapes.
+
+- **Log without the cache** (l ≈ 0.95–1.1 ms): r ≥ 1.3 / (3.2 − 0.95) to
+  2.0 / (2.9 − 1.1), **r ≥ 0.6–1.1 w**.
+- **Log with the cache**, caught-up pollers (l ≈ 0 between landing writes,
+  0.14–0.18 ms per request at 1/h): **r ≥ 0.4–0.7 w**.
+- **CPU**: the fallback's read costs 1.36–1.52 ms of Postgres CPU per
+  request through HTTP and the log with the cache 0.28–0.46 ms, so s ≈
+  1.0–1.2 ms per read with the cache (about 0.5 without it, as for the blog
+  shapes); with a ≈ 0.5–1.0 ms per landing write, r ≥ 0.4–1.0 w with the
+  cache and 1–2 w without, instead of the 17–49 ms saving that made any
+  read rate pay.
+- **The init now dominates.** The completions backfill still walks the
+  history (46 ms, 49 ms, 345 ms and 2.2 s at 100, 1,000, 10,000 and 50,000
+  items; the backfill is unchanged), while a read saves about 3 ms of
+  connection time with the cache. An instance repays its init after about
+  15, 16, 115 and 730 reads in connection time (about 45, 45, 300 and 2,000
+  in CPU, taking the init's CPU as about its wall time), against about 20
+  at every size before. The five workers of a queue read each of its feeds
+  60 times an hour, so at 50,000 items the log repays its init in about 12
+  hours of connection time, twice the trigger's 6 h horizon; at 10,000
+  items in about 2 hours; a single worker (12 reads an hour) at 10,000
+  items in about 10 hours.
+
+**Is the log still worth it for queue completions?** For connection count,
+yes where the cache answers: it takes a caught-up poll from 2 checkouts and
+3 ms per feed to none, and that is the whole of the remaining saving for
+pollers. The saving is now about 3 ms per read instead of 17–50, so it pays
+at about **r ≥ 0.4–0.7 w** with the cache (0.6–1.1 w without), the blog
+shapes' ratio, and only once the reads in the horizon repay an init that
+grows with the history: about 700 reads at 50,000 items, 115 at 10,000. For
+CPU without the cache it is marginal (≈ 0.5 ms per read, r ≥ 1–2 w). A
+queue with few workers and a long history is now better left on the
+fallback, which no longer punishes it.
+
+The trigger does not yet know this. Before an instance has been
+initialized it estimates the init as `initReadRatio · f̂` = 20 × 3 ms ≈ 60
+ms, which was within 5% for the completions feed when its read walked the
+history and is now 35× low at 50,000 items, as it already was 3–4× low for
+the open feed. It logged both feeds in every cell above, including the
+50,000-item queues, whose reads save about 1.1 s of connection time per 6
+h horizon against a 2.2 s init: by its own rule it should have left those
+completions feeds on the fallback. The measured init replaces the estimate
+only after the first initialization, so the first one is always taken on
+the estimate. (The one-worker rows were not rerun.)
+
+### Tests
+
+- `integration-test/jinaga-test/feed-newest-first.test.js`, "reads a
+  caught-up completions feed without walking the queue's history": reads
+  the completions feed to its end and once more caught up through
+  `PostgresStore.feed` on a recording pool, then replays that statement
+  with the settings the store's transaction carried, as a generic plan,
+  under `EXPLAIN (ANALYZE, BUFFERS)`, at 1,000 and 4,000 items. It asserts
+  the largest join node produces at most 10 rows and the read touches at
+  most 100 buffers. **Before** (1582bdb's build): fails, 1,000 and 4,000
+  rows, 5,466 and 21,877 buffers. **After**: passes, 1 row, 15–18 buffers
+  at both sizes. Other test files save into the same database, so a read
+  during which more than 100 facts were saved is taken again (at most 10
+  times).
+- Same file, "returns the same rows as the written order from every
+  bookmark": two queues with interleaved items, completions out of order
+  and some items never completed, plus four blog shapes (two and three
+  outputs, negative conditions, a feed read back from a title). From every
+  tuple bookmark and every position at and just before each fact the test
+  saved, at limits 3 and 100, newest first, the written order and
+  `PostgresStore.feed` return the same rows.
+- `test/postgres/bookmarkIndexSqlSpec.ts`: newest first is offered only
+  where the bound is past the first edge, ids are validated and a bookmark
+  is given, and names exactly the written statement's relations and WHERE
+  clause.
+- `npm run build`, `npm test`; the whole `integration-test/jinaga-test`
+  suite on a fresh database with the `alt` schema (42 suites, 339 tests);
+  the feed-log, stream-wake, save-commit-order, schema-check and
+  feed-newest-first suites 5 runs in a row (56 tests each).
+
+### Not done
+
+- **The window is a constant.** 1,000 fact ids caps newest first's worst
+  case at about 1 ms over the written order (a 100-item queue with a gap
+  made entirely of completions: 1.6 against 0.5 ms), but a deployment whose
+  pollers see more than 1,000 facts saved between polls (3.3 facts/s at a
+  five-minute period) keeps the written order and the history walk. What
+  newest first costs depends on how many edges of the anchor's role are in
+  the gap, which the store does not know before it reads; with blog facts
+  in the gap it stayed under 0.4 ms at 10,000.
+- **A new reader still walks the history on every page.** Catching up on
+  the completions feed of a 50,000-item queue through the fallback still
+  takes 1,002 pages and 82 s: each page's bookmark is far from the head.
+  Bounding those pages needs an index that orders a queue's items by their
+  completion, or the log.
+- **Only one carrier, ids validated.** A database whose
+  `ck_edge_successor_after_predecessor` is not validated, and a feed with
+  several outputs that each carry the bound, keep the UNION of branches in
+  the written order.
+- **The trigger's init estimate** (above) is not changed here; it now
+  underestimates both of a queue's feeds.
+- **`jit` needs PostgreSQL 11.** The newest-first settings set it; on an
+  older server `set_config('jit', …)` fails. The server already needs 12
+  for `plan_cache_mode` unless `feedStatements` is `"unnamed"`.
+- **Not rerun:** the blog matrix (only siteLivePosts' deletions feed
+  changes there, and only for readers within the window: 163 → 3 buffers
+  on a median site); the one-worker trigger rows; the rate sweep.

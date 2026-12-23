@@ -1,0 +1,170 @@
+== plans 05:06:49
+queue completions 100 items gap 0 written: 0.553 ms, 709 buffers, 0 rows
+queue completions 100 items gap 0 newest-first: 0.209 ms, 12 buffers, 0 rows
+queue completions 100 items gap 10 written: 0.462 ms, 709 buffers, 0 rows
+queue completions 100 items gap 10 newest-first: 0.237 ms, 42 buffers, 0 rows
+queue completions 100 items gap 100 written: 0.607 ms, 709 buffers, 0 rows
+queue completions 100 items gap 100 newest-first: 0.405 ms, 312 buffers, 0 rows
+queue completions 100 items gap 1000 written: 0.509 ms, 714 buffers, 1 rows
+queue completions 100 items gap 1000 newest-first: 1.575 ms, 2482 buffers, 1 rows
+queue completions 100 items gap 10000 written: 0.567 ms, 746 buffers, 9 rows
+queue completions 100 items gap 10000 newest-first: 9.547 ms, 16315 buffers, 9 rows
+queue completions 1000 items gap 0 written: 3.837 ms, 7014 buffers, 0 rows
+queue completions 1000 items gap 0 newest-first: 0.229 ms, 12 buffers, 0 rows
+queue completions 1000 items gap 10 written: 3.685 ms, 7014 buffers, 0 rows
+queue completions 1000 items gap 10 newest-first: 0.260 ms, 42 buffers, 0 rows
+queue completions 1000 items gap 100 written: 3.591 ms, 7019 buffers, 1 rows
+queue completions 1000 items gap 100 newest-first: 0.392 ms, 321 buffers, 1 rows
+queue completions 1000 items gap 1000 written: 3.348 ms, 7043 buffers, 7 rows
+queue completions 1000 items gap 1000 newest-first: 1.565 ms, 2530 buffers, 7 rows
+queue completions 1000 items gap 10000 written: 3.688 ms, 7243 buffers, 57 rows
+queue completions 1000 items gap 10000 newest-first: 9.287 ms, 16699 buffers, 57 rows
+queue completions 10000 items gap 0 written: 28.025 ms, 70052 buffers, 0 rows
+queue completions 10000 items gap 0 newest-first: 0.238 ms, 12 buffers, 0 rows
+queue completions 10000 items gap 10 written: 28.770 ms, 70052 buffers, 0 rows
+queue completions 10000 items gap 10 newest-first: 0.270 ms, 42 buffers, 0 rows
+queue completions 10000 items gap 100 written: 29.124 ms, 70065 buffers, 3 rows
+queue completions 10000 items gap 100 newest-first: 0.413 ms, 337 buffers, 3 rows
+queue completions 10000 items gap 1000 written: 29.346 ms, 70265 buffers, 53 rows
+queue completions 10000 items gap 1000 newest-first: 2.030 ms, 2898 buffers, 53 rows
+queue completions 10000 items gap 10000 written: 30.100 ms, 71649 buffers, 100 rows
+queue completions 10000 items gap 10000 newest-first: 12.072 ms, 19435 buffers, 100 rows
+queue completions 50000 items gap 0 written: 120.313 ms, 350259 buffers, 0 rows
+queue completions 50000 items gap 0 newest-first: 0.169 ms, 12 buffers, 0 rows
+queue completions 50000 items gap 10 written: 114.793 ms, 350272 buffers, 3 rows
+queue completions 50000 items gap 10 newest-first: 0.229 ms, 67 buffers, 3 rows
+queue completions 50000 items gap 100 written: 133.719 ms, 350428 buffers, 42 rows
+queue completions 50000 items gap 100 newest-first: 0.695 ms, 649 buffers, 42 rows
+queue completions 50000 items gap 1000 written: 117.248 ms, 351400 buffers, 100 rows
+queue completions 50000 items gap 1000 newest-first: 3.229 ms, 4754 buffers, 100 rows
+queue completions 50000 items gap 10000 written: 119.881 ms, 358496 buffers, 100 rows
+queue completions 50000 items gap 10000 newest-first: 20.319 ms, 32715 buffers, 100 rows
+siteLivePosts deletions 3228 posts gap 0 written: 10.097 ms, 22618 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 0 newest-first: 0.102 ms, 3 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 10 written: 9.538 ms, 22618 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 10 newest-first: 0.067 ms, 3 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 100 written: 9.417 ms, 22618 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 100 newest-first: 0.109 ms, 3 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 1000 written: 9.253 ms, 22618 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 1000 newest-first: 0.097 ms, 7 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 10000 written: 9.554 ms, 22618 buffers, 0 rows
+siteLivePosts deletions 3228 posts gap 10000 newest-first: 0.358 ms, 54 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 0 written: 0.213 ms, 163 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 0 newest-first: 0.113 ms, 3 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 10 written: 0.130 ms, 163 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 10 newest-first: 0.078 ms, 3 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 100 written: 0.176 ms, 163 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 100 newest-first: 0.071 ms, 3 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 1000 written: 0.136 ms, 163 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 1000 newest-first: 0.101 ms, 7 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 10000 written: 0.168 ms, 163 buffers, 0 rows
+siteLivePosts deletions 22 posts gap 10000 newest-first: 0.333 ms, 54 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 0 written: 0.075 ms, 37 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 0 newest-first: 0.076 ms, 3 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 10 written: 0.078 ms, 37 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 10 newest-first: 0.086 ms, 3 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 100 written: 0.090 ms, 37 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 100 newest-first: 0.116 ms, 3 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 1000 written: 0.087 ms, 37 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 1000 newest-first: 0.143 ms, 7 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 10000 written: 0.057 ms, 37 buffers, 0 rows
+siteLivePosts deletions 4 posts gap 10000 newest-first: 0.251 ms, 54 buffers, 0 rows
+== bench 05:07:00
+fallback 100 completions: tuples 100, empty read 2.293 ms, 2 checkouts, 1.15 ms PG CPU, 718 blocks
+fallback 100 open: tuples 0, empty read 1.489 ms, 2 checkouts, 0.65 ms PG CPU, 17 blocks
+fallback 1000 completions: tuples 1000, empty read 4.558 ms, 2 checkouts, 3.525 ms PG CPU, 7023 blocks
+fallback 1000 open: tuples 0, empty read 0.84 ms, 2 checkouts, 0.4 ms PG CPU, 17 blocks
+fallback 10000 completions: tuples 10000, empty read 30.941 ms, 2 checkouts, 28.975 ms PG CPU, 70061 blocks
+fallback 10000 open: tuples 0, empty read 1.38 ms, 2 checkouts, 0.625 ms PG CPU, 17 blocks
+fallback 50000 completions: tuples 50000, empty read 108.701 ms, 2 checkouts, 106.675 ms PG CPU, 350268 blocks
+fallback 50000 open: tuples 0, empty read 1.418 ms, 2 checkouts, 0.65 ms PG CPU, 17 blocks
+fallback 100 completions: tuples 100, empty read 2.587 ms, 2 checkouts, 1.1 ms PG CPU, 21 blocks
+fallback 100 open: tuples 0, empty read 1.649 ms, 2 checkouts, 0.7 ms PG CPU, 17 blocks
+fallback 1000 completions: tuples 1000, empty read 1.956 ms, 2 checkouts, 0.975 ms PG CPU, 21 blocks
+fallback 1000 open: tuples 0, empty read 1.279 ms, 2 checkouts, 0.575 ms PG CPU, 17 blocks
+fallback 10000 completions: tuples 10000, empty read 1.727 ms, 2 checkouts, 0.925 ms PG CPU, 21 blocks
+fallback 10000 open: tuples 0, empty read 1.083 ms, 2 checkouts, 0.5 ms PG CPU, 17 blocks
+fallback 50000 completions: tuples 50000, empty read 1.669 ms, 2 checkouts, 0.875 ms PG CPU, 21 blocks
+fallback 50000 open: tuples 0, empty read 0.919 ms, 2 checkouts, 0.45 ms PG CPU, 17 blocks
+fallback 100 completions: tuples 100, empty read 2.555 ms, 2 checkouts, 1.225 ms PG CPU, 718 blocks
+fallback 100 open: tuples 0, empty read 1.526 ms, 2 checkouts, 0.675 ms PG CPU, 17 blocks
+fallback 1000 completions: tuples 1000, empty read 5.173 ms, 2 checkouts, 4.025 ms PG CPU, 7023 blocks
+fallback 1000 open: tuples 0, empty read 1.082 ms, 2 checkouts, 0.5 ms PG CPU, 17 blocks
+fallback 10000 completions: tuples 10000, empty read 31.108 ms, 2 checkouts, 29.125 ms PG CPU, 70061 blocks
+fallback 10000 open: tuples 0, empty read 1.164 ms, 2 checkouts, 0.55 ms PG CPU, 17 blocks
+fallback 50000 completions: tuples 50000, empty read 106.451 ms, 2 checkouts, 104.575 ms PG CPU, 350268 blocks
+fallback 50000 open: tuples 0, empty read 1.305 ms, 2 checkouts, 0.65 ms PG CPU, 17 blocks
+fallback 100 completions: tuples 100, empty read 2.25 ms, 2 checkouts, 1 ms PG CPU, 21 blocks
+fallback 100 open: tuples 0, empty read 1.42 ms, 2 checkouts, 0.575 ms PG CPU, 17 blocks
+fallback 1000 completions: tuples 1000, empty read 1.878 ms, 2 checkouts, 0.95 ms PG CPU, 21 blocks
+fallback 1000 open: tuples 0, empty read 1.271 ms, 2 checkouts, 0.575 ms PG CPU, 17 blocks
+fallback 10000 completions: tuples 10000, empty read 1.606 ms, 2 checkouts, 0.925 ms PG CPU, 21 blocks
+fallback 10000 open: tuples 0, empty read 1.289 ms, 2 checkouts, 0.575 ms PG CPU, 17 blocks
+fallback 50000 completions: tuples 50000, empty read 1.763 ms, 2 checkouts, 0.95 ms PG CPU, 21 blocks
+fallback 50000 open: tuples 0, empty read 1.226 ms, 2 checkouts, 0.55 ms PG CPU, 17 blocks
+== queue-worker 05:16:57
+fallback h=100 rate/h=1: 323 req, 2 co/req, 3.298 ms hold/req, occ 0.038 (max 2), pg 1.672 ms/req, ready  cached 
+fallback h=100 rate/h=1: 323 req, 2 co/req, 3.282 ms hold/req, occ 0.038 (max 2), pg 1.517 ms/req, ready  cached 
+log-forced+cache h=100 rate/h=1: 323 req, 0.115 co/req, 0.145 ms hold/req, occ 0.006 (max 1), pg 0.372 ms/req, ready 4 cached 366
+log+cache h=100 rate/h=1: 325 req, 0.138 co/req, 0.165 ms hold/req, occ 0.004 (max 1), pg 0.4 ms/req, ready 4 cached 539
+fallback h=1000 rate/h=1: 324 req, 2 co/req, 5.846 ms hold/req, occ 0.065 (max 2), pg 4.167 ms/req, ready  cached 
+fallback h=1000 rate/h=1: 323 req, 2 co/req, 3.03 ms hold/req, occ 0.035 (max 2), pg 1.455 ms/req, ready  cached 
+log-forced+cache h=1000 rate/h=1: 323 req, 0.115 co/req, 0.148 ms hold/req, occ 0.006 (max 1), pg 0.372 ms/req, ready 4 cached 366
+log+cache h=1000 rate/h=1: 325 req, 0.138 co/req, 0.172 ms hold/req, occ 0.004 (max 1), pg 0.308 ms/req, ready 4 cached 546
+fallback h=10000 rate/h=1: 314 req, 1.994 co/req, 16.628 ms hold/req, occ 0.176 (max 2), pg 14.936 ms/req, ready  cached 
+fallback h=10000 rate/h=1: 323 req, 2 co/req, 2.758 ms hold/req, occ 0.032 (max 2), pg 1.3 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=1: 323 req, 0.115 co/req, 0.145 ms hold/req, occ 0.006 (max 1), pg 0.341 ms/req, ready 4 cached 366
+log+cache h=10000 rate/h=1: 325 req, 0.138 co/req, 0.195 ms hold/req, occ 0.005 (max 1), pg 0.646 ms/req, ready 4 cached 535
+fallback h=50000 rate/h=1: 309 req, 1.644 co/req, 47.217 ms hold/req, occ 0.488 (max 2), pg 45.566 ms/req, ready  cached 
+fallback h=50000 rate/h=1: 323 req, 2 co/req, 3.142 ms hold/req, occ 0.036 (max 2), pg 1.517 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=1: 323 req, 0.115 co/req, 0.155 ms hold/req, occ 0.006 (max 2), pg 0.495 ms/req, ready 4 cached 371
+log+cache h=50000 rate/h=1: 331 req, 0.139 co/req, 0.171 ms hold/req, occ 0.005 (max 2), pg 1.299 ms/req, ready 4 cached 445
+fallback h=10000 rate/h=0.0417: 290 req, 1.993 co/req, 19.517 ms hold/req, occ 0.189 (max 2), pg 17.276 ms/req, ready  cached 
+fallback h=10000 rate/h=0.0417: 298 req, 2 co/req, 3.12 ms hold/req, occ 0.031 (max 2), pg 1.376 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.167 ms/req, ready 4 cached 380
+log+cache h=10000 rate/h=0.0417: 298 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.168 ms/req, ready 4 cached 566
+fallback h=10000 rate/h=60.0001: 527 req, 1.92 co/req, 16.135 ms hold/req, occ 0.326 (max 3), pg 16.129 ms/req, ready  cached 
+fallback h=10000 rate/h=60.0001: 550 req, 1.731 co/req, 1.913 ms hold/req, occ 0.076 (max 3), pg 2.236 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=60.0001: 566 req, 0.518 co/req, 0.494 ms hold/req, occ 0.094 (max 3), pg 2.58 ms/req, ready 4 cached 328
+log+cache h=10000 rate/h=60.0001: 574 req, 0.512 co/req, 0.495 ms hold/req, occ 0.081 (max 4), pg 2.369 ms/req, ready 4 cached 489
+fallback h=50000 rate/h=0.0417: 280 req, 1.529 co/req, 43.042 ms hold/req, occ 0.402 (max 2), pg 41.607 ms/req, ready  cached 
+fallback h=50000 rate/h=0.0417: 298 req, 2 co/req, 2.949 ms hold/req, occ 0.029 (max 2), pg 1.342 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.133 ms/req, ready 4 cached 385
+log+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 1.167 ms/req, ready 4 cached 435
+fallback h=50000 rate/h=60.0001: 494 req, 1.7 co/req, 56.681 ms hold/req, occ 0.981 (max 4), pg 56.721 ms/req, ready  cached 
+fallback h=50000 rate/h=60.0001: 553 req, 1.743 co/req, 2.383 ms hold/req, occ 0.094 (max 3), pg 2.586 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=60.0001: 563 req, 0.496 co/req, 0.586 ms hold/req, occ 0.12 (max 4), pg 3.286 ms/req, ready 4 cached 332
+log+cache h=50000 rate/h=60.0001: 592 req, 0.389 co/req, 0.49 ms hold/req, occ 0.106 (max 6), pg 3.041 ms/req, ready 4 cached 444
+fallback h=100 rate/h=1: 323 req, 2 co/req, 3.436 ms hold/req, occ 0.039 (max 2), pg 1.827 ms/req, ready  cached 
+fallback h=100 rate/h=1: 323 req, 2 co/req, 3.175 ms hold/req, occ 0.037 (max 2), pg 1.517 ms/req, ready  cached 
+log-forced+cache h=100 rate/h=1: 323 req, 0.115 co/req, 0.158 ms hold/req, occ 0.007 (max 1), pg 0.402 ms/req, ready 4 cached 366
+log+cache h=100 rate/h=1: 325 req, 0.138 co/req, 0.189 ms hold/req, occ 0.005 (max 1), pg 0.369 ms/req, ready 4 cached 546
+fallback h=1000 rate/h=1: 324 req, 2 co/req, 6.36 ms hold/req, occ 0.071 (max 2), pg 4.537 ms/req, ready  cached 
+fallback h=1000 rate/h=1: 323 req, 2 co/req, 3.187 ms hold/req, occ 0.037 (max 2), pg 1.517 ms/req, ready  cached 
+log-forced+cache h=1000 rate/h=1: 323 req, 0.115 co/req, 0.155 ms hold/req, occ 0.007 (max 1), pg 0.372 ms/req, ready 4 cached 366
+log+cache h=1000 rate/h=1: 325 req, 0.138 co/req, 0.168 ms hold/req, occ 0.004 (max 1), pg 0.246 ms/req, ready 4 cached 545
+fallback h=10000 rate/h=1: 312 req, 2 co/req, 19.251 ms hold/req, occ 0.202 (max 2), pg 17.308 ms/req, ready  cached 
+fallback h=10000 rate/h=1: 323 req, 2 co/req, 3.035 ms hold/req, occ 0.035 (max 2), pg 1.424 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=1: 323 req, 0.115 co/req, 0.14 ms hold/req, occ 0.006 (max 1), pg 0.433 ms/req, ready 4 cached 366
+log+cache h=10000 rate/h=1: 325 req, 0.138 co/req, 0.164 ms hold/req, occ 0.004 (max 1), pg 0.277 ms/req, ready 4 cached 530
+fallback h=50000 rate/h=1: 299 req, 1.699 co/req, 54.444 ms hold/req, occ 0.545 (max 3), pg 52.742 ms/req, ready  cached 
+fallback h=50000 rate/h=1: 323 req, 2 co/req, 3.03 ms hold/req, occ 0.035 (max 2), pg 1.455 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=1: 323 req, 0.115 co/req, 0.155 ms hold/req, occ 0.006 (max 2), pg 0.433 ms/req, ready 4 cached 371
+log+cache h=50000 rate/h=1: 331 req, 0.088 co/req, 0.105 ms hold/req, occ 0.004 (max 2), pg 0.483 ms/req, ready 4 cached 398
+fallback h=10000 rate/h=0.0417: 290 req, 2 co/req, 15.263 ms hold/req, occ 0.148 (max 2), pg 13.69 ms/req, ready  cached 
+fallback h=10000 rate/h=0.0417: 298 req, 2 co/req, 3.048 ms hold/req, occ 0.03 (max 2), pg 1.409 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.133 ms/req, ready 4 cached 380
+log+cache h=10000 rate/h=0.0417: 298 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.47 ms/req, ready 4 cached 583
+fallback h=10000 rate/h=60.0001: 534 req, 1.903 co/req, 20.492 ms hold/req, occ 0.416 (max 3), pg 20.112 ms/req, ready  cached 
+fallback h=10000 rate/h=60.0001: 559 req, 1.635 co/req, 2.365 ms hold/req, occ 0.095 (max 3), pg 2.558 ms/req, ready  cached 
+log-forced+cache h=10000 rate/h=60.0001: 565 req, 0.517 co/req, 0.602 ms hold/req, occ 0.119 (max 4), pg 3.044 ms/req, ready 4 cached 328
+log+cache h=10000 rate/h=60.0001: 578 req, 0.457 co/req, 0.568 ms hold/req, occ 0.106 (max 5), pg 2.837 ms/req, ready 4 cached 530
+fallback h=50000 rate/h=0.0417: 288 req, 1.486 co/req, 41.402 ms hold/req, occ 0.397 (max 2), pg 39.965 ms/req, ready  cached 
+fallback h=50000 rate/h=0.0417: 298 req, 2 co/req, 3.129 ms hold/req, occ 0.031 (max 2), pg 1.376 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 0.167 ms/req, ready 4 cached 385
+log+cache h=50000 rate/h=0.0417: 300 req, 0 co/req, 0 ms hold/req, occ 0 (max 0), pg 1.033 ms/req, ready 4 cached 370
+fallback h=50000 rate/h=60.0001: 510 req, 1.675 co/req, 48.264 ms hold/req, occ 0.872 (max 4), pg 48.137 ms/req, ready  cached 
+fallback h=50000 rate/h=60.0001: 552 req, 1.732 co/req, 2.341 ms hold/req, occ 0.089 (max 4), pg 2.409 ms/req, ready  cached 
+log-forced+cache h=50000 rate/h=60.0001: 557 req, 0.513 co/req, 0.625 ms hold/req, occ 0.115 (max 3), pg 3.088 ms/req, ready 4 cached 329
+log+cache h=50000 rate/h=60.0001: 539 req, 0.46 co/req, 0.532 ms hold/req, occ 0.093 (max 4), pg 3.395 ms/req, ready 4 cached 465
+== done 06:12:21
