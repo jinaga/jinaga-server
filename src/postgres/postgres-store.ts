@@ -1073,24 +1073,23 @@ export class PostgresStore implements Storage {
 
         const factTypes = await this.loadFactTypesFromReferences(references);
 
-        const factValues = references.map((f, i) =>
-            `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
-        const factParameters = flatten(references, (f) =>
-            [f.hash, factTypes.get(f.type)]);
         const sql =
             'SELECT f.fact_type_id, f.hash ' +
             `FROM ${this.schema}.fact f ` +
-            'JOIN (VALUES ' + factValues.join(', ') + ') AS v (hash, fact_type_id) ' +
+            `JOIN ${unnestReferences} AS v (hash, fact_type_id) ` +
             '  ON v.fact_type_id = f.fact_type_id AND v.hash = f.hash ';
         const result: ExistsResult = await this.connectionFactory.with(async (connection) => {
-            return await connection.query(sql, factParameters);
+            return await connection.query(sql, referenceParameters(references, factTypes));
         });
 
-        const existing = references.filter(r =>
-            result.rows.some(row =>
-                row.fact_type_id === factTypes.get(r.type) && row.hash === r.hash
-            )
+        const found = result.rows.reduce(
+            (map, row) => addFact(map, row.hash, row.fact_type_id, 0),
+            emptyFactMap()
         );
+        const existing = references.filter(r => {
+            const factTypeId = factTypes.get(r.type);
+            return factTypeId !== undefined && hasFact(found, r.hash, factTypeId);
+        });
         return existing;
     }
 
@@ -1386,10 +1385,9 @@ async function storeFactTypes(facts: FactRecord[], factTypes: FactTypeMap, conne
     }
 
     // Insert new fact types
-    const values = remainingNames.map((name, index) => `($${index + 1})`);
-    const insertSql = `INSERT INTO ${schema}.fact_type (name) VALUES ` + values.join(', ') +
+    const insertSql = `INSERT INTO ${schema}.fact_type (name) SELECT unnest($1::text[])` +
         ' RETURNING fact_type_id, name;';
-    const { rows: newRows }: FactTypeResult = await connection.query(insertSql, remainingNames);
+    const { rows: newRows }: FactTypeResult = await connection.query(insertSql, [remainingNames]);
     if (newRows.length !== remainingNames.length) {
         throw new Error('Failed to insert all new fact types.');
     }
@@ -1462,16 +1460,10 @@ async function storeRoles(facts: FactRecord[], factTypes: FactTypeMap, roleMap: 
         }
 
         // Insert new roles
-        const remainingRoleValues = remainingRoles.map((role, index) =>
-            `($${index * 2 + 1}, $${index * 2 + 2}::integer)`);
-        const insertSql = `INSERT INTO ${schema}.role (name, defining_fact_type_id) VALUES ` +
-            remainingRoleValues.join(', ') +
+        const insertSql = `INSERT INTO ${schema}.role (name, defining_fact_type_id)` +
+            ` SELECT name, defining_fact_type_id FROM ${unnestRoles} AS v (name, defining_fact_type_id)` +
             ' RETURNING role_id, name, defining_fact_type_id;';
-        const remainingRoleParameters = flatten(remainingRoles, (role) => [
-            role.role,
-            role.successor_type_id
-        ]);
-        const { rows: newRows }: RoleResult = await connection.query(insertSql, remainingRoleParameters);
+        const { rows: newRows }: RoleResult = await connection.query(insertSql, roleParameters(remainingRoles));
         if (newRows.length !== remainingRoles.length) {
             throw new Error('Failed to insert all new roles.');
         }
@@ -1487,23 +1479,42 @@ async function storeRoles(facts: FactRecord[], factTypes: FactTypeMap, roleMap: 
 }
 
 async function loadRoles(roles: { role: string; successor_type_id: number; }[], roleMap: RoleMap, connection: PoolClient, schema: string) {
-    const roleValues = roles.map((role, index) =>
-        `($${index * 2 + 1}, $${index * 2 + 2}::integer)`);
-    const roleParameters = flatten(roles, (role) => [
-        role.role,
-        role.successor_type_id
-    ]);
-
     const lookUpSql = 'SELECT role.name, role.defining_fact_type_id, role.role_id' +
         ` FROM ${schema}.role` +
-        ' JOIN (VALUES ' + roleValues.join(', ') + ') AS v (name, defining_fact_type_id)' +
+        ` JOIN ${unnestRoles} AS v (name, defining_fact_type_id)` +
         ' ON v.name = role.name AND v.defining_fact_type_id = role.defining_fact_type_id;';
-    const { rows }: RoleResult = await connection.query(lookUpSql, roleParameters);
+    const { rows }: RoleResult = await connection.query(lookUpSql, roleParameters(roles));
     const roleIds = rows.reduce(
         (map, row) => addRole(map, row.defining_fact_type_id, row.name, row.role_id),
         roleMap
     );
     return roleIds;
+}
+
+/**
+ * Rows a statement reads from array parameters, one array per column.
+ *
+ * A VALUES list takes a bind parameter per value, and one statement accepts
+ * at most 65,535 of them, so a lookup or insert written that way bounded the
+ * batch it served. These take two parameters however many rows they carry.
+ */
+const unnestReferences = 'unnest($1::text[], $2::integer[])';
+const unnestRoles = 'unnest($1::text[], $2::integer[])';
+
+/** Fact references as the hashes and fact type ids `unnestReferences` reads. */
+function referenceParameters(references: FactReference[], factTypes: FactTypeMap): [string[], (number | null)[]] {
+    return [
+        references.map(r => r.hash),
+        references.map(r => factTypes.get(r.type) ?? null)
+    ];
+}
+
+/** Roles as the names and defining fact type ids `unnestRoles` reads. */
+function roleParameters(roles: { role: string; successor_type_id: number; }[]): [string[], number[]] {
+    return [
+        roles.map(r => r.role),
+        roles.map(r => r.successor_type_id)
+    ];
 }
 
 async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, connection: PoolClient, schema: string) {
@@ -1512,16 +1523,11 @@ async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, co
             ...predecessorsOf(fact),
             fact
         ]);
-        const factValues = factReferences.map((f, i) =>
-            `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
-        const factParameters = factReferences.flatMap((f) =>
-            [f.hash, factTypes.get(f.type)]);
-
         const sql = 'SELECT fact_id, fact.fact_type_id, fact.hash' +
             ` FROM ${schema}.fact` +
-            ' JOIN (VALUES ' + factValues.join(', ') + ') AS v (hash, fact_type_id)' +
+            ` JOIN ${unnestReferences} AS v (hash, fact_type_id)` +
             ' ON v.fact_type_id = fact.fact_type_id AND v.hash = fact.hash;';
-        const { rows }: FactResult = await connection.query(sql, factParameters);
+        const { rows }: FactResult = await connection.query(sql, referenceParameters(factReferences, factTypes));
         const existingFacts = rows.reduce(
             (map, row) => addFact(map, row.hash, row.fact_type_id, row.fact_id),
             emptyFactMap()
@@ -1882,11 +1888,10 @@ async function storePublicKeys(envelopes: FactEnvelope[], connection: PoolClient
         return publicKeyIds;
     }
 
-    // Insert new fact types
-    const values = remainingPublicKeys.map((name, index) => `($${index + 1})`);
-    const insertSql = `INSERT INTO ${schema}.public_key (public_key) VALUES ` + values.join(', ') +
+    // Insert new public keys
+    const insertSql = `INSERT INTO ${schema}.public_key (public_key) SELECT unnest($1::text[])` +
         ' RETURNING public_key, public_key_id;';
-    const { rows: newRows }: PublicKeyResult = await connection.query(insertSql, remainingPublicKeys);
+    const { rows: newRows }: PublicKeyResult = await connection.query(insertSql, [remainingPublicKeys]);
     if (newRows.length !== remainingPublicKeys.length) {
         throw new Error('Failed to insert all new public keys.');
     }
