@@ -52,6 +52,7 @@ import {
 } from "./maps";
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
+import { checkSchema } from "./schema-check";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
 
 interface PostgresFactRecord extends FactRecord {
@@ -308,6 +309,7 @@ export class PostgresStore implements Storage {
     private factTypeMap: FactTypeMap = emptyFactTypeMap();
     private roleMap: RoleMap = emptyRoleMap();
     private idOrderValidatedPromise: Promise<boolean> | null = null;
+    private readyPromise: Promise<void> | null = null;
 
     private readonly feedStatements: FeedStatementMode;
 
@@ -335,6 +337,30 @@ export class PostgresStore implements Storage {
         return Promise.resolve();
     }
 
+    /**
+     * Resolves once the database holds what this store's statements need, and
+     * rejects with one error naming what it lacks and how to supply it
+     * (`schema-check.ts`): the save function `setup.sql` creates, which this
+     * store's role must be able to EXECUTE.
+     *
+     * A host awaits it before it accepts traffic (`JinagaServerInstance.ready`).
+     * Saves await it as well, so a host that does not still gets this error
+     * from its first one rather than PostgreSQL's own. An answer that the
+     * database is ready is kept; a failure is not, so a database set up after
+     * the server started is used without a restart.
+     */
+    ready(): Promise<void> {
+        if (this.readyPromise === null) {
+            this.readyPromise = this.connectionFactory
+                .with(connection => checkSchema(connection))
+                .catch(reason => {
+                    this.readyPromise = null;
+                    throw reason;
+                });
+        }
+        return this.readyPromise;
+    }
+    
     /**
      * Save facts, assigning their ids in commit order.
      *
@@ -377,6 +403,7 @@ export class PostgresStore implements Storage {
             if (facts.some(f => !f.hash || !f.type)) {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
+            await this.ready();
             return await this.saveOnce(facts, envelopes);
         }
         else {

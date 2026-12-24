@@ -152,7 +152,20 @@ export type JinagaServerInstance = {
     j: Jinaga,
     factManager: FactManager,
     withSession: (req: Request, callback: ((j: Jinaga) => Promise<void>)) => Promise<void>,
-    close: () => Promise<void>
+    close: () => Promise<void>,
+    /**
+     * Resolves once the database holds what this server needs, and rejects
+     * with an error naming what it lacks and how to supply it: the functions
+     * `setup.sql` creates, with EXECUTE for the server's role. It reads the
+     * catalog and changes nothing.
+     *
+     * Await it before accepting traffic, so that a database that has not run
+     * this version's `setup.sql` and `grant.sql` stops the server at startup.
+     * `create` cannot do it itself, because it returns synchronously and opens
+     * no connection. A server that does not await it fails its first save
+     * with the same error. Without `pgStore` it resolves at once.
+     */
+    ready: () => Promise<void>
 };
 
 const localDeviceIdentity = {
@@ -225,7 +238,8 @@ export class JinagaServer {
             withSession: (req, callback) => {
                 return withSession(store, keystore, authorizationRules, purgeConditions, req, callback);
             },
-            close
+            close,
+            ready: () => store instanceof PostgresStore ? store.ready() : Promise.resolve()
         }
     }
 }

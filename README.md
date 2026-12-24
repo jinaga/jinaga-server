@@ -166,6 +166,32 @@ would be served one. `JinagaServer.create` refuses a configuration that names
 `contentDirectory` or `contentDeclarations` without it, rather than starting a
 server that serves content to anyone.
 
+## Upgrading the database
+
+Run `upgrade.sh` (or `setup.sql` and `grant.sql`, as `setup.sh` does) against
+an existing database before a new version of this server uses it. The
+schema of a release can add objects the server needs: saves call
+`public.jinaga_insert_under_save_lock`, which takes the save lock and inserts
+the facts in one call, and fail against a database that lacks it. A store on
+a schema other than `public` calls the same function in `public`.
+
+The server checks for what it needs before it serves. Await `ready()` on the
+instance `JinagaServer.create` returns before you start listening:
+
+```js
+const { handler, ready } = JinagaServer.create({ pgStore: connectionString });
+app.use('/jinaga', handler);
+await ready();   // rejects if the database is not set up for this version
+server.listen(port);
+```
+
+`ready()` reads the catalog as the server's own role and changes nothing. It
+rejects with one error that names what is missing: a function `setup.sql`
+creates that does not exist, or one the server's role may not `EXECUTE`
+(`grant.sql` grants it). The fix is the same in each case: run `upgrade.sh`,
+or `setup.sql` as the database owner and then `grant.sql`. A server that does
+not await `ready()` fails its first save with the same error.
+
 ## Migrating from version 2
 
 If you are already running a Jinaga database, whether in a container or on your own PostgreSQL server, you will need to upgrade to get it to work with version 3.
