@@ -621,3 +621,31 @@ describe("Feed bookmark bound, pruned by the fact id order (issue #256)", () => 
         }
     });
 });
+
+describe("Newest-first order", () => {
+    // The relations a statement names, each as `table alias`: a newest-first
+    // statement must name exactly the written one's, so that the two differ
+    // only in the order Postgres walks them. Edges read inside a LATERAL
+    // subquery keep their alias.
+    function relations(sql: string): string[] {
+        return (sql.match(/public\.(fact|edge) [fe]\d+/g) || []).sort();
+    }
+
+    function whereOf(sql: string): string {
+        return sql.slice(sql.indexOf(" WHERE f"));
+    }
+
+    it("is offered where the bound falls past the first edge", () => {
+        const { query } = feedSqlFor(TWO_OUTPUTS, "120.80", true);
+        expect(query!.newestFirst).toBeDefined();
+        expect(query!.newestFirst!.bound).toBe(120);
+        expect(relations(query!.newestFirst!.sql)).toEqual(relations(query!.sql));
+        expect(whereOf(query!.newestFirst!.sql)).toEqual(whereOf(query!.sql));
+    });
+
+    it("is not offered where the bound is on the first edge, without validated ids, or without a bookmark", () => {
+        expect(feedSqlFor(ONE_OUTPUT, "120", true).query!.newestFirst).toBeUndefined();
+        expect(feedSqlFor(TWO_OUTPUTS, "120.80", false).query!.newestFirst).toBeUndefined();
+        expect(feedSqlFor(TWO_OUTPUTS, "", true).query!.newestFirst).toBeUndefined();
+    });
+});
