@@ -906,6 +906,40 @@ describe("feed log upkeep", () => {
         expect(sorted((await drain(b.store, postFeed, start, "")).delivered)).toEqual(await feedResults(postFeed, start));
     });
 
+    it("serves no purged tuple from a log kept before a store with the log off purged", async () => {
+        // A feed given the purge root: every one of its tuples is a
+        // descendant of the root, and it has no condition on the trigger, so
+        // the purge deletes the tuples themselves and no rerun of a fact
+        // above the mark removes them.
+        const a = open();
+        await a.store.ready();
+        const { site, start } = await newSite(a.store);
+        const kept = new Post(site, "kept");
+        await a.store.save(envelopes(kept));
+        expect(await a.log.force(postFeed, start, "log")).toBe(true);
+        const reader = await drain(a.store, postFeed, start, "");
+        expect(reader.bookmark).toMatch(/^L/);
+        expect(reader.delivered).toEqual([hashOf(kept)]);
+        const purged = new Post(site, "purged");
+        await a.store.save(envelopes(purged));
+        await a.log.idle();
+        await expectExact(postFeed, start);
+        await advance(a.log);
+        await a.store.close();
+
+        const b = open({ log: false });
+        expect(await b.store.purgeDescendants(dehydrateReference(site), [dehydrateReference(kept)])).toBeGreaterThan(0);
+        expect(await factId(purged)).toBeNull();
+
+        const c = open();
+        await c.store.ready();
+        const read = await drain(c.store, postFeed, start, reader.bookmark);
+        expect(read.delivered).not.toContain(hashOf(purged));
+        expect(sorted(read.delivered)).toEqual(await feedResults(postFeed, start));
+        expect(c.log.stats().recovery.evictedAtStartup).toBe(true);
+        expect(await markOf()).not.toBeNull();
+    });
+
     it("serves a reader woken by a save the tuple the save completes, while its failed append waits to be retried", async () => {
         const held = hold();
         let failed = false;

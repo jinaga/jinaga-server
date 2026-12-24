@@ -149,7 +149,9 @@ import { sqlFromFeed } from "./specification-sql";
  *   late given cannot complete a tuple behind a bookmark (jinaga-spec#146).
  * - Purge is not reflected: a purge evicts every log, in the transaction
  *   that deletes the facts, and serves none while it runs (see {@link
- *   PostgresFeedLog.purge}).
+ *   PostgresFeedLog.purge}). A store with the log turned off clears the
+ *   mark in that transaction instead ({@link clearFeedLogMark}), so the
+ *   next store with the log on evicts every log when it starts.
  *
  * ## Crash recovery
  *
@@ -1487,8 +1489,9 @@ export class PostgresFeedLog implements FeedLogController {
      * in none.
      *
      * This rests on the purge running in the process that keeps the logs
-     * (one process per database). A store with the log turned off evicts
-     * nothing when it purges.
+     * (one process per database). A store with the log turned off keeps no
+     * live set to evict from, so it clears the mark instead, in the same
+     * transaction ({@link clearFeedLogMark}).
      */
     async purge(deletes: (connection: PoolClient) => Promise<number>): Promise<number> {
         await this.ensureStarted();
@@ -2411,4 +2414,46 @@ function heldConnection(connection: PoolClient): Connections {
     return {
         with: callback => callback(connection)
     };
+}
+
+/** The SQLSTATE PostgreSQL raises for a statement the role has no privilege for. */
+const insufficientPrivilege = "42501";
+
+/**
+ * Clear the mark (`feed_log_mark.high`), in the transaction of a purge by a
+ * store that keeps no feed log.
+ *
+ * Such a store has no live set to evict, and a log does not follow a purge,
+ * so the logs an earlier store left can still hold tuples of the facts it
+ * deletes. Recovery reruns only the facts above the mark, and a deletion is
+ * not one of them. A feed given a purge root, or one of its descendants,
+ * carries no condition on the purge's trigger, so every one of its tuples is
+ * a fact the purge deletes. With no mark the next store that keeps logs
+ * evicts every log and sets the mark to the largest fact id
+ * (`PostgresFeedLog.recover`, jinaga-spec's `evict-at-startup`), so no log
+ * outlives the purge. Clearing the column, not deleting the row, keeps the
+ * epoch that fences saves increasing.
+ *
+ * With no mark table there are no logs, so there is nothing to clear. A
+ * table the role may not update fails the purge, which rolls back: purging
+ * without clearing would leave the logs serving purged tuples. A store's
+ * `ready` refuses that database for the same reason (`schemaErrors`).
+ */
+export async function clearFeedLogMark(connection: PoolClient, schema: string): Promise<void> {
+    const qualified = `${schema}.feed_log_mark`;
+    const { rows: [{ present }] } = await connection.query(
+        `SELECT to_regclass($1) IS NOT NULL AS present`, [qualified]);
+    if (!present) {
+        return;
+    }
+    try {
+        await connection.query(`UPDATE ${qualified} SET high = NULL`);
+    }
+    catch (error: any) {
+        if (error?.code === insufficientPrivilege) {
+            throw new Error(`The purge was rolled back: it must clear the feed log mark in ${qualified}, ` +
+                `so that no feed log keeps a purged fact, and the role may not UPDATE that table. Run grant.sql for the server's role.`);
+        }
+        throw error;
+    }
 }

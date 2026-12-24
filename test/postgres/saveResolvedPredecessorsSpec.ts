@@ -71,6 +71,11 @@ function recordingPool(existing: FactRecord[], inserted: FactRecord[]) {
                 // The store's check that the save function is installed.
                 return { rows: [{ present: true, returns: true, executable: true }] };
             }
+            if (/to_regclass/.test(sql)) {
+                // The check for the feed log's mark, which a store with no
+                // feed log needs only when the table exists. Here it does not.
+                return { rows: [{ present: false }] };
+            }
             if (/FROM public\.fact_type WHERE name=ANY/.test(sql)) {
                 const names: string[] = parameters[0];
                 return { rows: names.map(name => ({ name, fact_type_id: factTypeIds.get(name) })) };
