@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const { createHash } = require('crypto');
 const { Pool } = require('pg');
 const { dehydrateFact } = require('jinaga');
@@ -28,6 +30,15 @@ const { PostgresContentIndex } = require('./jinaga-server/dist/content/postgres-
 const host = "db";
 // const host = "localhost";
 const connectionString = `postgresql://dev:devpw@${host}:5432/integrationtest`;
+// Issue #290. Creating a database and altering a constraint is maintenance,
+// which the application role is not granted. The cascade tests at the bottom
+// of this file run as the database's owner.
+const adminConnectionString = `postgresql://postgres:superuser@${host}:5432/integrationtest`;
+
+// The schema as it is committed, copied beside the built package by run.sh.
+// The repair test runs the real file rather than a copy of its statements, so
+// an edit to it shows up here.
+const setupSqlPath = path.join(__dirname, 'jinaga-server', 'setup.sql');
 
 const pool = new Pool({
     connectionString
@@ -125,4 +136,145 @@ describe.each(['public', 'alt'])('PostgresContentIndex in %s', (schema) => {
 
         expect(await index.has(reference(unsavedRecord))).toBe(false);
     });
+});
+
+// Issue #290. Purge deletes rows from `fact` alone and leaves every table that
+// references `fact` to cascade, so a `content` row has to go with its fact.
+// Before the cascade, `fk_fact_id` carried PostgreSQL's default NO ACTION and
+// the delete raised a foreign key violation instead, which abandoned the whole
+// statement: one statement purges every target under a root, so no target was
+// purged, not only the content key's fact.
+//
+// These run against `public` only. `integration-test/postgres/3-alt-schema.sh`
+// copies each table with `LIKE ... INCLUDING ALL`, which carries no foreign
+// key, so `alt` has no constraint to cascade and nothing here to observe.
+describe('A purge that reaches a content key', () => {
+    const documentType = `CP${suffix}.Document`;
+    const pageType = `CP${suffix}.Page`;
+    const archivedType = `CP${suffix}.Document.Archived`;
+
+    const document = { type: documentType, id: `doc-${suffix}` };
+    const page = { type: pageType, document, name: 'page.png', contentHash };
+    const archived = { type: archivedType, document };
+
+    function last(fact) {
+        return dehydrateFact(fact).slice(-1)[0];
+    }
+
+    function envelopes(facts) {
+        const records = [];
+        for (const fact of facts) {
+            for (const record of dehydrateFact(fact)) {
+                if (!records.some(r => r.type === record.type && r.hash === record.hash)) {
+                    records.push(record);
+                }
+            }
+        }
+        return records.map(fact => ({ fact, signatures: [] }));
+    }
+
+    async function factExists(record) {
+        const { rows } = await pool.query(
+            `SELECT 1 FROM public.fact f
+             JOIN public.fact_type t ON t.fact_type_id = f.fact_type_id
+             WHERE t.name = $1 AND f.hash = $2`,
+            [record.type, record.hash]);
+        return rows.length > 0;
+    }
+
+    it('removes the content row with the fact it names', async () => {
+        const store = new PostgresStore(pool, 'public');
+        const index = new PostgresContentIndex(pool, 'public');
+        await store.save(envelopes([page, archived]));
+        expect(await index.insert(reference(last(page)))).toEqual('inserted');
+        expect(await index.has(reference(last(page)))).toBe(true);
+
+        // The page is a descendant of the document and is neither the trigger
+        // nor an ancestor of it, so it is the one target of this purge.
+        const purged = await store.purgeDescendants(
+            reference(last(document)), [reference(last(archived))]);
+
+        expect(purged).toEqual(1);
+        expect(await factExists(last(page))).toBe(false);
+        expect(await index.has(reference(last(page)))).toBe(false);
+        // The purge spares the root and the trigger, so the statement deleted
+        // the target alone rather than everything under the root.
+        expect(await factExists(last(document))).toBe(true);
+        expect(await factExists(last(archived))).toBe(true);
+    });
+
+    it('is performed for an application user holding no DELETE on content', async () => {
+        // PostgreSQL runs a referential action as the constraint's owner, so
+        // the cascade needs no grant beyond the ones grant.sql already gives.
+        // The purge above ran as `dev`; this records what `dev` holds, so a
+        // grant added to make the cascade work would show up as a change here
+        // rather than passing unnoticed.
+        const { rows } = await pool.query(
+            `SELECT privilege_type FROM information_schema.role_table_grants
+             WHERE table_schema = 'public' AND table_name = 'content'
+               AND grantee = 'dev'
+             ORDER BY privilege_type`);
+
+        expect(rows.map(row => row.privilege_type)).toEqual(['INSERT', 'SELECT']);
+    });
+});
+
+// Issue #290. A database created before the cascade holds `fk_fact_id` with no
+// delete action, and running setup.sql again is how such a database is brought
+// forward. This runs on a database of its own: it alters a constraint and runs
+// the schema from scratch, and the integration database is shared.
+describe('Running setup.sql on a database whose content key does not cascade', () => {
+    const databaseName = `content_cascade_${suffix}`;
+    let adminPool;
+    let scratchPool;
+
+    async function deleteRule(withPool) {
+        const { rows } = await withPool.query(
+            `SELECT confdeltype FROM pg_constraint
+             WHERE conname = 'fk_fact_id'
+               AND conrelid = 'public.content'::regclass`);
+        expect(rows.length).toBe(1);
+        return rows[0].confdeltype;
+    }
+
+    async function runSetupSql(withPool) {
+        await withPool.query(fs.readFileSync(setupSqlPath, 'utf8'));
+    }
+
+    beforeAll(async () => {
+        adminPool = new Pool({ connectionString: adminConnectionString });
+        await adminPool.query(`CREATE DATABASE ${databaseName}`);
+        scratchPool = new Pool({
+            connectionString: adminConnectionString.replace(
+                /\/integrationtest$/, `/${databaseName}`)
+        });
+    });
+
+    afterAll(async () => {
+        if (scratchPool) {
+            await scratchPool.end();
+        }
+        if (adminPool) {
+            await adminPool.query(`DROP DATABASE IF EXISTS ${databaseName}`);
+            await adminPool.end();
+        }
+    });
+
+    it('leaves the constraint cascading', async () => {
+        await runSetupSql(scratchPool);
+        expect(await deleteRule(scratchPool)).toEqual('c');
+
+        // The state a database created before the cascade is in. Dropping and
+        // re-adding the constraint without a delete action is how a test gets
+        // one; setup.sql is what puts it right.
+        await scratchPool.query(`ALTER TABLE public.content DROP CONSTRAINT fk_fact_id`);
+        await scratchPool.query(
+            `ALTER TABLE public.content ADD CONSTRAINT fk_fact_id
+             FOREIGN KEY (fact_id) REFERENCES public.fact (fact_id)`);
+        expect(await deleteRule(scratchPool)).toEqual('a');
+
+        await runSetupSql(scratchPool);
+
+        expect(await deleteRule(scratchPool)).toEqual('c');
+    }, 120000);
 });

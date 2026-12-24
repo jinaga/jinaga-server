@@ -279,13 +279,42 @@ IF (SELECT to_regclass('public.content') IS NULL) THEN
         fact_id integer PRIMARY KEY,
         CONSTRAINT fk_fact_id
             FOREIGN KEY (fact_id)
-            REFERENCES fact (fact_id),
+            REFERENCES fact (fact_id)
+            ON DELETE CASCADE,
         date_stored timestamp NOT NULL
             DEFAULT (now() at time zone 'utc')
     );
 
 
     ALTER TABLE public.content OWNER TO postgres;
+
+END IF;
+
+--
+-- If the foreign key on the content table is not set to cascade delete, then
+-- set it.
+--
+-- Purge deletes rows from fact alone and leaves every table that references
+-- fact to cascade. A database whose content table was created before the
+-- cascade above holds fk_fact_id with no delete action, so a purge that
+-- reaches a fact with a content row raises a foreign key violation and no
+-- target of that root type is purged. The guard has to read this constraint
+-- rather than the edge block's: a database created today already has edge
+-- cascading, so that block is skipped and would never reach content.
+--
+
+IF (SELECT confdeltype
+    FROM pg_constraint
+    WHERE conname = 'fk_fact_id'
+    AND conrelid = 'public.content'::regclass) != 'c' THEN
+
+    ALTER TABLE public.content
+        DROP CONSTRAINT fk_fact_id;
+    ALTER TABLE public.content
+        ADD CONSTRAINT fk_fact_id
+        FOREIGN KEY (fact_id)
+        REFERENCES public.fact (fact_id)
+        ON DELETE CASCADE;
 
 END IF;
 
