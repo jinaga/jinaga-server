@@ -80,3 +80,61 @@ describe('PostgresStore.save with a batch past the bind-parameter limit', () => 
         expect(existing).toEqual(references);
     });
 });
+
+// Before the save path indexed its batch, deduplicating it, matching each
+// fact's signatures and listing each fact's ancestors each searched the whole
+// batch once per fact, so a save cost time in Node that grew with the square
+// of its size. Against a store of about a million facts, a save of 50,000
+// facts with one predecessor each took 104 to 118 s and now takes about 10 s;
+// a second save of the same facts, which inserts nothing, took 12.6 s and now
+// takes about 1 s. Each bound is several times the new time, so a slow
+// machine passes, and well under the old one, so a quadratic step fails it.
+describe('PostgresStore.save time for a large batch', () => {
+    const timedSuffix = randomSuffix();
+    const timedRootType = `TimedBatch${timedSuffix}.Root`;
+    const timedItemType = `TimedBatch${timedSuffix}.Item`;
+    const timedCount = 50000;
+    const saveBoundMilliseconds = 45000;
+    const resaveBoundMilliseconds = 5000;
+
+    const timedRoot = {
+        type: timedRootType,
+        hash: `root-${timedSuffix}`,
+        fields: { identifier: timedSuffix },
+        predecessors: {}
+    };
+    const timedEnvelopes = [
+        timedRoot,
+        ...Array.from({ length: timedCount }, (_, index) => ({
+            type: timedItemType,
+            hash: `item-${timedSuffix}-${index}`,
+            fields: { index },
+            predecessors: { root: { type: timedRootType, hash: timedRoot.hash } }
+        }))
+    ].map(fact => ({ fact, signatures: [] }));
+
+    let pool, store;
+
+    beforeAll(() => {
+        pool = new Pool({ connectionString });
+        store = new PostgresStore(pool, 'public');
+    });
+
+    afterAll(async () => {
+        await pool.end();
+    });
+
+    it('saves 50,000 facts, and saves them again, within the bound', async () => {
+        const firstStart = Date.now();
+        const saved = await store.save(timedEnvelopes);
+        const firstElapsed = Date.now() - firstStart;
+        expect(saved).toHaveLength(timedEnvelopes.length);
+        expect(firstElapsed).toBeLessThan(saveBoundMilliseconds);
+
+        const secondStart = Date.now();
+        const again = await store.save(timedEnvelopes);
+        const secondElapsed = Date.now() - secondStart;
+        expect(again).toEqual([]);
+        expect(secondElapsed).toBeLessThan(resaveBoundMilliseconds);
+    });
+});
