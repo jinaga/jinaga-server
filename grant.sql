@@ -31,3 +31,4 @@ GRANT SELECT,INSERT,DELETE ON TABLE public.signature TO :app_user;
 GRANT SELECT,INSERT ON TABLE public.user TO :app_user;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.bookmark TO :app_user;
 GRANT SELECT,INSERT ON TABLE public.content TO :app_user;
+GRANT EXECUTE ON FUNCTION public.jinaga_insert_under_save_lock(integer, text, text, text[]) TO :app_user;
