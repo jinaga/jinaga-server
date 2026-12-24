@@ -28,6 +28,7 @@ const { parseSpecification, recordingPool } = require('./test-helpers');
 // `sqlFromFeed` is not part of the package's public API, so these tests reach
 // the module inside the built package.
 const { sqlFromFeed } = require('./jinaga-server/dist/postgres/specification-sql');
+const { NEWEST_FIRST_SETTINGS } = require('./jinaga-server/dist/postgres/postgres-store');
 
 jest.setTimeout(120000);
 
@@ -409,6 +410,46 @@ describe("Feed read newest first", () => {
         expect(large.largestJoinRows).toBeLessThanOrEqual(10);
         expect(small.buffers).toBeLessThanOrEqual(100);
         expect(large.buffers).toBeLessThanOrEqual(100);
+    });
+
+    // `jit` exists only from PostgreSQL 11, and `set_config` of a parameter
+    // the server does not have raises "unrecognized configuration parameter".
+    // No PostgreSQL 10 runs here, so the store's own statement is run with
+    // `jit` renamed to a parameter this server lacks, which stands in for a
+    // server without `jit`. Before `jit` was set through `pg_settings` this
+    // statement raised, and so did every caught-up read on PostgreSQL 10.
+    it("sends planner settings that a server without jit accepts", async () => {
+        const settings = NEWEST_FIRST_SETTINGS;
+        const missing = 'jinaga_no_such_parameter';
+        const withoutJit = settings.replace(/'jit'/g, `'${missing}'`);
+        // The rename has to hit, or this would run the statement unchanged.
+        expect(withoutJit).not.toEqual(settings);
+
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            await client.query(withoutJit);
+            const { rows } = await client.query(
+                `SELECT current_setting('enable_hashjoin') AS hash, current_setting('enable_mergejoin') AS merge`);
+            expect(rows[0]).toEqual({ hash: 'off', merge: 'off' });
+            await client.query('ROLLBACK');
+
+            // On a server that has `jit`, the same statement turns it off for
+            // the transaction only.
+            await client.query('BEGIN');
+            await client.query('SET LOCAL jit = on');
+            await client.query(settings);
+            const set = await client.query(`SELECT current_setting('jit') AS jit`);
+            expect(set.rows[0].jit).toEqual('off');
+            await client.query('ROLLBACK');
+        }
+        catch (e) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw e;
+        }
+        finally {
+            client.release();
+        }
     });
 });
 
