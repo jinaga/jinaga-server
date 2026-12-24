@@ -14,6 +14,14 @@ const connectionString = process.env.JINAGA_TEST_CONNECTION ||
     "postgresql://dev:devpw@db:5432/integrationtest";
 
 const pool = new Pool({ connectionString, max: 20 });
+// The backends of this file's pools. Other files run beside this one and
+// wait for locks of their own, so lockWaiters counts only these.
+const filePids = new Set();
+function trackPids(p) {
+    p.on('connect', client => filePids.add(client.processID));
+    return p;
+}
+trackPids(pool);
 
 afterAll(async () => {
     await pool.end();
@@ -722,6 +730,10 @@ describe("feed log", () => {
         countingPool.connect = (...args) => { checkouts++; return connect(...args); };
         try {
             const store = new PostgresStore(countingPool, "public", "named", thresholds);
+            // The mark's advance is background work on a connection of its
+            // own, not the save's, and its timer may fire during either save;
+            // it is held off so the count is the save's alone.
+            store.feedLogController.markIntervalMs = Infinity;
             const { site, start } = await newSite(store);
             expect(await store.feedLogController.force(excludingFeed, start, "log")).toBe(true);
             const before = store.feedLogController.stats();
@@ -780,7 +792,7 @@ describe("feed log", () => {
             // transaction, pg_stat_activity would answer from one snapshot.
             const { rows } = await pool.query(
                 `SELECT count(*) AS n FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+                 WHERE pid = ANY($1::int[]) AND wait_event_type = 'Lock'`, [[...filePids]]);
             if (Number(rows[0].n) >= n) {
                 return;
             }
@@ -970,16 +982,20 @@ describe("feed log", () => {
             error(e) { errors.push(e && e.message ? e.message : String(e)); },
             dependency(name, data, operation) { return operation(); }
         });
-        const heapPool = new Pool({
+        const heapPool = trackPids(new Pool({
             connectionString, max: 3,
             options: "-c enable_indexscan=off -c enable_bitmapscan=off -c enable_indexonlyscan=off"
-        });
+        }));
         const blocker = new Client({ connectionString });
         await blocker.connect();
         let deadlocks = 0;
         const states = [];
         try {
             const evictStore = new PostgresStore(heapPool, "public", "named", thresholds);
+            // The second store's startup (the epoch, recovery's reruns) runs
+            // before the contention it is here to make.
+            await evictStore.ready();
+            await evictStore.feedLogController.idle();
             for (let rep = 0; rep < 3; rep++) {
                 const { site, start } = await newSite(logStore);
                 const post = new Post(site, `contended-${rep}`);
@@ -1048,14 +1064,17 @@ describe("feed log", () => {
         // pattern every time: an eviction that locked in heap order would
         // hold the second while waiting for the first, which the append
         // would then hold while waiting for the second.
-        const heapPool = new Pool({
+        const heapPool = trackPids(new Pool({
             connectionString, max: 3,
             options: "-c enable_indexscan=off -c enable_bitmapscan=off -c enable_indexonlyscan=off"
-        });
+        }));
         const blocker = new Client({ connectionString });
         await blocker.connect();
         try {
             const evictStore = new PostgresStore(heapPool, "public", "named", thresholds);
+            // The second store's startup runs before the contention.
+            await evictStore.ready();
+            await evictStore.feedLogController.idle();
             const log = logStore.feedLogController;
             // Two instances whose rows lie in the heap in the opposite order
             // to their ids. Log six instances, then rewrite their rows (an
@@ -1223,15 +1242,18 @@ describe("feed log", () => {
             stops.push({ statement: statement.trim().split(/\s+/).slice(0, 3).join(' '), state, append, removal });
         }
 
-        // A store whose statements stall once it is ready. Its startup, which
-        // fences earlier stores and reads the mark under the save lock, is
-        // not a save's log write, so it runs unstalled.
+        // A store whose statements stall once it is ready and has rerun
+        // what it recovered. Its startup, which fences earlier stores and
+        // reads the mark under the save lock, and the reruns of facts above
+        // the mark that other stores left, run unstalled: the stops are the
+        // statements of the one write each test makes.
         async function stalledStore() {
             let stalling = false;
             const store = new PostgresStore(
                 stallingPool((pid, statement) => stalling ? writeWhileStopped(pid, statement) : Promise.resolve()),
                 "public", "named", thresholds);
             await store.ready();
+            await store.feedLogController.idle();
             stalling = true;
             return store;
         }
