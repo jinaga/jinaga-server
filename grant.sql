@@ -16,6 +16,16 @@
 -- Left unset, it stays literal and the first statement fails, rather than
 -- granting to the wrong role.
 --
+-- PostgreSQL grants EXECUTE on every new function to PUBLIC, so each function
+-- `setup.sql` creates is revoked from PUBLIC here before it is granted to the
+-- application user. The save function runs whatever statement it is given
+-- under the save lock, and no role but the server's should be able to take that
+-- lock through it. The revoke lives here rather than in `setup.sql` because
+-- every path that builds or upgrades a database runs this file after
+-- `setup.sql`, as the functions' owner, and `CREATE OR REPLACE` keeps an
+-- existing function's privileges while a new signature starts with PUBLIC's
+-- again: revoking on every run leaves an upgraded database revoked too.
+--
 
 GRANT SELECT,INSERT ON TABLE public.fact_type TO :app_user;
 GRANT SELECT, USAGE ON SEQUENCE fact_type_fact_type_id_seq TO :app_user;
@@ -36,6 +46,7 @@ GRANT SELECT, USAGE ON SEQUENCE feed_log_instance_instance_id_seq TO :app_user;
 GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.feed_log_tuple TO :app_user;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.feed_log_mark TO :app_user;
 GRANT SELECT,INSERT,DELETE ON TABLE public.feed_log_revoked TO :app_user;
+REVOKE EXECUTE ON FUNCTION public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint, uuid) TO :app_user;
 GRANT EXECUTE ON FUNCTION public.jinaga_revoke_save(integer, text, uuid, text[], text[]) TO :app_user;
 GRANT EXECUTE ON FUNCTION public.jinaga_feed_log_append(text, integer[], integer[], jsonb) TO :app_user;
