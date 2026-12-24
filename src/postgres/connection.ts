@@ -27,6 +27,27 @@ export class ConnectionFactory {
         });
     }
 
+    /**
+     * Run `callback` outside a transaction block, so that each statement it
+     * sends commits on its own, then run `then` on the same connection before
+     * releasing it, so that the work after it checks out no second
+     * connection. A transient error retries `callback` until it succeeds;
+     * `then` runs once, after the success, and an error it throws is the
+     * caller's.
+     */
+    async withThen<T, U>(
+        callback: (connection: PoolClient) => Promise<T>,
+        then: (connection: PoolClient, result: T) => Promise<U>
+    ): Promise<U> {
+        let succeeded: { result: T } | null = null;
+        return this.with(async connection => {
+            if (succeeded === null) {
+                succeeded = { result: await callback(connection) };
+            }
+            return await then(connection, succeeded.result);
+        });
+    }
+
     async with<T>(callback: (connection: PoolClient) => Promise<T>) : Promise<T> {
         let attempt = 0;
         const maxAttempts = 4;

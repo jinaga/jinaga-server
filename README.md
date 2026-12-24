@@ -105,6 +105,28 @@ These variables apply only to a pool that Jinaga server builds from a
 connection string. If you pass your own `pg` `Pool` as `pgStore` or
 `pgKeystore`, it is used exactly as you configured it.
 
+## How feed statements are sent
+
+A feed's SQL text depends on the feed and on nothing else, so Jinaga server
+sends each feed read under a name derived from that text and asks PostgreSQL
+for a generic plan. The statement is then parsed and planned once per
+connection instead of once per read, which is most of what a busy replicator
+spends on a feed with many joins.
+
+This needs PostgreSQL 12 or later, where `plan_cache_mode` was introduced, and
+a connection the server can keep a prepared statement on. Set
+`feedStatements: "unnamed"` on `JinagaServerConfig` in either of two cases:
+
+- The server reaches PostgreSQL through a transaction-mode pooler, such as
+  pgbouncer, that is not configured to track prepared statements. Such a pooler
+  answers a named statement with `prepared statement "feed_..." does not exist`.
+- The server is PostgreSQL 11 or older, which has no `plan_cache_mode`.
+
+`"unnamed"` sends exactly what releases before this setting existed sent.
+Nothing the server can read off its own connection tells it either of these, so
+it cannot choose for you. A value other than `"named"` or `"unnamed"` makes
+`JinagaServer.create` throw, naming the setting.
+
 ## Serving content
 
 A server configured to hold content objects mounts routes under `/content/`.
@@ -143,6 +165,43 @@ authorization at all, so every caller could upload an object and every reader
 would be served one. `JinagaServer.create` refuses a configuration that names
 `contentDirectory` or `contentDeclarations` without it, rather than starting a
 server that serves content to anyone.
+
+## Upgrading the database
+
+Run `upgrade.sh` (or `setup.sql` and `grant.sql`, as `setup.sh` does) against
+an existing database before a new version of this server uses it. The
+schema of a release can add objects the server needs: saves call
+`public.jinaga_insert_under_save_lock`, which takes the save lock and inserts
+the facts in one call, and fail against a database that lacks it. A store on
+a schema other than `public` calls the same function in `public`. A server
+with `feedLog.enabled` also calls `public.jinaga_feed_log_append`, `_remove`
+and `_evict`, which write a feed log in one call each.
+
+The feed log assumes one serving process per database. A server with
+`feedLog.enabled` bumps an epoch in `feed_log_mark` when it starts, and
+`jinaga_insert_under_save_lock` refuses a save made under an older epoch, so
+two such processes on one database keep refusing each other's saves. The
+fence applies only to servers with `feedLog.enabled`: a server without it
+passes no epoch, and its saves are never refused.
+
+The server checks for what it needs before it serves. Await `ready()` on the
+instance `JinagaServer.create` returns before you start listening:
+
+```js
+const { handler, ready } = JinagaServer.create({ pgStore: connectionString });
+app.use('/jinaga', handler);
+await ready();   // rejects if the database is not set up for this version
+server.listen(port);
+```
+
+`ready()` reads the catalog as the server's own role and changes nothing. It
+rejects with one error that names what is missing: a function `setup.sql`
+creates that does not exist, or one the server's role may not `EXECUTE`
+(`grant.sql` grants it); and, with `feedLog.enabled`, a feed log table that is
+missing, lacks a privilege, or has the shape of an earlier version. The fix is
+the same in each case: run `upgrade.sh`, or `setup.sql` as the database owner
+and then `grant.sql`. A server that does not await `ready()` fails its first
+save with the same error.
 
 ## Migrating from version 2
 

@@ -270,6 +270,125 @@ IF (SELECT to_regclass('public.content') IS NULL) THEN
 END IF;
 
 --
+-- Feed log (JinagaServerConfig.feedLog, off by default).
+--
+-- A log per feed instance (jinaga/jinaga-spec#158). The instance row holds
+-- the published watermark W; a tuple row is one tuple of the feed at its
+-- position, and the positions of a log are 1 to W. An append locks the
+-- instance row, inserts at W + 1, W + 2, ... and moves W, in one
+-- transaction. Readers see only positions at or below W. Every row can be
+-- rebuilt from the facts, so deleting the tables' rows loses nothing: the
+-- server falls back to the feed query and rebuilds logs on demand.
+--
+-- A tuple whose negative condition later becomes true is marked removed and
+-- keeps its position, which readers pass over. A tuple row with no position
+-- is a tombstone written before its append arrived; the unique key on the
+-- tuple's facts is what makes the later append land on it rather than beside
+-- it, and the append gives it a position and leaves it removed.
+--
+
+IF (SELECT to_regclass('public.feed_log_instance') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_instance (
+        instance_id serial PRIMARY KEY,
+        instance_key text NOT NULL,
+        shape_key text NOT NULL,
+        specification text NOT NULL,
+        givens jsonb NOT NULL,
+        labels jsonb NOT NULL,
+        fact_types text[] NOT NULL,
+        generation integer NOT NULL,
+        state text NOT NULL,
+        watermark bigint NOT NULL,
+        CONSTRAINT ck_feed_log_instance_state
+            CHECK (state IN ('initializing', 'ready', 'evicted'))
+    );
+
+    CREATE UNIQUE INDEX ux_feed_log_instance_key ON public.feed_log_instance USING btree (instance_key);
+
+    ALTER TABLE public.feed_log_instance OWNER TO postgres;
+
+END IF;
+
+IF (SELECT to_regclass('public.feed_log_tuple') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_tuple (
+        instance_id integer NOT NULL,
+        generation integer NOT NULL,
+        position bigint,
+        hashes text[] NOT NULL,
+        fact_bookmark integer[] NOT NULL,
+        removed boolean NOT NULL DEFAULT false
+    );
+
+    CREATE UNIQUE INDEX ux_feed_log_tuple ON public.feed_log_tuple USING btree (instance_id, hashes);
+
+    -- One row per position of a log. An append holds the instance row's
+    -- lock and takes the positions after the watermark, so no two rows share
+    -- one; the index makes any other route to a shared position an error,
+    -- which evicts the log, rather than a tuple a reader's page can skip. A
+    -- tombstone has no position until an append gives it one.
+    CREATE UNIQUE INDEX ux_feed_log_tuple_position ON public.feed_log_tuple USING btree (instance_id, position)
+        WHERE position IS NOT NULL;
+
+    ALTER TABLE public.feed_log_tuple OWNER TO postgres;
+
+END IF;
+
+--
+-- The feed log's durable high-water mark m and the epoch of the process that
+-- keeps the logs (jinaga-spec's FeedLogRecovery.lean). One row. Every
+-- committed fact with fact_id <= high has had its log work committed, so a
+-- restarted server reruns the work of the facts above it. high is null until
+-- the first server that keeps feed logs has evicted every log it finds and set
+-- it to the largest fact_id: a database written before this table existed
+-- holds logs nothing vouches for. A server that keeps no feed log sets high to
+-- null in the transaction of each purge, because a log does not follow a
+-- purge, so the next server that keeps feed logs evicts every log.
+--
+-- A server bumps epoch under the save lock when it starts, before it reads the
+-- largest fact_id, and every save it makes passes the epoch it read to
+-- jinaga_insert_under_save_lock, which refuses a stale one. So a save of a
+-- process that died, still waiting at the lock in its backend, cannot commit a
+-- fact the next process's recovery did not count.
+--
+
+IF (SELECT to_regclass('public.feed_log_mark') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_mark (
+        id boolean PRIMARY KEY DEFAULT true,
+        high bigint,
+        epoch bigint NOT NULL DEFAULT 0,
+        CONSTRAINT ck_feed_log_mark_one CHECK (id)
+    );
+
+    ALTER TABLE public.feed_log_mark OWNER TO postgres;
+
+END IF;
+
+--
+-- The tokens of saves the feed log's process has given up on. A save that
+-- keeps feed logs passes a token of its own to jinaga_insert_under_save_lock,
+-- which refuses it, after taking the save lock, once the token is here. When a
+-- save fails on the client, perhaps after its insert committed and its reply
+-- was lost, perhaps while its backend still waits at the lock,
+-- jinaga_revoke_save inserts its token under the same lock and looks its facts
+-- up: the insert committed before, and the lookup finds its facts, or it is
+-- refused after. A server empties the table under the save lock when it starts,
+-- once it has bumped the epoch, which fences every earlier token.
+--
+
+IF (SELECT to_regclass('public.feed_log_revoked') IS NULL) THEN
+
+    CREATE TABLE public.feed_log_revoked (
+        token uuid PRIMARY KEY
+    );
+
+    ALTER TABLE public.feed_log_revoked OWNER TO postgres;
+
+END IF;
+
+--
 -- Every edge runs from a lower fact id to a higher one. Kept in step with the
 -- block of the same name at the end of ../../setup.sql, which this file is a
 -- trimmed copy of: it holds the table creation and not the migrations, because
@@ -304,4 +423,308 @@ IF EXISTS (SELECT 1
 END IF;
 
 END
-$do$
+$do$;
+
+--
+-- The statement that inserts a save's facts, run under the save lock.
+--
+-- `fact.fact_id` is a SERIAL, handed out when a save inserts rather than when
+-- it commits, so the saves that insert facts take a transaction-scoped
+-- advisory lock first, which puts their ids in commit order
+-- (`PostgresStore.save`). The lock is keyed by the schema, folded to lower
+-- case as PostgreSQL folds the unquoted identifier every statement names it
+-- by.
+--
+-- One call takes the lock and runs the insert, so the client sends both in
+-- one message. Called outside a transaction block, the call is its own
+-- transaction, which commits when the call completes, so the lock is held
+-- only while PostgreSQL works: never while the backend waits on its client.
+--
+-- The insert is a separate query of this VOLATILE function, so under
+-- READ COMMITTED it takes a snapshot of its own when it starts, after the lock
+-- is granted, and sees every fact a save holding the lock before it
+-- committed. A lock taken inside the insert statement would wait within a
+-- snapshot taken before that commit.
+--
+-- `statement` reads its values from `parameters`, its `$1`. The function
+-- runs with its caller's privileges.
+--
+-- `fence_epoch` is null for a store that keeps no feed log. Otherwise it is
+-- the epoch the store read from feed_log_mark when it started, and the call
+-- raises JF001, rolling back, when the row holds another: a later process has
+-- started and recovered since (see feed_log_mark). The check reads the row
+-- after the lock is granted, so an insert that waited at the lock behind the
+-- bump sees it. Its query names the table unqualified with `lock_schema` alone
+-- on the search path, so its plan is kept per connection.
+--
+-- `save_token`, null when `fence_epoch` is, names the save: the call raises
+-- JF002, rolling back, when feed_log_revoked holds it, read after the lock is
+-- granted as the epoch is (see jinaga_revoke_save).
+--
+DROP FUNCTION IF EXISTS public.jinaga_insert_under_save_lock(integer, text, text, text[]);
+DROP FUNCTION IF EXISTS public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint);
+CREATE OR REPLACE FUNCTION public.jinaga_insert_under_save_lock(
+    lock_key integer,
+    lock_schema text,
+    statement text,
+    parameters text[],
+    fence_epoch bigint,
+    save_token uuid)
+RETURNS TABLE (fact_id integer, fact_type_id integer, hash character varying)
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+DECLARE
+    caller_path text;
+    current_epoch bigint;
+    revoked boolean;
+BEGIN
+    PERFORM pg_advisory_xact_lock(lock_key, hashtext(lower(lock_schema)));
+    IF fence_epoch IS NOT NULL THEN
+        caller_path := current_setting('search_path');
+        PERFORM set_config('search_path', quote_ident(lock_schema), true);
+        SELECT m.epoch INTO current_epoch FROM feed_log_mark m;
+        SELECT EXISTS (SELECT 1 FROM feed_log_revoked r WHERE r.token = save_token) INTO revoked;
+        PERFORM set_config('search_path', caller_path, true);
+        IF current_epoch IS DISTINCT FROM fence_epoch THEN
+            RAISE EXCEPTION 'The save is fenced: schema % is kept by feed log epoch %, not %.',
+                lock_schema, current_epoch, fence_epoch
+                USING ERRCODE = 'JF001';
+        END IF;
+        IF revoked THEN
+            RAISE EXCEPTION 'The save is revoked: its client gave up on it.'
+                USING ERRCODE = 'JF002';
+        END IF;
+    END IF;
+    RETURN QUERY EXECUTE statement USING parameters;
+END
+$function$;
+
+--
+-- Settle a save its client gave up on, so it can no longer commit, and look
+-- its facts up (jinaga-spec's FeedLogRecovery.lean, assumption 9). Under the
+-- save lock, insert its token into feed_log_revoked, then return the fact_id
+-- of each of the save's facts, by type name and hash, that is stored. An
+-- insert of the save that held the lock first committed, and its facts are
+-- returned; one that takes the lock after is refused with JF002. One call,
+-- its own transaction, so the lock is held only while PostgreSQL works.
+--
+CREATE OR REPLACE FUNCTION public.jinaga_revoke_save(
+    lock_key integer,
+    lock_schema text,
+    save_token uuid,
+    type_names text[],
+    hashes text[])
+RETURNS TABLE (fact_id integer, name character varying, hash character varying)
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+DECLARE
+    caller_path text;
+BEGIN
+    PERFORM pg_advisory_xact_lock(lock_key, hashtext(lower(lock_schema)));
+    caller_path := current_setting('search_path');
+    PERFORM set_config('search_path', quote_ident(lock_schema), true);
+    INSERT INTO feed_log_revoked AS r (token) VALUES (save_token) ON CONFLICT DO NOTHING;
+    RETURN QUERY SELECT f.fact_id, t.name, f.hash FROM fact f
+        JOIN fact_type t ON t.fact_type_id = f.fact_type_id
+        JOIN unnest(type_names, hashes) AS v (name, hash) ON v.name = t.name AND v.hash = f.hash;
+    PERFORM set_config('search_path', caller_path, true);
+END
+$function$;
+
+--
+-- The feed log's writes (JinagaServerConfig.feedLog), each one call.
+--
+-- Every writer of a log locks the instance rows it writes, in instance_id
+-- order, before it writes any row, and holds the locks to its commit
+-- (jinaga-spec's FeedLog.lean). Each function below takes those locks in a
+-- query of its own and then writes in a second. Called outside a transaction
+-- block, the call is its own transaction and commits as it completes, so the
+-- locks are held only while PostgreSQL works: never while the backend waits
+-- for its client to send the next statement. An error in the call rolls all of
+-- it back.
+--
+-- The write is a separate query of a VOLATILE function, so under
+-- READ COMMITTED it takes a snapshot of its own when it starts, after the
+-- locks are granted. It sees the rows and the watermark of every writer that
+-- held one of the locks before. One statement that both locked and wrote would
+-- read the tuples, and the watermark it does not lock, in a snapshot taken
+-- before it waited.
+--
+-- The write touches only the instances the first query locked: an instance
+-- that was evicted when the lock was taken is not locked, and neither is one
+-- whose generation is not the one `generations` names beside its id in
+-- `instance_ids`. The caller notes each instance's generation before it runs
+-- the inverse queries whose tuples it writes, so a tuple queried against one
+-- generation of a log never lands in a later one, whose backfill read a later
+-- graph (jinaga-spec's FeedLogRecovery.lean, `stale-generation`).
+--
+-- `log_schema` names the schema of the store's tables, as
+-- `jinaga_insert_under_save_lock`'s `lock_schema` does. Each function puts it
+-- alone on the search path for the call, and names the tables unqualified, so
+-- its queries are planned once per connection and the plans kept, as the
+-- named statements they replace were: a plan is remade only when the search
+-- path differs from the one it was made under. The caller's search path is
+-- put back before the function returns. The parameters are read by position,
+-- `$1` to `$5`, because some share a name with a column. The functions run
+-- with their caller's privileges.
+--
+
+-- Append tuples to logs at the positions after their watermarks, and move the
+-- watermarks past them. `tuples` holds one object per tuple:
+-- `{ instance_id, ordinal, hashes, fact_bookmark }`. Fresh tuples (those with
+-- no positioned row in their log, each once) take the next positions in
+-- `ordinal` order; a tombstone of a tuple removed before its append is the only
+-- row the insert can meet, and it takes the position and stays removed.
+-- Returns the number of fresh tuples.
+--
+-- Sequential scans, hash joins and merge joins are off for the call. A plan
+-- made while the log tables are nearly empty would otherwise scan them whole,
+-- and a connection keeps the plan it makes; with these settings the plan
+-- probes the unique indexes whatever the size of the tables.
+DROP FUNCTION IF EXISTS public.jinaga_feed_log_append(text, integer[], jsonb);
+CREATE OR REPLACE FUNCTION public.jinaga_feed_log_append(
+    log_schema text,
+    instance_ids integer[],
+    generations integer[],
+    tuples jsonb)
+RETURNS bigint
+LANGUAGE plpgsql
+VOLATILE
+SET enable_seqscan = off
+SET enable_hashjoin = off
+SET enable_mergejoin = off
+AS $function$
+DECLARE
+    caller_path text := current_setting('search_path');
+    locked integer[];
+    fresh_count bigint;
+    inserted_count bigint;
+BEGIN
+    PERFORM set_config('search_path', quote_ident($1), true);
+    SELECT coalesce(array_agg(l.instance_id), '{}') INTO locked FROM (
+        SELECT i.instance_id FROM feed_log_instance i
+        JOIN unnest($2, $3) AS g (instance_id, generation)
+            ON g.instance_id = i.instance_id AND g.generation = i.generation
+        WHERE i.state <> 'evicted'
+        ORDER BY i.instance_id FOR UPDATE OF i) AS l;
+    WITH x AS (
+        SELECT DISTINCT ON (r.instance_id, r.hashes) r.instance_id, r.ordinal, r.hashes, r.fact_bookmark
+        FROM jsonb_to_recordset($4) AS r(instance_id integer, ordinal integer, hashes text[], fact_bookmark integer[])
+        WHERE r.instance_id = ANY(locked)
+        ORDER BY r.instance_id, r.hashes, r.ordinal),
+    fresh AS (
+        SELECT x.instance_id, i.generation, x.hashes, x.fact_bookmark,
+            i.watermark + row_number() OVER (PARTITION BY x.instance_id ORDER BY x.ordinal) AS position
+        FROM x JOIN feed_log_instance i ON i.instance_id = x.instance_id
+        WHERE NOT EXISTS (SELECT 1 FROM feed_log_tuple t
+            WHERE t.instance_id = x.instance_id AND t.hashes = x.hashes AND t.position IS NOT NULL)),
+    inserted AS (
+        INSERT INTO feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark)
+        SELECT f.instance_id, f.generation, f.position, f.hashes, f.fact_bookmark FROM fresh f
+        ORDER BY f.instance_id, f.hashes
+        ON CONFLICT (instance_id, hashes) DO UPDATE SET position = EXCLUDED.position
+        WHERE t.position IS NULL
+        RETURNING t.instance_id),
+    counted AS (SELECT ins.instance_id, count(*) AS n FROM inserted ins GROUP BY ins.instance_id),
+    moved AS (
+        UPDATE feed_log_instance i SET watermark = i.watermark + c.n
+        FROM counted c WHERE i.instance_id = c.instance_id)
+    SELECT (SELECT count(*) FROM fresh), (SELECT coalesce(sum(c.n), 0) FROM counted c)
+    INTO fresh_count, inserted_count;
+    IF inserted_count <> fresh_count THEN
+        -- Only a positioned row could have refused a fresh tuple, and the
+        -- locks rule that out. Roll back rather than leave a hole below the
+        -- watermark.
+        RAISE EXCEPTION 'The feed log inserted % of % fresh tuples.', inserted_count, fresh_count;
+    END IF;
+    PERFORM set_config('search_path', caller_path, true);
+    RETURN fresh_count;
+END
+$function$;
+
+-- Mark tuples removed. `tuples` holds one object per tuple:
+-- `{ instance_id, hashes, fact_bookmark }`. A tuple not yet appended gets a
+-- tombstone row with no position, which the append that meets it later
+-- positions and leaves removed. Returns the number of tuples marked.
+DROP FUNCTION IF EXISTS public.jinaga_feed_log_remove(text, integer[], jsonb);
+CREATE OR REPLACE FUNCTION public.jinaga_feed_log_remove(
+    log_schema text,
+    instance_ids integer[],
+    generations integer[],
+    tuples jsonb)
+RETURNS bigint
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+DECLARE
+    caller_path text := current_setting('search_path');
+    locked integer[];
+    removed_count bigint;
+BEGIN
+    PERFORM set_config('search_path', quote_ident($1), true);
+    SELECT coalesce(array_agg(l.instance_id), '{}') INTO locked FROM (
+        SELECT i.instance_id FROM feed_log_instance i
+        JOIN unnest($2, $3) AS g (instance_id, generation)
+            ON g.instance_id = i.instance_id AND g.generation = i.generation
+        WHERE i.state <> 'evicted'
+        ORDER BY i.instance_id FOR UPDATE OF i) AS l;
+    INSERT INTO feed_log_tuple AS t (instance_id, generation, position, hashes, fact_bookmark, removed)
+    SELECT r.instance_id, i.generation, NULL, r.hashes, r.fact_bookmark, true
+    FROM jsonb_to_recordset($4) AS r(instance_id integer, hashes text[], fact_bookmark integer[])
+    JOIN feed_log_instance i ON i.instance_id = r.instance_id
+    WHERE r.instance_id = ANY(locked)
+    ORDER BY r.instance_id, r.hashes
+    ON CONFLICT (instance_id, hashes) DO UPDATE SET removed = true;
+    GET DIAGNOSTICS removed_count = ROW_COUNT;
+    PERFORM set_config('search_path', caller_path, true);
+    RETURN removed_count;
+END
+$function$;
+
+-- Evict logs: mark the live instances selected evicted and drop their tuples.
+-- An instance is selected when it is live and every given filter holds
+-- (`instance_ids` names it, its `fact_types` overlap `fact_types`; a null
+-- filter holds for every instance), and the tuples of `also_ids` are dropped
+-- even when they were evicted already. Returns the instances moved out of a
+-- live state, with the text of each one's shape.
+--
+-- The delete takes the tuple rows in whatever order it scans them. That
+-- cannot deadlock: every other writer of a tuple row (an append, a removal)
+-- holds its instance's row lock first, and this call holds it now.
+CREATE OR REPLACE FUNCTION public.jinaga_feed_log_evict(
+    log_schema text,
+    instance_ids integer[],
+    fact_types text[],
+    also_ids integer[])
+RETURNS TABLE (instance_id integer, specification text)
+LANGUAGE plpgsql
+VOLATILE
+AS $function$
+#variable_conflict use_column
+DECLARE
+    caller_path text := current_setting('search_path');
+    locked integer[];
+BEGIN
+    PERFORM set_config('search_path', quote_ident($1), true);
+    SELECT coalesce(array_agg(l.instance_id), '{}') INTO locked FROM (
+        SELECT i.instance_id FROM feed_log_instance i
+        WHERE (($2 IS NULL OR i.instance_id = ANY($2))
+            AND ($3 IS NULL OR i.fact_types && $3)
+            AND i.state <> 'evicted')
+            OR i.instance_id = ANY($4)
+        ORDER BY i.instance_id FOR UPDATE) AS l;
+    RETURN QUERY
+    WITH live AS (
+        SELECT i.instance_id, i.specification FROM feed_log_instance i
+        WHERE i.instance_id = ANY(locked) AND i.state <> 'evicted'),
+    marked AS (
+        UPDATE feed_log_instance i SET state = 'evicted'
+        FROM live WHERE i.instance_id = live.instance_id),
+    dropped AS (
+        DELETE FROM feed_log_tuple t WHERE t.instance_id = ANY(locked))
+    SELECT live.instance_id, live.specification FROM live;
+    PERFORM set_config('search_path', caller_path, true);
+END
+$function$;

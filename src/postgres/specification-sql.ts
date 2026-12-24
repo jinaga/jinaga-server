@@ -18,7 +18,35 @@ interface SpecificationSqlQuery {
     sql: string;
     parameters: (string | number | number[])[];
     labels: SpecificationLabel[];
+    /** The name each of `labels` binds, in the same order, so a caller can pick outputs by name. */
+    labelNames: string[];
     bookmark: string;
+    /**
+     * The same statement with its joins written newest first, present only
+     * where that order can be bounded by the bookmark and the written order
+     * cannot. It takes the same parameters and returns the same rows; see
+     * `generateNewestFirstFrom`. `bound` is the bookmark position it is
+     * bounded by, so a caller can compare it with the store's high-water mark.
+     */
+    newestFirst?: { sql: string; bound: number };
+    /**
+     * The number of tuples in the whole feed, whatever the bookmark: the
+     * statement's joins and conditions in its written order, with no
+     * bookmark filter, ordering or limit, so Postgres stops at no row and
+     * sorts none. The feed log's init probe runs it (`feed-log.ts`).
+     */
+    count: { sql: string; parameters: (string | number | number[])[] };
+    /**
+     * Every tuple of the feed, in bookmark order, in one statement: the
+     * statement's joins and conditions in its written order, with no
+     * bookmark filter and no limit. The feed log's backfill runs it once in
+     * its snapshot (`feed-log.ts`), so it walks the feed once whatever the
+     * number of tuples. Its rows are those of paging the feed from the empty
+     * bookmark: the first page's filter, `sort(...) > '{}'`, holds of every
+     * tuple, because a tuple has at least one fact and a non-empty array
+     * sorts after the empty one.
+     */
+    backfill: { sql: string; parameters: (string | number | number[])[] };
 };
 
 // An identity condition between two labels that are both already bound
@@ -31,9 +59,14 @@ function factEqualityClauses(factEqualities: FactEqualityDescription[]): string 
         .join("");
 }
 
-function generateSqlQuery(queryDescription: QueryDescription, schema: string, bookmark: string, limit: number, idOrderValidated: boolean): SpecificationSqlQuery {
+function generateSqlQuery(queryDescription: QueryDescription, schema: string, bookmark: string, limit: number, idOrderValidated: boolean, includeFactIds: boolean = false): SpecificationSqlQuery {
+    // The feed log needs each output's fact id, to compute the fact-id
+    // bookmark of a tuple from a subset of the outputs. Every other caller
+    // leaves `includeFactIds` false and gets the statement it always got.
     const hashes = queryDescription.outputs
-        .map(output => `f${output.factIndex}.hash as hash${output.factIndex}`)
+        .map(output => includeFactIds
+            ? `f${output.factIndex}.hash as hash${output.factIndex}, f${output.factIndex}.fact_id as id${output.factIndex}`
+            : `f${output.factIndex}.hash as hash${output.factIndex}`)
         .join(", ");
     const factIds = queryDescription.outputs
         .map(output => `f${output.factIndex}.fact_id`)
@@ -44,8 +77,8 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
     const firstFactIndex = predecessorFact ? predecessorFact.factIndex : successorFact!.factIndex;
     const writtenFactIndexes = new Set<number>().add(firstFactIndex);
     const givenFactIndexes = new Set<number>(queryDescription.inputs.map(input => input.factIndex));
-    const anchorColumns = new Map<number, string>();
-    const joins: string[] = generateJoins(schema, queryDescription.edges, writtenFactIndexes, givenFactIndexes, anchorColumns);
+    const anchors = new Map<number, Anchor>();
+    const joins: string[] = generateJoins(schema, queryDescription.edges, writtenFactIndexes, givenFactIndexes, anchors);
     const inputWhereClauses = queryDescription.inputs
         .filter(input => input.factTypeParameter !== 0)
         .map(input => `f${input.factIndex}.fact_type_id = $${input.factTypeParameter} AND f${input.factIndex}.hash = $${input.factHashParameter}`)
@@ -63,7 +96,9 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
     const limitParameter = bookmarkParameter + 1;
     const firstParameter = limitParameter + 1;
     const bookmarkValue: number[] = parseBookmark(bookmark);
-    const matches = `SELECT ${hashes}, sort(array[${factIds}], 'desc') as bookmark FROM ${schema}.fact f${firstFactIndex}${joins.join("")} WHERE ${inputWhereClauses}${factEqualityWhereClauses}${notExistsWhereClauses}${existsWhereClauses}`;
+    const selectList = `SELECT ${hashes}, sort(array[${factIds}], 'desc') as bookmark`;
+    const whereClause = `WHERE ${inputWhereClauses}${factEqualityWhereClauses}${notExistsWhereClauses}${existsWhereClauses}`;
+    const matches = `${selectList} FROM ${schema}.fact f${firstFactIndex}${joins.join("")} ${whereClause}`;
     const ordering = `ORDER BY bookmark ASC LIMIT $${limitParameter}`;
 
     // The bookmark filter compares a value computed from the joined row, so no
@@ -108,6 +143,7 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
     const impliedConditionApplies = bookmarkValue.length > 0 && queryDescription.outputs.length > 0;
     let sql: string;
     let parameters: (string | number | number[])[];
+    let newestFirst: { sql: string; bound: number } | undefined;
     if (impliedConditionApplies) {
         const boundedOutputs = idOrderValidated
             ? outputsCarryingLargestFactId(queryDescription.outputs, queryDescription.edges)
@@ -116,15 +152,26 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
             // The query's first fact is written before any edge is joined, so
             // it has no edge column. Its own primary key is the only anchor it
             // has, and it is already pinned by hash.
-            .map(output => anchorColumns.get(output.factIndex) || `f${output.factIndex}.fact_id`)
-            .map(anchorColumn => `${anchorColumn} >= $${firstParameter}`);
+            .map(output => anchorColumn(anchors.get(output.factIndex)) || `f${output.factIndex}.fact_id`)
+            .map(column => `${column} >= $${firstParameter}`);
         if (idOrderValidated && anchorConditions.length === 1) {
             // One branch is not a disjunction, so it needs neither the UNION
             // that combines branches nor the wrapper that applies the bookmark
             // filter once across them. The condition joins the query's own
             // WHERE clause, which leaves the planner one relation to drive the
             // query from instead of a hash over two scans of the same feed.
-            sql = `${matches} AND ${anchorConditions[0]} AND sort(array[${factIds}], 'desc') > $${bookmarkParameter} ${ordering}`;
+            const filters = `AND ${anchorConditions[0]} AND sort(array[${factIds}], 'desc') > $${bookmarkParameter} ${ordering}`;
+            sql = `${matches} ${filters}`;
+            const anchor = anchors.get(boundedOutputs[0].factIndex);
+            const newestFirstFrom = anchor && anchor.edge !== firstEdge
+                ? generateNewestFirstFrom(schema, queryDescription.edges, givenFactIndexes, anchor)
+                : null;
+            if (newestFirstFrom) {
+                newestFirst = {
+                    sql: `${selectList} ${newestFirstFrom} ${whereClause} ${filters}`,
+                    bound: bookmarkValue[0]
+                };
+            }
         }
         else {
             const branches = anchorConditions
@@ -145,7 +192,11 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
             type: output.type,
             index: output.factIndex
         })),
-        bookmark: "[]"
+        labelNames: queryDescription.outputs.map(output => output.label),
+        bookmark: "[]",
+        ...(newestFirst ? { newestFirst } : {}),
+        count: { sql: `SELECT count(*) AS n FROM (${matches}) AS matches`, parameters: [...queryDescription.parameters] },
+        backfill: { sql: `${matches} ORDER BY bookmark ASC`, parameters: [...queryDescription.parameters] }
     };
 }
 
@@ -207,6 +258,136 @@ function reachesAnotherOutput(factIndex: number, successorFactIndexes: Map<numbe
     return false;
 }
 
+/** The edge, and the column of it, that brought a fact into the query. */
+interface Anchor {
+    edge: EdgeDescription;
+    column: "successor_fact_id" | "predecessor_fact_id";
+}
+
+function anchorColumn(anchor: Anchor | undefined): string | undefined {
+    return anchor ? `e${anchor.edge.edgeIndex}.${anchor.column}` : undefined;
+}
+
+/**
+ * Writes the FROM clause of a feed so that the walk starts at the facts the
+ * bookmark bounds, rather than at the given.
+ *
+ * The written order starts at the hashed given and walks outward. The bound
+ * `anchor >= bookmark[0]` then restricts only the edge that brought the
+ * carrier in, and Postgres applies it when it reaches that edge. Where that
+ * edge is not the first, every fact on the way to it is enumerated first,
+ * however few of them reach a carrier past the bookmark. A queue's
+ * completions feed, `(q) { i [i->queue = q] c [c->item = i] }`, walks every
+ * item of the queue to probe each for a completion past the bookmark, so a
+ * caught-up read that returns nothing costs as much as the queue's history.
+ *
+ * This order instead joins the givens (one row each, pinned by hash), then
+ * the anchor edge, whose bound is the leading column of an edge index
+ * (`ix_successor` for `successor_fact_id`, `ix_predecessor` for
+ * `predecessor_fact_id`), so the scan reads only the edges whose fact is
+ * past the bookmark. Each remaining edge then joins as soon as one of its
+ * ends is known, preferring edges whose ends are both known, which only
+ * filter; an edge back to a given is such a probe. The facts themselves join
+ * last, on the edge columns that carry their ids, so a fact row is read only
+ * for a candidate that every edge has kept.
+ *
+ * A remaining edge is a probe from what is already known, never a walk, and
+ * it is written so that Postgres cannot make it one. Joined as a plain edge,
+ * the edge back to a queue could be looked up by the queue alone, with the
+ * item compared afterward, which reads every item of the queue again: an
+ * index path that names fewer outer relations wins a tie on cost, and a
+ * generic plan over a table with thin statistics ties. As a LATERAL subquery
+ * that Postgres may not flatten (`OFFSET 0`), every known end is a condition
+ * on the edge itself, and the index lookup takes all of them. The subquery
+ * keeps the edge's alias and columns, so it reads as the edge did.
+ *
+ * The relations are the same as in the written order, each named once, and
+ * every join is an inner join, so the statement returns the same rows; only
+ * the order Postgres walks them in differs. The WHERE clause, ordering and
+ * parameters are unchanged.
+ *
+ * What it costs is the other side of the trade. The anchor scan reads every
+ * edge past the bookmark in the whole store, of any role, where the written
+ * order reads the feed instance's own history. That is the smaller of the two
+ * when the reader is near the head, and the larger when it is far behind, so
+ * the caller decides by the distance from the bookmark to the high-water mark
+ * (`PostgresStore.feed`).
+ *
+ * Returns null where there is no given to start from, which a feed does not
+ * produce.
+ */
+function generateNewestFirstFrom(schema: string, edges: EdgeDescription[], givenFactIndexes: Set<number>, anchor: Anchor): string | null {
+    // The facts the written order brings in: every end of every edge.
+    const factIndexes: number[] = [];
+    edges.forEach(edge => {
+        [edge.predecessorFactIndex, edge.successorFactIndex].forEach(factIndex => {
+            if (!factIndexes.includes(factIndex)) {
+                factIndexes.push(factIndex);
+            }
+        });
+    });
+    const givens = factIndexes.filter(factIndex => givenFactIndexes.has(factIndex));
+    if (givens.length === 0) {
+        return null;
+    }
+    // Each known fact's id, as a column already in the FROM clause.
+    const ids = new Map<number, string>();
+    const clauses: string[] = [];
+    givens.forEach((factIndex, i) => {
+        clauses.push(i === 0
+            ? `FROM ${schema}.fact f${factIndex}`
+            : ` CROSS JOIN ${schema}.fact f${factIndex}`);
+        ids.set(factIndex, `f${factIndex}.fact_id`);
+    });
+    const joinEdge = (edge: EdgeDescription, probe: boolean) => {
+        const e = `e${edge.edgeIndex}`;
+        const conditions: string[] = [];
+        const predecessor = ids.get(edge.predecessorFactIndex);
+        const successor = ids.get(edge.successorFactIndex);
+        if (predecessor) {
+            conditions.push(`${e}.predecessor_fact_id = ${predecessor}`);
+        }
+        if (successor) {
+            conditions.push(`${e}.successor_fact_id = ${successor}`);
+        }
+        conditions.push(`${e}.role_id = $${edge.roleParameter}`);
+        clauses.push(probe
+            ? ` CROSS JOIN LATERAL (SELECT ${e}.predecessor_fact_id, ${e}.successor_fact_id` +
+              ` FROM ${schema}.edge ${e} WHERE ${conditions.join(" AND ")} OFFSET 0) ${e}`
+            : ` JOIN ${schema}.edge ${e} ON ${conditions.join(" AND ")}`);
+        if (!predecessor) {
+            ids.set(edge.predecessorFactIndex, `${e}.predecessor_fact_id`);
+        }
+        if (!successor) {
+            ids.set(edge.successorFactIndex, `${e}.successor_fact_id`);
+        }
+    };
+    // The bound itself stays in the WHERE clause, where the written order
+    // has it; it names only this edge, so Postgres applies it to this scan.
+    joinEdge(anchor.edge, false);
+    const remaining = edges.filter(edge => edge !== anchor.edge);
+    while (remaining.length > 0) {
+        const bothKnown = remaining.findIndex(edge =>
+            ids.has(edge.predecessorFactIndex) && ids.has(edge.successorFactIndex));
+        const next = bothKnown >= 0
+            ? bothKnown
+            : remaining.findIndex(edge =>
+                ids.has(edge.predecessorFactIndex) || ids.has(edge.successorFactIndex));
+        if (next < 0) {
+            // The edges of a feed are connected through its givens, so this
+            // is a guard rather than a case. Keep the written order.
+            return null;
+        }
+        joinEdge(remaining.splice(next, 1)[0], true);
+    }
+    factIndexes
+        .filter(factIndex => !givenFactIndexes.has(factIndex))
+        .forEach(factIndex => {
+            clauses.push(` JOIN ${schema}.fact f${factIndex} ON f${factIndex}.fact_id = ${ids.get(factIndex)}`);
+        });
+    return clauses.join("");
+}
+
 // An edge reaches a fact from one that the joins have already written. When
 // neither end has been written, the edge walks from a given that no earlier
 // edge reached. Each given is pinned by type and hash in the WHERE clause, so
@@ -233,12 +414,12 @@ function crossJoinUnreachedGiven(schema: string, edge: EdgeDescription, writtenF
  * Generates the joins that walk the edges of one scope.
  *
  * `writtenFactIndexes` carries the facts already in scope, and grows as each
- * edge brings a new one in. `anchorColumns`, when given, records the edge
+ * edge brings a new one in. `anchors`, when given, records the edge and
  * column each fact arrived on, keyed by fact index: the column that a condition
  * on that fact can be stated against so the index serving the walk can use it.
  * A fact a CROSS JOIN brought in has no such column and gets no entry.
  */
-function generateJoins(schema: string, edges: EdgeDescription[], writtenFactIndexes: Set<number>, givenFactIndexes: Set<number>, anchorColumns?: Map<number, string>) {
+function generateJoins(schema: string, edges: EdgeDescription[], writtenFactIndexes: Set<number>, givenFactIndexes: Set<number>, anchors?: Map<number, Anchor>) {
     const joins: string[] = [];
     edges.forEach(edge => {
         crossJoinUnreachedGiven(schema, edge, writtenFactIndexes, givenFactIndexes, joins);
@@ -262,7 +443,7 @@ function generateJoins(schema: string, edges: EdgeDescription[], writtenFactInde
                     ` ON f${edge.successorFactIndex}.fact_id = e${edge.edgeIndex}.successor_fact_id`
                 );
                 writtenFactIndexes.add(edge.successorFactIndex);
-                anchorColumns?.set(edge.successorFactIndex, `e${edge.edgeIndex}.successor_fact_id`);
+                anchors?.set(edge.successorFactIndex, { edge, column: "successor_fact_id" });
             }
         }
         else if (writtenFactIndexes.has(edge.successorFactIndex)) {
@@ -276,7 +457,7 @@ function generateJoins(schema: string, edges: EdgeDescription[], writtenFactInde
                 ` ON f${edge.predecessorFactIndex}.fact_id = e${edge.edgeIndex}.predecessor_fact_id`
             );
             writtenFactIndexes.add(edge.predecessorFactIndex);
-            anchorColumns?.set(edge.predecessorFactIndex, `e${edge.edgeIndex}.predecessor_fact_id`);
+            anchors?.set(edge.predecessorFactIndex, { edge, column: "predecessor_fact_id" });
         }
         else {
             throw new Error("Neither predecessor nor successor fact has been written");
@@ -399,13 +580,13 @@ export function sqlFromSpecification(start: FactReference[], schema: string, boo
  * the default bounds every output, which is correct whatever order the ids
  * were assigned in.
  */
-export function sqlFromFeed(feed: Specification, start: FactReference[], schema: string, bookmark: string, limit: number, factTypes: Map<string, number>, roleMap: Map<number, Map<string, number>>, idOrderValidated: boolean = false): SpecificationSqlQuery | null {
+export function sqlFromFeed(feed: Specification, start: FactReference[], schema: string, bookmark: string, limit: number, factTypes: Map<string, number>, roleMap: Map<number, Map<string, number>>, idOrderValidated: boolean = false, includeFactIds: boolean = false): SpecificationSqlQuery | null {
     const queryDescriptionBuilder = new QueryDescriptionBuilder(factTypes, roleMap);
     const queryDescription = buildQueryDescription(queryDescriptionBuilder, feed, start);
     if (!queryDescription.isSatisfiable()) {
         return null;
     }
-    const sql = generateSqlQuery(queryDescription, schema, bookmark, limit, idOrderValidated);
+    const sql = generateSqlQuery(queryDescription, schema, bookmark, limit, idOrderValidated, includeFactIds);
     return sql;
 }
 
