@@ -36,6 +36,16 @@ const host = "db";
 // const host = "localhost";
 const connectionString = `postgresql://dev:devpw@${host}:5432/integrationtest`;
 
+// A schema no other suite writes to or alters (integration-test/postgres/
+// 3-alt-schema.sh). The store chooses a feed's join order from what it reads
+// of its schema: the high-water mark, and, once for its lifetime, whether
+// `ck_edge_successor_after_predecessor` is validated. In `public`,
+// feed-bookmark-prune.test.js drops and re-adds that constraint while other
+// suites run, and a store whose first feed fell in that window read in the
+// written order from then on, so the plan measured here was the one this file
+// exists to rule out.
+const schema = 'newest_first';
+
 // Each run uses its own type names, so one run's facts are not another's.
 const suffix = Math.random().toString(36).slice(2, 10);
 const queueType = `NF${suffix}.Queue`;
@@ -194,7 +204,7 @@ async function runPinned(sql, parameters, nestedLoopsOnly) {
 }
 
 async function highWaterMark() {
-    const { rows } = await pool.query('SELECT max(fact_id) AS mark FROM public.fact');
+    const { rows } = await pool.query(`SELECT max(fact_id) AS mark FROM ${schema}.fact`);
     return Number(rows[0].mark);
 }
 
@@ -218,7 +228,7 @@ describe("Feed read newest first", () => {
     });
 
     beforeAll(() => {
-        store = new PostgresStore(recording, 'public');
+        store = new PostgresStore(recording, schema);
     });
 
     it("returns the same rows as the written order from every bookmark", async () => {
@@ -277,7 +287,7 @@ describe("Feed read newest first", () => {
         await store.save(envelopesOf([completion(items1[0])]));
         const after = await highWaterMark();
         const { rows: own } = await pool.query(
-            `SELECT f.fact_id FROM public.fact f JOIN public.fact_type t ON t.fact_type_id = f.fact_type_id
+            `SELECT f.fact_id FROM ${schema}.fact f JOIN ${schema}.fact_type t ON t.fact_type_id = f.fact_type_id
              WHERE t.name LIKE $1 ORDER BY f.fact_id`, [`NF${suffix}.%`]);
         const ownFactIds = own.map(row => Number(row.fact_id));
 
@@ -299,11 +309,10 @@ describe("Feed read newest first", () => {
                 const roleMap = await store.loadRolesFromFeed(feed, factTypes);
                 // Every tuple's own bookmark, and every position at and just
                 // before each fact this test saved, whether or not a tuple
-                // ends there. Other test files save into the same database,
-                // so the positions between are not walked one by one.
+                // ends there.
                 const whole = await runPinned(
-                    sqlFromFeed(feed, c.start, 'public', '', 1000, factTypes, roleMap, true).sql,
-                    sqlFromFeed(feed, c.start, 'public', '', 1000, factTypes, roleMap, true).parameters,
+                    sqlFromFeed(feed, c.start, schema, '', 1000, factTypes, roleMap, true).sql,
+                    sqlFromFeed(feed, c.start, schema, '', 1000, factTypes, roleMap, true).parameters,
                     false);
                 const bookmarks = ['', `${before}`, `${after + 1}`];
                 for (const id of ownFactIds) {
@@ -313,7 +322,7 @@ describe("Feed read newest first", () => {
                 let offered = false;
                 for (const bookmark of bookmarks) {
                     for (const limit of [3, 100]) {
-                        const query = sqlFromFeed(feed, c.start, 'public', bookmark, limit, factTypes, roleMap, true);
+                        const query = sqlFromFeed(feed, c.start, schema, bookmark, limit, factTypes, roleMap, true);
                         const written = rowsOf(await runPinned(query.sql, query.parameters, false));
                         if (query.newestFirst) {
                             offered = true;
@@ -380,20 +389,13 @@ describe("Feed read newest first", () => {
                     break;
                 }
             }
-            // Other test files save into the same database. A read during
-            // which they saved many facts is not a caught-up read, so it is
-            // taken again; the bound is far below any history measured here.
-            for (let attempt = 0; attempt < 10; attempt++) {
-                recording.reset();
-                const page = await store.feed(completions, start, bookmark);
-                const mark = await highWaterMark();
-                expect(page.tuples).toEqual([]);
-                if (mark - Number(bookmark.split('.')[0]) <= 100) {
-                    return await replayFeedStatement();
-                }
-                bookmark = page.bookmark;
-            }
-            throw new Error("no caught-up read: other saves kept landing during every attempt");
+            // Nothing else saves to this schema, so the reader is now at the
+            // high-water mark.
+            expect(Number(bookmark.split('.')[0])).toEqual(await highWaterMark());
+            recording.reset();
+            const page = await store.feed(completions, start, bookmark);
+            expect(page.tuples).toEqual([]);
+            return await replayFeedStatement();
         }
 
         await grow(1000);
