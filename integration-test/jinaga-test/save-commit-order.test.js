@@ -519,8 +519,8 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
 
 // A save held the save lock from its lock statement to its COMMIT, across two
 // round trips to this process. While this process's event loop was busy (with
-// other requests, say), the backend sat idle in its transaction holding the
-// lock, and every other save queued behind it.
+// readers answered from the watermark cache, say), the backend sat idle in its
+// transaction holding the lock, and every other save queued behind it.
 //
 // The instrument stands in for a busy event loop: it stops reading the
 // saving client's socket right after each statement is sent, so the save

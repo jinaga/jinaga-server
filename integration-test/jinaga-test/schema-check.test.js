@@ -2,12 +2,13 @@ const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
 const { dehydrateFact, Trace } = require('jinaga');
-const { JinagaServer, PostgresStore } = require('./jinaga-server');
+const { defaultTrigger, JinagaServer, PostgresStore } = require('./jinaga-server');
 
 // A database that has not run this version's setup.sql and grant.sql lacks
 // what the server's statements need: saves call
 // `public.jinaga_insert_under_save_lock`, which the server's role must be able
-// to EXECUTE. Each test makes a database of its own, runs the real
+// to EXECUTE, and a server with feed logs writes the feed log's tables as this
+// version shapes them. Each test makes a database of its own, runs the real
 // setup.sql and grant.sql in it, takes one of those things away, and requires
 // that the server refuse to start and its first save fail, both with an error
 // that names what is missing and how to supply it, rather than PostgreSQL's
@@ -26,7 +27,7 @@ const setupSql = fs.readFileSync(path.join(__dirname, 'jinaga-server', 'setup.sq
 const grantSql = fs.readFileSync(path.join(__dirname, 'jinaga-server', 'grant.sql'), 'utf8')
     .replace(/:app_user/g, appUser);
 
-const saveFunction = 'public.jinaga_insert_under_save_lock(integer, text, text, text[])';
+const saveFunction = 'public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint, uuid)';
 
 Trace.off();
 
@@ -87,10 +88,10 @@ function envelopesOf(fact) {
     return dehydrateFact(fact).map(record => ({ fact: record, signatures: [] }));
 }
 
-async function firstSave(connectionString) {
+async function firstSave(connectionString, feedLog) {
     const pool = quiet(new Pool({ connectionString, max: 2 }));
     try {
-        const store = new PostgresStore(pool, 'public');
+        const store = new PostgresStore(pool, 'public', undefined, feedLog ? defaultTrigger : null);
         return await store.save(envelopesOf({ type: 'SchemaCheck.Thing', id: Math.random().toString(36) }));
     }
     finally {
@@ -114,7 +115,8 @@ describe("the server's check of its database", () => {
         const connectionString = await scratchDatabase();
 
         await expect(server(connectionString).ready()).resolves.toBeUndefined();
-        expect(await firstSave(connectionString)).toHaveLength(1);
+        await expect(server(connectionString, { feedLog: { enabled: true } }).ready()).resolves.toBeUndefined();
+        expect(await firstSave(connectionString, false)).toHaveLength(1);
     });
 
     describe("without the save function", () => {
@@ -132,7 +134,7 @@ describe("the server's check of its database", () => {
         it("fails the first save with the same message", async () => {
             const connectionString = await scratchDatabase(drop);
 
-            const message = await refusal(firstSave(connectionString));
+            const message = await refusal(firstSave(connectionString, false));
             expect(message).toContain(`The function ${saveFunction} does not exist`);
             expect(message).toContain('setup.sql');
             expect(message).toContain('grant.sql');
@@ -155,8 +157,51 @@ describe("the server's check of its database", () => {
         it("fails the first save with the same message", async () => {
             const connectionString = await scratchDatabase(revoke);
 
-            const message = await refusal(firstSave(connectionString));
+            const message = await refusal(firstSave(connectionString, false));
             expect(message).toContain(`The function ${saveFunction} exists, but the role ${appUser} may not EXECUTE it`);
+            expect(message).toContain('grant.sql');
+        });
+    });
+
+    describe("with feed logs enabled", () => {
+        it("refuses to start without a feed log table", async () => {
+            const connectionString = await scratchDatabase('DROP TABLE public.feed_log_tuple');
+
+            // Without feed logs the server never touches the table.
+            await expect(server(connectionString).ready()).resolves.toBeUndefined();
+            const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
+            expect(message).toContain('The feed log table public.feed_log_tuple does not exist');
+            expect(message).toContain('setup.sql');
+        });
+
+        it("refuses to start without the table that holds the feed log's mark", async () => {
+            // A database set up before crash recovery: the log's tables, but
+            // not the durable mark recovery reads at startup.
+            const connectionString = await scratchDatabase('DROP TABLE public.feed_log_mark');
+
+            await expect(server(connectionString).ready()).resolves.toBeUndefined();
+            const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
+            expect(message).toContain('The feed log table public.feed_log_mark does not exist');
+            expect(message).toContain('setup.sql');
+        });
+
+        it("refuses to start on a feed log table of an earlier shape", async () => {
+            // The instance table as an earlier version of the log made it,
+            // with a column every insert had to fill.
+            const connectionString = await scratchDatabase(
+                'ALTER TABLE public.feed_log_instance ADD COLUMN next_position bigint NOT NULL');
+
+            const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
+            expect(message).toContain('The feed log table public.feed_log_instance has the column next_position');
+            expect(message).toContain('drop the feed log tables');
+        });
+
+        it("fails the first save without the privileges the log uses", async () => {
+            const connectionString = await scratchDatabase(
+                `REVOKE UPDATE, DELETE ON public.feed_log_tuple FROM ${appUser}`);
+
+            const message = await refusal(firstSave(connectionString, true));
+            expect(message).toContain(`The role ${appUser} lacks UPDATE, DELETE on the feed log table public.feed_log_tuple`);
             expect(message).toContain('grant.sql');
         });
     });

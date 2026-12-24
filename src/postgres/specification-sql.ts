@@ -18,6 +18,8 @@ interface SpecificationSqlQuery {
     sql: string;
     parameters: (string | number | number[])[];
     labels: SpecificationLabel[];
+    /** The name each of `labels` binds, in the same order, so a caller can pick outputs by name. */
+    labelNames: string[];
     bookmark: string;
     /**
      * The same statement with its joins written newest first, present only
@@ -27,6 +29,24 @@ interface SpecificationSqlQuery {
      * bounded by, so a caller can compare it with the store's high-water mark.
      */
     newestFirst?: { sql: string; bound: number };
+    /**
+     * The number of tuples in the whole feed, whatever the bookmark: the
+     * statement's joins and conditions in its written order, with no
+     * bookmark filter, ordering or limit, so Postgres stops at no row and
+     * sorts none. The feed log's init probe runs it (`feed-log.ts`).
+     */
+    count: { sql: string; parameters: (string | number | number[])[] };
+    /**
+     * Every tuple of the feed, in bookmark order, in one statement: the
+     * statement's joins and conditions in its written order, with no
+     * bookmark filter and no limit. The feed log's backfill runs it once in
+     * its snapshot (`feed-log.ts`), so it walks the feed once whatever the
+     * number of tuples. Its rows are those of paging the feed from the empty
+     * bookmark: the first page's filter, `sort(...) > '{}'`, holds of every
+     * tuple, because a tuple has at least one fact and a non-empty array
+     * sorts after the empty one.
+     */
+    backfill: { sql: string; parameters: (string | number | number[])[] };
 };
 
 // An identity condition between two labels that are both already bound
@@ -39,9 +59,14 @@ function factEqualityClauses(factEqualities: FactEqualityDescription[]): string 
         .join("");
 }
 
-function generateSqlQuery(queryDescription: QueryDescription, schema: string, bookmark: string, limit: number, idOrderValidated: boolean): SpecificationSqlQuery {
+function generateSqlQuery(queryDescription: QueryDescription, schema: string, bookmark: string, limit: number, idOrderValidated: boolean, includeFactIds: boolean = false): SpecificationSqlQuery {
+    // The feed log needs each output's fact id, to compute the fact-id
+    // bookmark of a tuple from a subset of the outputs. Every other caller
+    // leaves `includeFactIds` false and gets the statement it always got.
     const hashes = queryDescription.outputs
-        .map(output => `f${output.factIndex}.hash as hash${output.factIndex}`)
+        .map(output => includeFactIds
+            ? `f${output.factIndex}.hash as hash${output.factIndex}, f${output.factIndex}.fact_id as id${output.factIndex}`
+            : `f${output.factIndex}.hash as hash${output.factIndex}`)
         .join(", ");
     const factIds = queryDescription.outputs
         .map(output => `f${output.factIndex}.fact_id`)
@@ -167,8 +192,11 @@ function generateSqlQuery(queryDescription: QueryDescription, schema: string, bo
             type: output.type,
             index: output.factIndex
         })),
+        labelNames: queryDescription.outputs.map(output => output.label),
         bookmark: "[]",
-        ...(newestFirst ? { newestFirst } : {})
+        ...(newestFirst ? { newestFirst } : {}),
+        count: { sql: `SELECT count(*) AS n FROM (${matches}) AS matches`, parameters: [...queryDescription.parameters] },
+        backfill: { sql: `${matches} ORDER BY bookmark ASC`, parameters: [...queryDescription.parameters] }
     };
 }
 
@@ -552,13 +580,13 @@ export function sqlFromSpecification(start: FactReference[], schema: string, boo
  * the default bounds every output, which is correct whatever order the ids
  * were assigned in.
  */
-export function sqlFromFeed(feed: Specification, start: FactReference[], schema: string, bookmark: string, limit: number, factTypes: Map<string, number>, roleMap: Map<number, Map<string, number>>, idOrderValidated: boolean = false): SpecificationSqlQuery | null {
+export function sqlFromFeed(feed: Specification, start: FactReference[], schema: string, bookmark: string, limit: number, factTypes: Map<string, number>, roleMap: Map<number, Map<string, number>>, idOrderValidated: boolean = false, includeFactIds: boolean = false): SpecificationSqlQuery | null {
     const queryDescriptionBuilder = new QueryDescriptionBuilder(factTypes, roleMap);
     const queryDescription = buildQueryDescription(queryDescriptionBuilder, feed, start);
     if (!queryDescription.isSatisfiable()) {
         return null;
     }
-    const sql = generateSqlQuery(queryDescription, schema, bookmark, limit, idOrderValidated);
+    const sql = generateSqlQuery(queryDescription, schema, bookmark, limit, idOrderValidated, includeFactIds);
     return sql;
 }
 

@@ -10,10 +10,76 @@ type RequiredFunction = {
     result: string
 };
 
+/**
+ * A unique index a statement relies on (an `ON CONFLICT` target, or a key
+ * that turns a duplicate into an error), by the name `setup.sql` gives it and
+ * the columns it covers. It is found by its columns, so a copy of the table
+ * whose indexes PostgreSQL named for itself (`CREATE TABLE … LIKE`) passes.
+ */
+type RequiredIndex = {
+    name: string,
+    columns: string[]
+};
+
+/**
+ * A table the server writes, by the columns it names, the unique indexes its
+ * statements rely on, and the privileges it uses.
+ */
+type RequiredTable = {
+    name: string,
+    columns: string[],
+    indexes: RequiredIndex[],
+    privileges: string[]
+};
+
 const saveFunctions: RequiredFunction[] = [
     {
-        signature: "public.jinaga_insert_under_save_lock(integer, text, text, text[])",
+        signature: "public.jinaga_insert_under_save_lock(integer, text, text, text[], bigint, uuid)",
         result: "TABLE(fact_id integer, fact_type_id integer, hash character varying)"
+    }
+];
+
+const feedLogFunctions: RequiredFunction[] = [
+    {
+        signature: "public.jinaga_revoke_save(integer, text, uuid, text[], text[])",
+        result: "TABLE(fact_id integer, name character varying, hash character varying)"
+    },
+    { signature: "public.jinaga_feed_log_append(text, integer[], integer[], jsonb)", result: "bigint" },
+    { signature: "public.jinaga_feed_log_remove(text, integer[], integer[], jsonb)", result: "bigint" },
+    {
+        signature: "public.jinaga_feed_log_evict(text, integer[], text[], integer[])",
+        result: "TABLE(instance_id integer, specification text)"
+    }
+];
+
+const feedLogTables: RequiredTable[] = [
+    {
+        name: "feed_log_instance",
+        columns: ["instance_id", "instance_key", "shape_key", "specification", "givens", "labels",
+            "fact_types", "generation", "state", "watermark"],
+        indexes: [{ name: "ux_feed_log_instance_key", columns: ["instance_key"] }],
+        privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]
+    },
+    {
+        name: "feed_log_tuple",
+        columns: ["instance_id", "generation", "position", "hashes", "fact_bookmark", "removed"],
+        indexes: [
+            { name: "ux_feed_log_tuple", columns: ["instance_id", "hashes"] },
+            { name: "ux_feed_log_tuple_position", columns: ["instance_id", "position"] }
+        ],
+        privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]
+    },
+    {
+        name: "feed_log_mark",
+        columns: ["id", "high", "epoch"],
+        indexes: [{ name: "feed_log_mark_pkey", columns: ["id"] }],
+        privileges: ["SELECT", "INSERT", "UPDATE"]
+    },
+    {
+        name: "feed_log_revoked",
+        columns: ["token"],
+        indexes: [{ name: "feed_log_revoked_pkey", columns: ["token"] }],
+        privileges: ["SELECT", "INSERT", "DELETE"]
     }
 ];
 
@@ -25,11 +91,12 @@ const fix = "Run setup.sql (or upgrade.sh) against this database as its owner, t
  *
  * It reads the catalog only, as the server's own role: it creates and grants
  * nothing, because that role holds neither right (`grant.sql` gives it only
- * what it uses).
+ * what it uses). The feed log's functions and tables are checked only for a store
+ * that keeps feed logs, since no other store touches them.
  */
-export async function schemaErrors(connection: PoolClient): Promise<string[]> {
+export async function schemaErrors(connection: PoolClient, schema: string, feedLog: boolean): Promise<string[]> {
     const errors: string[] = [];
-    for (const required of saveFunctions) {
+    for (const required of feedLog ? [...saveFunctions, ...feedLogFunctions] : saveFunctions) {
         const { rows: [found] } = await connection.query(
             `SELECT p.oid IS NOT NULL AS present,` +
             ` p.oid IS NOT NULL AND pg_get_function_result(p.oid) = $2 AS returns,` +
@@ -46,6 +113,58 @@ export async function schemaErrors(connection: PoolClient): Promise<string[]> {
             errors.push(`The function ${required.signature} exists, but the role ${await currentUser(connection)} may not EXECUTE it.`);
         }
     }
+    if (feedLog) {
+        for (const table of feedLogTables) {
+            errors.push(...await tableErrors(connection, schema, table));
+        }
+    }
+    return errors;
+}
+
+async function tableErrors(connection: PoolClient, schema: string, table: RequiredTable): Promise<string[]> {
+    const qualified = `${schema}.${table.name}`;
+    const { rows: [{ present }] } = await connection.query(
+        `SELECT to_regclass($1) IS NOT NULL AS present`, [qualified]);
+    if (!present) {
+        return [`The feed log table ${qualified} does not exist in this database.`];
+    }
+    const errors: string[] = [];
+    // The columns of the table that are not dropped, with whether an insert
+    // that does not name one fails: NOT NULL with no default.
+    const { rows: columns } = await connection.query(
+        `SELECT attname AS name, attnotnull AND NOT atthasdef AND attidentity = '' AS required` +
+        ` FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped`,
+        [qualified]);
+    const names = new Set(columns.map(c => c.name as string));
+    const missing = table.columns.filter(c => !names.has(c));
+    if (missing.length > 0) {
+        errors.push(`The feed log table ${qualified} has no column ${missing.join(", ")}.`);
+    }
+    // A column this server does not name, which an insert cannot leave out,
+    // is one an earlier shape of the log had (such as next_position).
+    const extra = columns
+        .filter(c => c.required && !table.columns.includes(c.name))
+        .map(c => c.name as string);
+    if (extra.length > 0) {
+        errors.push(`The feed log table ${qualified} has the column ${extra.join(", ")}, which this server does not write: ` +
+            `the table is from an earlier version of setup.sql. Its rows can be rebuilt from the facts, so drop the feed log tables before running setup.sql.`);
+    }
+    for (const index of table.indexes) {
+        const { rows: [{ found }] } = await connection.query(
+            `SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = $1::regclass AND i.indisunique` +
+            ` AND array(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS k (attnum, ord)` +
+            `   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum ORDER BY k.ord) = $2::text[]) AS found`,
+            [qualified, index.columns]);
+        if (!found) {
+            errors.push(`The feed log table ${qualified} has no index ${index.name}.`);
+        }
+    }
+    const { rows: [{ denied }] } = await connection.query(
+        `SELECT array(SELECT p FROM unnest($2::text[]) AS p WHERE NOT has_table_privilege($1::regclass, p)) AS denied`,
+        [qualified, table.privileges]);
+    if (denied.length > 0) {
+        errors.push(`The role ${await currentUser(connection)} lacks ${denied.join(", ")} on the feed log table ${qualified}.`);
+    }
     return errors;
 }
 
@@ -57,8 +176,8 @@ async function currentUser(connection: PoolClient): Promise<string> {
 /**
  * Throw one error naming everything the database lacks, and how to supply it.
  */
-export async function checkSchema(connection: PoolClient): Promise<void> {
-    const errors = await schemaErrors(connection);
+export async function checkSchema(connection: PoolClient, schema: string, feedLog: boolean): Promise<void> {
+    const errors = await schemaErrors(connection, schema, feedLog);
     if (errors.length > 0) {
         throw new Error(`This database is not set up for this version of jinaga-server. ${errors.join(" ")} ${fix}`);
     }

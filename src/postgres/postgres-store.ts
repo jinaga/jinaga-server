@@ -21,6 +21,7 @@ import {
     uniqueFactReferences
 } from "jinaga";
 import { Pool, PoolClient } from "pg";
+import { performance } from "perf_hooks";
 
 import { compareBookmarkPositions, parseBookmarkPositions } from "../util/bookmark";
 import { distinct, flatten } from "../util/fn";
@@ -53,6 +54,9 @@ import {
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
 import { checkSchema } from "./schema-check";
+import { FeedLogController, LoggedFact, PostgresFeedLog, SaveTicket, fencedErrorCode } from "./feed-log";
+import { isLogBookmark } from "../feeds/feed-log/log-bookmark";
+import { FeedLogTrigger } from "../feeds/feed-log/demand";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
 
 interface PostgresFactRecord extends FactRecord {
@@ -369,6 +373,7 @@ export class PostgresStore implements Storage {
     private readyPromise: Promise<void> | null = null;
 
     private readonly feedStatements: FeedStatementMode;
+    private readonly feedLog: PostgresFeedLog | null;
 
     /**
      * `feedStatements` is screened here as well as in `JinagaServer.create`,
@@ -384,10 +389,30 @@ export class PostgresStore implements Storage {
     constructor (
         pool: Pool,
         private schema: string,
-        feedStatements?: FeedStatementMode
+        feedStatements?: FeedStatementMode,
+        feedLog?: FeedLogTrigger | null
     ) {
         this.connectionFactory = new ConnectionFactory(pool);
         this.feedStatements = validateFeedStatements(feedStatements);
+        // The feed log exists only when it is configured, and every hook below
+        // asks for it first, so a store without one runs exactly the
+        // statements it ran before the log existed.
+        this.feedLog = feedLog
+            ? new PostgresFeedLog({
+                connectionFactory: this.connectionFactory,
+                schema,
+                feedStatements: this.feedStatements,
+                loadFactTypesFromFeed: (feed, connection) => this.loadFactTypesFromFeed(feed, connection),
+                loadRolesFromFeed: (feed, factTypes, connection) => this.loadRolesFromFeed(feed, factTypes, connection),
+                idOrderValidated: () => this.idOrderValidated(),
+                saveLockKey: saveFactsLockKey
+            }, feedLog)
+            : null;
+    }
+
+    /** The feed log's controls, or null when this store has no feed log. */
+    get feedLogController(): FeedLogController | null {
+        return this.feedLog;
     }
 
     close() {
@@ -398,18 +423,24 @@ export class PostgresStore implements Storage {
      * Resolves once the database holds what this store's statements need, and
      * rejects with one error naming what it lacks and how to supply it
      * (`schema-check.ts`): the save function `setup.sql` creates, which this
-     * store's role must be able to EXECUTE.
+     * store's role must be able to EXECUTE, and, for a store that keeps feed
+     * logs, the feed log's functions and its tables as this version writes
+     * them.
      *
      * A host awaits it before it accepts traffic (`JinagaServerInstance.ready`).
-     * Saves await it as well, so a host that does not still gets this error
-     * from its first one rather than PostgreSQL's own. An answer that the
-     * database is ready is kept; a failure is not, so a database set up after
-     * the server started is used without a restart.
+     * Saves, and feed reads of a store with feed logs, await it as well, so a
+     * host that does not still gets this error from its first one rather than
+     * PostgreSQL's own. An answer that the database is ready is kept; a
+     * failure is not, so a database set up after the server started is used
+     * without a restart.
      */
     ready(): Promise<void> {
         if (this.readyPromise === null) {
             this.readyPromise = this.connectionFactory
-                .with(connection => checkSchema(connection))
+                .with(connection => checkSchema(connection, this.schema, this.feedLog !== null))
+                // A store that keeps feed logs recovers them before its first
+                // save is issued (`PostgresFeedLog.start`).
+                .then(() => this.feedLog ? this.feedLog.start() : undefined)
                 .catch(reason => {
                     this.readyPromise = null;
                     throw reason;
@@ -461,18 +492,35 @@ export class PostgresStore implements Storage {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
             await this.ready();
-            return await this.saveOnce(facts, envelopes);
+            for (let attempt = 0; ; attempt++) {
+                const epoch = this.feedLog?.epoch ?? null;
+                try {
+                    return await this.saveOnce(facts, envelopes, epoch);
+                }
+                catch (error: any) {
+                    // A later process started on this schema and fenced this
+                    // one's saves (`PostgresFeedLog.restart`). Nothing was
+                    // inserted: recover again and save under the new epoch.
+                    if (this.feedLog && error?.code === fencedErrorCode && attempt < 3) {
+                        await this.feedLog.restart(epoch);
+                        continue;
+                    }
+                    throw error;
+                }
+            }
         }
         else {
             return [];
         }
     }
 
-    private async saveOnce(facts: FactRecord[], envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
+    private async saveOnce(facts: FactRecord[], envelopes: FactEnvelope[], epoch: number | null): Promise<FactEnvelope[]> {
+        const feedLog = this.feedLog;
         const { newEnvelopes } = await this.connectionFactory.withThen(async (connection): Promise<{
             newEnvelopes: FactEnvelope[];
             factTypes: FactTypeMap;
             roles: RoleMap;
+            logged: LoggedFact[];
         }> => {
             const factTypes = await storeFactTypes(facts, this.factTypeMap, connection, this.schema);
             const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
@@ -482,7 +530,8 @@ export class PostgresStore implements Storage {
                 return {
                     newEnvelopes: [],
                     factTypes,
-                    roles: emptyRoleMap()
+                    roles: emptyRoleMap(),
+                    logged: []
                 };
             }
 
@@ -513,15 +562,47 @@ export class PostgresStore implements Storage {
                 signature: signature.signature
             })));
 
-            await insertFactsUnderSaveLock(newFacts, signatures, factTypes, connection, roles, this.schema);
+            // Outstanding from just before the insert until its facts are
+            // pending, or, if it fails, until they are looked up: the save
+            // may have committed and lost its reply (`PostgresFeedLog.failed`).
+            const ticket: SaveTicket | null = feedLog ? feedLog.issue() : null;
+            let inserted: FactMap;
+            try {
+                inserted = await insertFactsUnderSaveLock(newFacts, signatures, factTypes, connection, roles, this.schema, epoch, ticket ? ticket.token : null);
+            }
+            catch (error) {
+                if (feedLog && ticket) {
+                    feedLog.failed(ticket, newFacts);
+                }
+                throw error;
+            }
+            const logged = newFacts.map(fact => ({
+                id: inserted.get(fact.hash)!.get(ensureGetFactTypeId(factTypes, fact.type))!,
+                type: fact.type,
+                hash: fact.hash
+            }));
+            if (feedLog && ticket) {
+                await feedLog.returned(ticket, logged);
+            }
             return {
                 newEnvelopes,
                 factTypes,
-                roles
+                roles,
+                logged
             };
         }, async (connection, committed) => {
             this.factTypeMap = mergeFactTypes(this.factTypeMap, committed.factTypes);
             this.roleMap = mergeRoleMaps(this.roleMap, committed.roles);
+            if (feedLog && committed.logged.length > 0) {
+                // After the commit, so that the logs append only
+                // committed tuples; on the save's own connection, so that
+                // a logged save checks out one connection, not one per
+                // statement; and before returning, so that the observers
+                // the caller notifies next read logs that already hold
+                // them. Work that fails here stays pending and reruns in
+                // the background.
+                await feedLog.afterSave(committed.logged, connection);
+            }
             return committed;
         });
         return newEnvelopes;
@@ -775,6 +856,22 @@ export class PostgresStore implements Storage {
      * `plan_cache_mode` arrived in 12.
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
+        if (!this.feedLog && isLogBookmark(bookmark)) {
+            // A position in a log this store does not keep (the log was
+            // turned off since the reader was served from it). It says
+            // nothing about fact ids, so replay from the start, as a store
+            // with the log does for a log bookmark it cannot place.
+            bookmark = "";
+        }
+        if (this.feedLog) {
+            await this.ready();
+            const outcome = await this.feedLog.read(feed, start, bookmark);
+            if ("served" in outcome) {
+                return outcome.served;
+            }
+            bookmark = outcome.fallbackBookmark;
+        }
+        const began = performance.now();
         const factTypes: FactTypeMap = await this.loadFactTypesFromFeed(feed);
         const roleMap: RoleMap = await this.loadRolesFromFeed(feed, factTypes);
         const idOrderValidated = await this.idOrderValidated();
@@ -817,6 +914,9 @@ export class PostgresStore implements Storage {
                 sql.parameters);
         });
         const tuples = rows.map(row => loadFactTuple(sql.labels, row));
+        if (this.feedLog) {
+            this.feedLog.observeFallback(feed, start, bookmark, tuples, performance.now() - began);
+        }
         return {
             tuples,
             bookmark: tuples.length > 0
@@ -877,14 +977,21 @@ export class PostgresStore implements Storage {
             : Number(highWaterMark);
     }
 
-    async loadFactTypesFromFeed(feed: Specification): Promise<FactTypeMap> {
+    /**
+     * The ids of the feed's fact types, loading those not yet cached. With a
+     * connection, on that one: the feed log's write path holds the save's
+     * connection and must not wait for a second.
+     */
+    async loadFactTypesFromFeed(feed: Specification, connection?: PoolClient): Promise<FactTypeMap> {
         const factTypes = this.factTypeMap;
         const unknownFactTypes = getAllFactTypes(feed)
             .filter(factType => !factTypes.has(factType));
         if (unknownFactTypes.length > 0) {
-            const loadedFactTypes = await this.connectionFactory.with(async (connection) => {
-                return await loadFactTypes(unknownFactTypes, connection, this.schema);
-            });
+            const loadedFactTypes = connection
+                ? await loadFactTypes(unknownFactTypes, connection, this.schema)
+                : await this.connectionFactory.with(async (connection) => {
+                    return await loadFactTypes(unknownFactTypes, connection, this.schema);
+                });
             const merged = mergeFactTypes(this.factTypeMap, loadedFactTypes);
             this.factTypeMap = merged;
             return merged;
@@ -927,7 +1034,7 @@ export class PostgresStore implements Storage {
         return roleMap;
     }
 
-    async loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap): Promise<RoleMap> {
+    async loadRolesFromFeed(feed: Specification, factTypes: FactTypeMap, connection?: PoolClient): Promise<RoleMap> {
         const roleMap = this.roleMap;
         const unknownRoles = getAllRoles(feed)
             .map(r => ({
@@ -936,9 +1043,11 @@ export class PostgresStore implements Storage {
             }))
             .filter(r => r.successor_type_id && !hasRole(roleMap, r.successor_type_id, r.role));
         if (unknownRoles.length > 0) {
-            const loadedRoles = await this.connectionFactory.with(async (connection) => {
-                return await loadRoles(unknownRoles, roleMap, connection, this.schema);
-            });
+            const loadedRoles = connection
+                ? await loadRoles(unknownRoles, roleMap, connection, this.schema)
+                : await this.connectionFactory.with(async (connection) => {
+                    return await loadRoles(unknownRoles, roleMap, connection, this.schema);
+                });
             const merged = mergeRoleMaps(this.roleMap, loadedRoles);
             this.roleMap = merged;
             return merged;
@@ -1035,6 +1144,10 @@ export class PostgresStore implements Storage {
             });
             count += result.rowCount || 0;
         }
+        if (this.feedLog && count > 0) {
+            // A log holds tuples of facts, and does not follow a purge.
+            await this.feedLog.evictAll();
+        }
         return count;
     }
 
@@ -1055,6 +1168,9 @@ export class PostgresStore implements Storage {
         var result = await this.connectionFactory.with(async (connection) => {
             return await connection.query(purgeCommand, parameters);
         });
+        if (this.feedLog && (result.rowCount || 0) > 0) {
+            await this.feedLog.evictAll();
+        }
         return result.rowCount || 0;
     }
 
@@ -1461,12 +1577,12 @@ async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: Fact
  * the call then commits as it completes, inside PostgreSQL, and the lock is
  * never held while the backend waits on this process.
  */
-async function insertFactsUnderSaveLock(facts: FactRecord[], signatures: SignatureRecord[], factTypes: FactTypeMap, connection: PoolClient, roles: RoleMap, schema: string) {
+async function insertFactsUnderSaveLock(facts: FactRecord[], signatures: SignatureRecord[], factTypes: FactTypeMap, connection: PoolClient, roles: RoleMap, schema: string, epoch: number | null, token: string | null) {
     const { sql, parameters } = sqlInsertFacts(facts, signatures, roles, factTypes, schema);
     const { rows }: FactResult = await connection.query(
         'SELECT fact_id, fact_type_id, hash' +
-        ' FROM public.jinaga_insert_under_save_lock($1::integer, $2::text, $3::text, $4::text[]);',
-        [saveFactsLockKey, schema, sql, parameters]);
+        ' FROM public.jinaga_insert_under_save_lock($1::integer, $2::text, $3::text, $4::text[], $5::bigint, $6::uuid);',
+        [saveFactsLockKey, schema, sql, parameters, epoch, token]);
     return addInsertedFacts(rows, facts, emptyFactMap());
 }
 
