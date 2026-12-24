@@ -1459,6 +1459,11 @@ describe("feed log for workers polling a queue", () => {
         // by then. The probe's count of the feed shows the init costs more.
         const store = new PostgresStore(pool, "public", "named", { ...defaultTrigger });
         try {
+            // The test before this one leaves a log of this shape ready, which
+            // this store recovers and the sweep counts: a shape this process
+            // already logs is not asked to repay its cost again. Evict it, so
+            // that the trigger decides this shape from nothing.
+            await store.feedLogController.evictAll();
             const { start } = await completedQueue(store, 15000);
             const { bookmark } = await drain(fallbackStoreFor(pool), completionsFeed, start, "");
             const controller = store.feedLogController;
