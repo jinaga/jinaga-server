@@ -457,6 +457,10 @@ describe("feed log", () => {
 
     it("initializes a log on demand and evicts it when demand falls", async () => {
         const controller = logStore.feedLogController;
+        // The logs earlier tests left ready are this store's too: it
+        // recovers them, and the sweep counts them. Evict them, so that the
+        // counts below are this test's instance alone.
+        await controller.evictAll();
         controller.setDefaultMode("auto");
         // A fallback read saves what it cost (a log read is priced at
         // nothing), and an init costs 2.5 times what the probe's count of the
