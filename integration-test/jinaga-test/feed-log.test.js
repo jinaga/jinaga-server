@@ -15,7 +15,8 @@ const connectionString = process.env.JINAGA_TEST_CONNECTION ||
 
 const pool = new Pool({ connectionString, max: 20 });
 // The backends of this file's pools. Other files run beside this one and
-// wait for locks of their own, so lockWaiters counts only these.
+// wait for locks of their own, so a test that waits for lock waiters counts
+// only these.
 const filePids = new Set();
 function trackPids(p) {
     p.on('connect', client => filePids.add(client.processID));
@@ -579,11 +580,14 @@ describe("feed log", () => {
             await holder.query("SELECT pg_advisory_xact_lock($1::integer, hashtext(lower($2::text)))", [1263186513, "public"]);
             // Polls pg_locks, which announces no event, for each save to
             // queue on the lock behind the holder; lock waiters are granted
-            // in queue order, so the predecessors commit first.
+            // in queue order, so the predecessors commit first. Only this
+            // file's backends count: other files' saves queue on the same
+            // lock, and counting them could let the successors queue first.
             const waiting = async n => {
                 for (let i = 0; i < 500; i++) {
                     const { rows } = await pool.query("SELECT count(*)::integer AS n FROM pg_locks" +
-                        " WHERE locktype = 'advisory' AND NOT granted AND classid::bigint = 1263186513");
+                        " WHERE locktype = 'advisory' AND NOT granted AND classid::bigint = 1263186513" +
+                        " AND pid = ANY($1::int[])", [[...filePids]]);
                     if (rows[0].n >= n) return;
                     await new Promise(resolve => setTimeout(resolve, 10));
                 }
