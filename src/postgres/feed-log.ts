@@ -147,7 +147,9 @@ import { sqlFromFeed } from "./specification-sql";
  *   feed's labels and givens. Every other feed is always served by the
  *   fallback. An instance is logged only once all its givens are stored, so a
  *   late given cannot complete a tuple behind a bookmark (jinaga-spec#146).
- * - Purge is not reflected: a purge evicts every log.
+ * - Purge is not reflected: a purge evicts every log, in the transaction
+ *   that deletes the facts, and serves none while it runs (see {@link
+ *   PostgresFeedLog.purge}).
  *
  * ## Crash recovery
  *
@@ -282,6 +284,13 @@ export interface FeedLogController {
     sweep(): Promise<void>;
     /** Resolves when every initialization and eviction started so far has finished. */
     idle(): Promise<void>;
+    /**
+     * Stop the background work (retries of failed work, the mark's writes)
+     * and resolve once everything this log started has finished, so that
+     * the pool can be ended. The facts still pending are rerun by the next
+     * start's recovery. The store's `close` calls it.
+     */
+    close(): Promise<void>;
     /** Turn the watermark cache on or off (on by default). */
     setWatermarkCache(enabled: boolean): void;
     /**
@@ -520,6 +529,8 @@ interface LiveInstance {
     key: string;
     specification: string;
     labels: LogLabel[];
+    /** The instance's givens, in the order of its feed's givens. */
+    start: FactReference[];
     generation: number;
     state: "initializing" | "ready";
 }
@@ -586,10 +597,6 @@ const evictAfterFailures = 3;
  * fact's work: as many as a store with the log turned off for a while saves.
  */
 const recoveryLimit = 100_000;
-
-function delay(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
 
 function isFenced(error: unknown): boolean {
     return (error as any)?.code === fencedErrorCode;
@@ -658,6 +665,21 @@ export class PostgresFeedLog implements FeedLogController {
     private advancing: Promise<unknown> | null = null;
     private advanceAgain = false;
     private markTimer: NodeJS.Timeout | null = null;
+    /** Set by `close`: no background work starts, and the retry loops stop. */
+    private closed = false;
+    /** The waits between retries, which `close` ends early. */
+    private readonly pauses = new Set<() => void>();
+    /** Purges running: while any is, no log is served and none is initialized. */
+    private purges = 0;
+    /** Reads of a log in flight, which a purge waits for before it deletes. */
+    private readonly logReads = new Set<Promise<unknown>>();
+    /**
+     * Facts whose save's own log work failed, by id, with their types, until
+     * a retry commits that work. The save notified its listeners when it
+     * returned, so a log of a shape that pins one of these types may lack a
+     * tuple a woken listener reads for: those logs are not served meanwhile.
+     */
+    private readonly unsettled = new Map<number, string>();
     private lastAdvance = 0;
     private recoveryBegan = 0;
     private recoveryIds = new Set<number>();
@@ -738,6 +760,18 @@ export class PostgresFeedLog implements FeedLogController {
      */
     private startSweep(): void {
         this.lastSweep = this.now();
+        // A ready log an earlier run left, which no read has asked for since,
+        // has no state here yet. It is enrolled, so that it counts against
+        // `maxLogs` and pays its way like any other: never read since, it
+        // is among the first evicted past the budget.
+        for (const live of this.liveById.values()) {
+            if (live.state === "ready" && !this.instances.has(live.key)) {
+                this.instances.set(live.key, {
+                    key: live.key, shape: this.shapeOfText(live.specification), start: live.start,
+                    mode: "auto", status: "ready", work: null, probing: false
+                });
+            }
+        }
         const ready = [...this.instances.values()].filter(i => i.status === "ready");
         const auto = ready.filter(i => this.modeOf(i) === "auto");
         const evict = new Set(auto.filter(i => this.demand.shouldEvict(i.key)));
@@ -787,6 +821,36 @@ export class PostgresFeedLog implements FeedLogController {
         while (this.background.size > 0) {
             await Promise.allSettled([...this.background]);
         }
+    }
+
+    async close(): Promise<void> {
+        this.closed = true;
+        if (this.markTimer) {
+            clearTimeout(this.markTimer);
+            this.markTimer = null;
+        }
+        this.pauses.forEach(wake => wake());
+        await this.idle();
+    }
+
+    /**
+     * Wait between retries. The timer does not keep the process alive, and
+     * `close` ends the wait at once.
+     */
+    private pause(ms: number): Promise<void> {
+        if (this.closed) {
+            return Promise.resolve();
+        }
+        return new Promise(resolve => {
+            const wake = () => {
+                clearTimeout(timer);
+                this.pauses.delete(wake);
+                resolve();
+            };
+            const timer = setTimeout(wake, ms);
+            timer.unref();
+            this.pauses.add(wake);
+        });
     }
 
     stats(): FeedLogStats {
@@ -846,7 +910,7 @@ export class PostgresFeedLog implements FeedLogController {
                 this.considerProbe(instance);
             }
         }
-        if (instance.status === "ready" && this.modeOf(instance) !== "fallback") {
+        if (instance.status === "ready" && this.modeOf(instance) !== "fallback" && !this.heldBack(instance)) {
             const logBookmark = parseLogBookmark(bookmark);
             if (logBookmark !== null && this.watermarks.answersEmpty(instance.key, logBookmark.generation, logBookmark.position)) {
                 this.counters.logReads++;
@@ -859,7 +923,12 @@ export class PostgresFeedLog implements FeedLogController {
                 return { served: { tuples: [], bookmark } };
             }
             const began = performance.now();
-            const served = await this.readLog(instance, bookmark);
+            // Tracked from this turn, with no await since `heldBack`, so a
+            // purge that begins later waits for it.
+            const reading = this.readLog(instance, bookmark);
+            const tracked = reading.finally(() => this.logReads.delete(tracked));
+            this.logReads.add(tracked);
+            const served = await reading;
             if (served) {
                 this.counters.logReads++;
                 this.demand.recordLogRead(instance.key, performance.now() - began);
@@ -868,6 +937,23 @@ export class PostgresFeedLog implements FeedLogController {
         }
         this.counters.fallbackReads++;
         return { fallbackBookmark: isLogBookmark(bookmark) ? "" : bookmark };
+    }
+
+    /**
+     * Whether the instance's ready log is not to be served now: a purge is
+     * running, or a save's failed work that may complete a tuple of it waits
+     * to be retried. The fallback reads the facts themselves, so it is exact
+     * meanwhile, and a reader crosses back onto the log as under "Bookmarks".
+     */
+    private heldBack(instance: InstanceState): boolean {
+        if (this.purges > 0) {
+            return true;
+        }
+        if (this.unsettled.size === 0) {
+            return false;
+        }
+        const types = new Set(this.unsettled.values());
+        return instance.shape.factTypes.some(type => types.has(type));
     }
 
     /**
@@ -1090,7 +1176,7 @@ export class PostgresFeedLog implements FeedLogController {
         if (instance.work) {
             return instance.work;
         }
-        if (instance.status !== "none" || instance.shape.refusal !== null) {
+        if (instance.status !== "none" || instance.shape.refusal !== null || this.purges > 0) {
             return Promise.resolve();
         }
         instance.status = "initializing";
@@ -1254,7 +1340,7 @@ export class PostgresFeedLog implements FeedLogController {
         // from here on writes into this one.
         this.setLive({
             id: instanceId, key: instance.key, specification: instance.shape.text,
-            labels, generation, state: "initializing"
+            labels, start: instance.start, generation, state: "initializing"
         });
 
         try {
@@ -1308,7 +1394,7 @@ export class PostgresFeedLog implements FeedLogController {
             if (rowCount === 1) {
                 this.setLive({
                     id: instanceId, key: instance.key, specification: instance.shape.text,
-                    labels, generation, state: "ready"
+                    labels, start: instance.start, generation, state: "ready"
                 });
             }
             return rowCount === 1;
@@ -1381,6 +1467,75 @@ export class PostgresFeedLog implements FeedLogController {
     private evicted(evicted: Evicted): void {
         this.watermarks.invalidate(evicted.ids);
         this.dropLive(evicted.ids);
+    }
+
+    // ---- Purge ----
+
+    /**
+     * Run a purge's deletes, and evict every live log in the same
+     * transaction, so that no committed state holds a live log with a tuple
+     * of a purged fact: not after the purge, and not after a crash, whose
+     * recovery reruns only the facts above the mark and cannot see a
+     * deletion. Logs are built again from a snapshot taken after the purge.
+     *
+     * From its start until the eviction is recorded, no log is served and
+     * none is initialized (`heldBack`, `startInitialize`), and before it
+     * deletes it waits for the log reads and the initializations already
+     * running: a backfill whose snapshot came before the deletes would build
+     * a log of facts the purge removed. Saves' log work needs no waiting: it
+     * writes an instance only in the generation it noted, and an evicted one
+     * in none.
+     *
+     * This rests on the purge running in the process that keeps the logs
+     * (one process per database). A store with the log turned off evicts
+     * nothing when it purges.
+     */
+    async purge(deletes: (connection: PoolClient) => Promise<number>): Promise<number> {
+        await this.ensureStarted();
+        this.purges++;
+        try {
+            await this.quiesce();
+            const { count, evicted } = await this.host.connectionFactory.withTransaction(async connection => {
+                const count = await deletes(connection);
+                if (count === 0) {
+                    return { count, evicted: null };
+                }
+                const { rows } = await connection.query(
+                    `SELECT instance_id, specification` +
+                    ` FROM public.jinaga_feed_log_evict($1::text, NULL, NULL, '{}'::integer[])`,
+                    [this.host.schema]);
+                const evicted: Evicted = {
+                    ids: rows.map(r => r.instance_id as number),
+                    specifications: rows.map(r => r.specification as string)
+                };
+                return { count, evicted };
+            });
+            if (evicted !== null) {
+                for (const instance of this.instances.values()) {
+                    instance.status = "none";
+                }
+                this.evicted(evicted);
+                this.counters.evictions += evicted.ids.length;
+            }
+            return count;
+        }
+        finally {
+            this.purges--;
+        }
+    }
+
+    /** Wait for the log reads and the instances' work (initializations, evictions) running now. */
+    private async quiesce(): Promise<void> {
+        for (;;) {
+            const running = [
+                ...this.logReads,
+                ...[...this.instances.values()].map(i => i.work).filter((w): w is Promise<unknown> => w !== null)
+            ];
+            if (running.length === 0) {
+                return;
+            }
+            await Promise.allSettled(running);
+        }
     }
 
     // ---- Crash recovery ----
@@ -1500,14 +1655,14 @@ export class PostgresFeedLog implements FeedLogController {
             found = rows.map(r => ({ id: Number(r.fact_id), type: r.name as string, hash: r.hash as string }));
         }
         const { rows: instances } = await factory.with(connection => connection.query(
-            `SELECT instance_id, instance_key, specification, labels, generation, state` +
+            `SELECT instance_id, instance_key, specification, givens, labels, generation, state` +
             ` FROM ${s}.feed_log_instance WHERE state <> 'evicted'`));
         this.live = new Map();
         this.liveById.clear();
         for (const row of instances) {
             this.setLive({
                 id: row.instance_id, key: row.instance_key, specification: row.specification,
-                labels: row.labels, generation: row.generation, state: row.state
+                labels: row.labels, start: row.givens, generation: row.generation, state: row.state
             });
         }
         for (const fact of found) {
@@ -1566,7 +1721,7 @@ export class PostgresFeedLog implements FeedLogController {
         }
         this.recovery.lostReplies++;
         const settle = async () => {
-            for (let attempt = 0; ; attempt++) {
+            for (let attempt = 0; !this.closed; attempt++) {
                 try {
                     const found = await this.host.connectionFactory.with(connection => this.revoke(ticket, facts, connection));
                     for (const fact of found) {
@@ -1584,7 +1739,7 @@ export class PostgresFeedLog implements FeedLogController {
                 }
                 catch (error) {
                     Trace.error(error);
-                    await delay(Math.min(5000, 50 * 2 ** attempt));
+                    await this.pause(Math.min(5000, 50 * 2 ** attempt));
                 }
             }
         };
@@ -1646,7 +1801,7 @@ export class PostgresFeedLog implements FeedLogController {
             this.advanceAgain = true;
             return;
         }
-        if (this.markTimer || !Number.isFinite(this.markIntervalMs)) {
+        if (this.closed || this.markTimer || !Number.isFinite(this.markIntervalMs)) {
             return;
         }
         const wait = this.lastAdvance + this.markIntervalMs - this.now();
@@ -1704,6 +1859,7 @@ export class PostgresFeedLog implements FeedLogController {
             Trace.error(error);
             for (const fact of facts) {
                 this.rerun.add(fact.id);
+                this.unsettled.set(fact.id, fact.type);
             }
             this.scheduleDrain();
         }
@@ -1714,7 +1870,7 @@ export class PostgresFeedLog implements FeedLogController {
 
     /** Run the pending facts in `rerun` in batches, in fact-id order, until none is left. */
     private scheduleDrain(): void {
-        if (this.draining || this.rerun.size === 0) {
+        if (this.closed || this.draining || this.rerun.size === 0) {
             return;
         }
         this.draining = this.trackBackground(this.drain().finally(() => {
@@ -1725,7 +1881,7 @@ export class PostgresFeedLog implements FeedLogController {
 
     private async drain(): Promise<void> {
         let failures = 0;
-        while (this.rerun.size > 0) {
+        while (!this.closed && this.rerun.size > 0) {
             const batch = [...this.rerun].sort((a, b) => a - b).slice(0, rerunBatch)
                 .map(id => this.pending.get(id))
                 .filter((f): f is LoggedFact => f !== undefined);
@@ -1739,6 +1895,7 @@ export class PostgresFeedLog implements FeedLogController {
                 for (const fact of batch) {
                     this.pending.delete(fact.id);
                     this.rerun.delete(fact.id);
+                    this.unsettled.delete(fact.id);
                 }
                 failures = 0;
                 this.checkRecovered();
@@ -1755,7 +1912,7 @@ export class PostgresFeedLog implements FeedLogController {
                     await this.evictWhere({ factTypes: [...new Set(batch.map(f => f.type))] }, this.host.connectionFactory)
                         .catch(e => Trace.error(e));
                 }
-                await delay(Math.min(5000, 50 * 2 ** (failures - 1)));
+                await this.pause(Math.min(5000, 50 * 2 ** (failures - 1)));
             }
         }
     }

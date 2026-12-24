@@ -415,8 +415,12 @@ export class PostgresStore implements Storage {
         return this.feedLog;
     }
 
-    close() {
-        return Promise.resolve();
+    /**
+     * Stop the feed log's background work, and resolve once it has finished,
+     * so that the pool this store was given can be ended after it.
+     */
+    close(): Promise<void> {
+        return this.feedLog ? this.feedLog.close() : Promise.resolve();
     }
 
     /**
@@ -1124,7 +1128,7 @@ export class PostgresStore implements Storage {
             conditionsByGivenType.set(givenType, group);
         }
 
-        let count = 0;
+        const commands: { sql: string, parameters: (string | number)[] }[] = [];
         for (const specifications of conditionsByGivenType.values()) {
             let factTypes = this.factTypeMap;
             let roleMap = this.roleMap;
@@ -1134,21 +1138,21 @@ export class PostgresStore implements Storage {
             }
 
             const purgeCommand = purgeSqlFromSpecifications(specifications, factTypes, roleMap, this.schema);
-            if (!purgeCommand) {
-                continue;
+            if (purgeCommand) {
+                commands.push(purgeCommand);
             }
-
-            const { sql, parameters } = purgeCommand;
-            var result = await this.connectionFactory.with(async (connection) => {
-                return await connection.query(sql, parameters);
-            });
-            count += result.rowCount || 0;
         }
-        if (this.feedLog && count > 0) {
-            // A log holds tuples of facts, and does not follow a purge.
-            await this.feedLog.evictAll();
+        if (commands.length === 0) {
+            return 0;
         }
-        return count;
+        return await this.deleteForPurge(async connection => {
+            let count = 0;
+            for (const { sql, parameters } of commands) {
+                const result = await connection.query(sql, parameters);
+                count += result.rowCount || 0;
+            }
+            return count;
+        });
     }
 
     async purgeDescendants(purgeRoot: FactReference, triggers: FactReference[]): Promise<number> {
@@ -1165,13 +1169,22 @@ export class PostgresStore implements Storage {
 
         const purgeCommand: string = purgeDescendantsSql(triggers.length, this.schema);
 
-        var result = await this.connectionFactory.with(async (connection) => {
-            return await connection.query(purgeCommand, parameters);
+        return await this.deleteForPurge(async connection => {
+            const result = await connection.query(purgeCommand, parameters);
+            return result.rowCount || 0;
         });
-        if (this.feedLog && (result.rowCount || 0) > 0) {
-            await this.feedLog.evictAll();
+    }
+
+    /**
+     * Run a purge's deletes. A log holds tuples of facts and does not follow
+     * a purge, so a store that keeps logs runs them through the log, which
+     * evicts every log in the same transaction (`PostgresFeedLog.purge`).
+     */
+    private async deleteForPurge(deletes: (connection: PoolClient) => Promise<number>): Promise<number> {
+        if (this.feedLog) {
+            return await this.feedLog.purge(deletes);
         }
-        return result.rowCount || 0;
+        return await this.connectionFactory.with(deletes);
     }
 
     async loadBookmark(feed: string): Promise<string> {

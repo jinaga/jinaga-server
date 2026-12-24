@@ -145,7 +145,7 @@ function sorted(xs) {
 // A store on its own pool. `intercept(sql, params, send)` may answer a
 // statement itself (hold it, fail it, or send it and change the answer);
 // returning undefined sends it as is. `crash()` abandons the store.
-function openStore({ log = true, intercept = null } = {}) {
+function openStore({ log = true, intercept = null, trigger = thresholds } = {}) {
     const real = newPool({ connectionString, max: 10 });
     const state = { dead: false, intercept, pids: new Set() };
     const never = () => new Promise(() => undefined);
@@ -183,7 +183,7 @@ function openStore({ log = true, intercept = null } = {}) {
             };
         }
     };
-    const store = new PostgresStore(wrapper, schema, "named", log ? thresholds : null);
+    const store = new PostgresStore(wrapper, schema, "named", log ? trigger : null);
     const controller = store.feedLogController;
     return {
         store,
@@ -811,6 +811,195 @@ describe("feed log crash recovery", () => {
         expect(page.tuples).toEqual([]);
         expect(page.bookmark).toBe(reader.bookmark);
         expect(b.log.stats().logReads).toBe(1);
+    });
+});
+
+// The feed log beside a purge, a failed save's retry, a restart's budget of
+// logs, and a store that closes.
+describe("feed log upkeep", () => {
+    const purgeCall = sql => sql.includes("purge_root");
+
+    // Whether the fact is still in the database. A purge's deletes announce
+    // no event, so a test waiting for them polls this.
+    async function stored(fact) {
+        return (await factId(fact)) !== null;
+    }
+
+    it("serves no tuple of a purged fact once the purge has committed, while other log work is held", async () => {
+        const held = hold();
+        let failed = false;
+        const a = open({
+            intercept: (sql, params, send) => {
+                if (appendCall(sql) && a.target && tuplesOf(params).includes(a.target)) {
+                    if (!failed) {
+                        failed = true;
+                        return Promise.reject(new Error("injected append failure"));
+                    }
+                    return held.answer(send);
+                }
+                return undefined;
+            }
+        });
+        await a.store.ready();
+        const { site, start } = await newSite(a.store);
+        const kept = new Post(site, "kept");
+        const purged = new Post(site, "purged");
+        await a.store.save(envelopes(kept));
+        await a.store.save(envelopes(purged));
+        expect(await a.log.force(postFeed, start, "log")).toBe(true);
+        expect(sorted((await drain(a.store, postFeed, start, "")).delivered)).toEqual(sorted([hashOf(kept), hashOf(purged)]));
+
+        // Log work of another site's item, whose save's append fails and
+        // whose retry is held: background work a purge must not wait behind.
+        const other = await newSite(a.store);
+        expect(await a.log.force(itemFeed, other.start, "log")).toBe(true);
+        const item = new Item(other.site, "held");
+        a.target = hashOf(item);
+        await a.store.save(envelopes(item));
+        await held.reached;
+
+        // Purge every descendant of the site but the kept post.
+        const purging = a.store.purgeDescendants(dehydrateReference(site), [dehydrateReference(kept)]);
+        let done = false;
+        purging.then(() => done = true, () => done = true);
+        for (let polls = 0; !done && await stored(purged); polls++) {
+            if (polls > 100000) {
+                throw new Error("The purge never deleted the post.");
+            }
+        }
+        expect(await stored(purged)).toBe(false);
+
+        const delivered = (await drain(a.store, postFeed, start, "")).delivered;
+        expect(delivered).not.toContain(hashOf(purged));
+        expect(delivered).toEqual([hashOf(kept)]);
+
+        held.release();
+        await purging;
+        await a.log.idle();
+    });
+
+    it("leaves no ready log holding a purged tuple when the process crashes during the purge", async () => {
+        const held = hold();
+        const a = open({
+            intercept: (sql, params, send) => evictCall(sql) && a.purging ? held.answer(send) : undefined
+        });
+        await a.store.ready();
+        const { site, start } = await newSite(a.store);
+        const kept = new Post(site, "kept");
+        await a.store.save(envelopes(kept));
+        await a.store.save(envelopes(new Post(site, "purged")));
+        expect(await a.log.force(postFeed, start, "log")).toBe(true);
+        await a.log.idle();
+
+        a.purging = true;
+        a.store.purgeDescendants(dehydrateReference(site), [dehydrateReference(kept)]).catch(() => undefined);
+        await held.reached;
+        await a.crash();
+
+        const b = open();
+        await b.store.ready();
+        await b.log.idle();
+        const log = await logRows(postFeed, start);
+        if (log.state === "ready") {
+            expect(sorted(log.served)).toEqual(await feedResults(postFeed, start));
+        }
+        expect(sorted((await drain(b.store, postFeed, start, "")).delivered)).toEqual(await feedResults(postFeed, start));
+    });
+
+    it("serves a reader woken by a save the tuple the save completes, while its failed append waits to be retried", async () => {
+        const held = hold();
+        let failed = false;
+        const a = open({
+            intercept: (sql, params, send) => {
+                if (appendCall(sql) && a.target && tuplesOf(params).includes(a.target)) {
+                    if (!failed) {
+                        failed = true;
+                        return Promise.reject(new Error("injected append failure"));
+                    }
+                    return held.answer(send);
+                }
+                return undefined;
+            }
+        });
+        await a.store.ready();
+        const { site, start } = await newSite(a.store);
+        await a.store.save(envelopes(new Post(site, "before")));
+        expect(await a.log.force(postFeed, start, "log")).toBe(true);
+        const reader = await drain(a.store, postFeed, start, "");
+        expect(reader.bookmark).toMatch(/^L/);
+
+        // The save returns, and its listeners are notified, with its append
+        // failed and the retry not yet committed.
+        const post = new Post(site, "after");
+        a.target = hashOf(post);
+        await a.store.save(envelopes(post));
+        await held.reached;
+
+        // A listener woken by the save reads from its bookmark.
+        const woken = await drain(a.store, postFeed, start, reader.bookmark);
+        expect(woken.delivered).toContain(hashOf(post));
+
+        held.release();
+        await a.log.idle();
+        await expectExact(postFeed, start);
+        const caughtUp = await drain(a.store, postFeed, start, woken.bookmark);
+        expect(caughtUp.bookmark).toMatch(/^L/);
+    });
+
+    it("counts the ready logs an earlier run left against maxLogs, read or not", async () => {
+        const a = open();
+        await a.store.ready();
+        const starts = [];
+        for (let i = 0; i < 3; i++) {
+            const { site, start } = await newSite(a.store);
+            await a.store.save(envelopes(new Post(site, `post-${i}`)));
+            expect(await a.log.force(postFeed, start, "log")).toBe(true);
+            starts.push(start);
+        }
+        const { start: unlogged } = await newSite(a.store);
+        await a.log.idle();
+        await a.crash();
+
+        const b = open({ trigger: { ...thresholds, maxLogs: 1 } });
+        await b.store.ready();
+        // A read of an instance with no log runs the sweep.
+        await b.store.feed(postFeed, unlogged, "");
+        await b.log.idle();
+
+        const states = await Promise.all(starts.map(async start => (await instanceRow(postFeed, start)).state));
+        expect(states.filter(state => state === "ready").length).toBeLessThanOrEqual(1);
+        // Each one evicted is served exactly by the fallback.
+        for (const start of starts) {
+            expect(sorted((await drain(b.store, postFeed, start, "")).delivered)).toEqual(await feedResults(postFeed, start));
+        }
+    });
+
+    it("stops retrying a failed save's log work when the store closes", async () => {
+        let retriedAfterClose;
+        const retried = new Promise(resolve => retriedAfterClose = resolve);
+        const a = open({
+            intercept: (sql) => {
+                if (a.armed && appendCall(sql)) {
+                    if (a.closed) {
+                        retriedAfterClose("retried after close");
+                    }
+                    return Promise.reject(new Error("injected append failure"));
+                }
+                return undefined;
+            }
+        });
+        await a.store.ready();
+        const { site, start } = await newSite(a.store);
+        expect(await a.log.force(postFeed, start, "log")).toBe(true);
+
+        a.armed = true;
+        await a.store.save(envelopes(new Post(site, "failing")));
+        await a.store.close();
+        a.closed = true;
+
+        // Closed, the log has no work left: it does not try again.
+        const outcome = await Promise.race([a.log.idle().then(() => "idle"), retried]);
+        expect(outcome).toBe("idle");
     });
 });
 
