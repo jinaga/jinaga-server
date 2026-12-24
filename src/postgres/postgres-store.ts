@@ -251,9 +251,15 @@ export function chooseNewestFirst(newestFirst: { sql: string; bound: number } | 
  * (measured with `random_page_cost` 4). The order is written for index probes
  * from a few rows, so its transaction allows nested loops only and no JIT.
  * `set_config(..., true)` is `SET LOCAL`: it ends with the transaction.
+ *
+ * `jit` exists only from PostgreSQL 11, and setting a parameter the server
+ * does not have is an error, which would fail every caught-up read on
+ * PostgreSQL 10. So `jit` is set through `pg_settings`: where the server has
+ * no such parameter the subquery finds no row and sets nothing.
  */
 export const NEWEST_FIRST_SETTINGS =
-    "SELECT set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true), set_config('jit', 'off', true)";
+    "SELECT set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true), " +
+    "(SELECT set_config(name, 'off', true) FROM pg_settings WHERE name = 'jit')";
 
 /**
  * The first key of the advisory lock that serializes the saves which insert
