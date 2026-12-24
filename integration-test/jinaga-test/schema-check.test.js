@@ -196,6 +196,27 @@ describe("the server's check of its database", () => {
             expect(message).toContain('drop the feed log tables');
         });
 
+        it("refuses to start when the instance key's unique index is partial", async () => {
+            // An initialization inserts with ON CONFLICT (instance_key), which
+            // has no predicate, so PostgreSQL cannot infer a partial index as
+            // its arbiter and the insert fails.
+            const connectionString = await scratchDatabase(
+                'DROP INDEX public.ux_feed_log_instance_key; ' +
+                'CREATE UNIQUE INDEX ux_feed_log_instance_key ON public.feed_log_instance (instance_key) WHERE generation > 0');
+
+            const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
+            expect(message).toContain('The feed log table public.feed_log_instance has no index ux_feed_log_instance_key');
+        });
+
+        it("refuses to start without USAGE on the sequence behind the instance id", async () => {
+            const connectionString = await scratchDatabase(
+                `REVOKE ALL ON SEQUENCE public.feed_log_instance_instance_id_seq FROM PUBLIC, ${appUser}`);
+
+            const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
+            expect(message).toContain(`The role ${appUser} lacks USAGE on the sequence public.feed_log_instance_instance_id_seq`);
+            expect(message).toContain('grant.sql');
+        });
+
         it("fails the first save without the privileges the log uses", async () => {
             const connectionString = await scratchDatabase(
                 `REVOKE UPDATE, DELETE ON public.feed_log_tuple FROM ${appUser}`);

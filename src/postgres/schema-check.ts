@@ -15,10 +15,18 @@ type RequiredFunction = {
  * that turns a duplicate into an error), by the name `setup.sql` gives it and
  * the columns it covers. It is found by its columns, so a copy of the table
  * whose indexes PostgreSQL named for itself (`CREATE TABLE … LIKE`) passes.
+ *
+ * Every one must be valid: an index a failed `CREATE INDEX CONCURRENTLY`
+ * left behind neither enforces the key nor arbitrates a conflict. An
+ * `arbiter` is the target of an `ON CONFLICT (columns)` that names no
+ * predicate, which PostgreSQL infers only from an index that is not partial
+ * and not deferrable. The others may be partial (`setup.sql` makes the
+ * tuple's position index partial on purpose).
  */
 type RequiredIndex = {
     name: string,
-    columns: string[]
+    columns: string[],
+    arbiter: boolean
 };
 
 /**
@@ -57,28 +65,29 @@ const feedLogTables: RequiredTable[] = [
         name: "feed_log_instance",
         columns: ["instance_id", "instance_key", "shape_key", "specification", "givens", "labels",
             "fact_types", "generation", "state", "watermark"],
-        indexes: [{ name: "ux_feed_log_instance_key", columns: ["instance_key"] }],
+        indexes: [{ name: "ux_feed_log_instance_key", columns: ["instance_key"], arbiter: true }],
         privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]
     },
     {
         name: "feed_log_tuple",
         columns: ["instance_id", "generation", "position", "hashes", "fact_bookmark", "removed"],
         indexes: [
-            { name: "ux_feed_log_tuple", columns: ["instance_id", "hashes"] },
-            { name: "ux_feed_log_tuple_position", columns: ["instance_id", "position"] }
+            { name: "ux_feed_log_tuple", columns: ["instance_id", "hashes"], arbiter: true },
+            { name: "ux_feed_log_tuple_position", columns: ["instance_id", "position"], arbiter: false }
         ],
         privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"]
     },
     {
         name: "feed_log_mark",
         columns: ["id", "high", "epoch"],
-        indexes: [{ name: "feed_log_mark_pkey", columns: ["id"] }],
+        indexes: [{ name: "feed_log_mark_pkey", columns: ["id"], arbiter: true }],
         privileges: ["SELECT", "INSERT", "UPDATE"]
     },
     {
         name: "feed_log_revoked",
         columns: ["token"],
-        indexes: [{ name: "feed_log_revoked_pkey", columns: ["token"] }],
+        // Its insert is ON CONFLICT DO NOTHING, with no target.
+        indexes: [{ name: "feed_log_revoked_pkey", columns: ["token"], arbiter: false }],
         privileges: ["SELECT", "INSERT", "DELETE"]
     }
 ];
@@ -151,10 +160,11 @@ async function tableErrors(connection: PoolClient, schema: string, table: Requir
     }
     for (const index of table.indexes) {
         const { rows: [{ found }] } = await connection.query(
-            `SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = $1::regclass AND i.indisunique` +
+            `SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = $1::regclass AND i.indisunique AND i.indisvalid` +
+            ` AND (NOT $3 OR (i.indpred IS NULL AND i.indimmediate))` +
             ` AND array(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS k (attnum, ord)` +
             `   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum ORDER BY k.ord) = $2::text[]) AS found`,
-            [qualified, index.columns]);
+            [qualified, index.columns, index.arbiter]);
         if (!found) {
             errors.push(`The feed log table ${qualified} has no index ${index.name}.`);
         }
@@ -164,6 +174,23 @@ async function tableErrors(connection: PoolClient, schema: string, table: Requir
         [qualified, table.privileges]);
     if (denied.length > 0) {
         errors.push(`The role ${await currentUser(connection)} lacks ${denied.join(", ")} on the feed log table ${qualified}.`);
+    }
+    // An insert that leaves a serial column to its default calls nextval on
+    // the sequence the default reads, which needs USAGE on that sequence as
+    // well as INSERT on the table. Found through the default's dependency,
+    // so a copy whose default reads a sequence of its own is checked against
+    // that one. (An identity column's sequence needs no privilege.)
+    const { rows: sequences } = await connection.query(
+        `SELECT DISTINCT n.nspname || '.' || c.relname AS name, has_sequence_privilege(d.refobjid, 'USAGE') AS usable` +
+        ` FROM pg_attrdef ad` +
+        ` JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = ad.oid AND d.refclassid = 'pg_class'::regclass` +
+        ` JOIN pg_class c ON c.oid = d.refobjid AND c.relkind = 'S'` +
+        ` JOIN pg_namespace n ON n.oid = c.relnamespace` +
+        ` WHERE ad.adrelid = $1::regclass`,
+        [qualified]);
+    for (const sequence of sequences.filter(s => !s.usable)) {
+        errors.push(`The role ${await currentUser(connection)} lacks USAGE on the sequence ${sequence.name}, ` +
+            `which the feed log table ${qualified} takes its ids from.`);
     }
     return errors;
 }
