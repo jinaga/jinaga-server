@@ -173,7 +173,16 @@ an existing database before a new version of this server uses it. The
 schema of a release can add objects the server needs: saves call
 `public.jinaga_insert_under_save_lock`, which takes the save lock and inserts
 the facts in one call, and fail against a database that lacks it. A store on
-a schema other than `public` calls the same function in `public`.
+a schema other than `public` calls the same function in `public`. A server
+with `feedLog.enabled` also calls `public.jinaga_feed_log_append`, `_remove`
+and `_evict`, which write a feed log in one call each.
+
+The feed log assumes one serving process per database. A server with
+`feedLog.enabled` bumps an epoch in `feed_log_mark` when it starts, and
+`jinaga_insert_under_save_lock` refuses a save made under an older epoch, so
+two such processes on one database keep refusing each other's saves. The
+fence applies only to servers with `feedLog.enabled`: a server without it
+passes no epoch, and its saves are never refused.
 
 The server checks for what it needs before it serves. Await `ready()` on the
 instance `JinagaServer.create` returns before you start listening:
@@ -188,9 +197,11 @@ server.listen(port);
 `ready()` reads the catalog as the server's own role and changes nothing. It
 rejects with one error that names what is missing: a function `setup.sql`
 creates that does not exist, or one the server's role may not `EXECUTE`
-(`grant.sql` grants it). The fix is the same in each case: run `upgrade.sh`,
-or `setup.sql` as the database owner and then `grant.sql`. A server that does
-not await `ready()` fails its first save with the same error.
+(`grant.sql` grants it); and, with `feedLog.enabled`, a feed log table that is
+missing, lacks a privilege, or has the shape of an earlier version. The fix is
+the same in each case: run `upgrade.sh`, or `setup.sql` as the database owner
+and then `grant.sql`. A server that does not await `ready()` fails its first
+save with the same error.
 
 ## Migrating from version 2
 

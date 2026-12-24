@@ -71,6 +71,11 @@ function recordingPool(existing: FactRecord[], inserted: FactRecord[]) {
                 // The store's check that the save function is installed.
                 return { rows: [{ present: true, returns: true, executable: true }] };
             }
+            if (/to_regclass/.test(sql)) {
+                // The check for the feed log's mark, which a store with no
+                // feed log needs only when the table exists. Here it does not.
+                return { rows: [{ present: false }] };
+            }
             if (/FROM public\.fact_type WHERE name=ANY/.test(sql)) {
                 const names: string[] = parameters[0];
                 return { rows: names.map(name => ({ name, fact_type_id: factTypeIds.get(name) })) };
@@ -208,6 +213,10 @@ async function parameterCounts(size: number) {
             if (/to_regprocedure/.test(sql)) {
                 return { rows: [{ present: true, returns: true, executable: true }] };
             }
+            if (/to_regclass/.test(sql)) {
+                // No feed log mark table, as in recordingPool.
+                return { rows: [{ present: false }] };
+            }
             if (/^INSERT INTO public\.fact_type/.test(sql)) {
                 return { rows: Array.from(typeIds, ([name, fact_type_id]) => ({ name, fact_type_id })) };
             }
@@ -229,7 +238,7 @@ async function parameterCounts(size: number) {
     const saved = await new PostgresStore(pool, "public").save(envelopes);
     expect(saved).toHaveLength(size + 1);
     return statements
-        .filter(s => !/to_regprocedure|current_user/.test(s.sql))
+        .filter(s => !/to_regprocedure|to_regclass|current_user/.test(s.sql))
         .map(s => `${s.sql.split(/\s+/).slice(0, 4).join(" ")}: ${s.parameters.length}`);
 }
 
