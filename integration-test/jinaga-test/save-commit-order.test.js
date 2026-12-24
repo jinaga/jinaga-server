@@ -32,6 +32,11 @@ const connectionString = `postgresql://dev:devpw@${host}:5432/integrationtest`;
 const pool = new Pool({
     connectionString
 });
+// The backends of this file's pool. Other files run beside this one and save
+// to the same schema, so their saves wait for the same lock; a wait for this
+// file's saves counts only these.
+const filePids = new Set();
+pool.on('connect', client => filePids.add(client.processID));
 
 // Every held save is released and awaited after each test, so that a failing
 // assertion cannot strand an open transaction and its pooled client.
@@ -192,14 +197,16 @@ function within(promise, ms) {
     ]).finally(() => clearTimeout(timer));
 }
 
-// The number of backends waiting for an advisory lock. `PostgresStore.save`
-// holds the only advisory lock this codebase takes, so on a build without it
-// this is always zero and the wait below can only end by the save finishing.
+// The number of this file's backends waiting for an advisory lock.
+// `PostgresStore.save` holds the only advisory lock this codebase takes, so on
+// a build without it this is always zero and the wait below can only end by
+// the save finishing. Another file's save waiting for the lock is not this
+// file's save parked on it, so only this file's backends count.
 async function advisoryWaiters() {
     const { rows } = await pool.query(
         `SELECT count(*)::int AS waiting
          FROM pg_locks
-         WHERE locktype = 'advisory' AND NOT granted`);
+         WHERE locktype = 'advisory' AND NOT granted AND pid = ANY($1::int[])`, [[...filePids]]);
     return rows[0].waiting;
 }
 
