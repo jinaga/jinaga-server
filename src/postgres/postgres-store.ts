@@ -5,7 +5,6 @@ import {
     FactFeed,
     FactRecord,
     FactReference,
-    factReferenceEquals,
     FactSignature,
     FactTuple,
     ExistentialCondition,
@@ -398,8 +397,7 @@ export class PostgresStore implements Storage {
      */
     async save(envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
         if (envelopes.length > 0) {
-            const facts = envelopes.map(e => e.fact).filter((value, index, self) =>
-                 self.findIndex(factReferenceEquals(value)) === index);
+            const facts = distinctFacts(envelopes.map(e => e.fact));
             if (facts.some(f => !f.hash || !f.type)) {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
@@ -439,16 +437,11 @@ export class PostgresStore implements Storage {
             const roles = await storeRoles(newFacts, factTypes, deepCopyRoleMap(this.roleMap), connection, this.schema);
 
             // For each new fact, find all of the signatures that were provided.
-            const newEnvelopes = newFacts.map(fact => {
-                const predicate = factReferenceEquals(fact);
-                const signatures = envelopes
-                    .filter(envelope => predicate(envelope.fact))
-                    .flatMap(envelope => envelope.signatures);
-                return {
-                    fact,
-                    signatures
-                };
-            });
+            const signaturesByFact = signaturesOf(envelopes);
+            const newEnvelopes = newFacts.map(fact => ({
+                fact,
+                signatures: signaturesByFact.get(factKey(fact)) ?? []
+            }));
             const publicKeys = await storePublicKeys(newEnvelopes, connection, this.schema);
             const signatures = newEnvelopes.flatMap(envelope => envelope.signatures.map(signature => ({
                 fact: envelope.fact,
@@ -547,8 +540,7 @@ export class PostgresStore implements Storage {
      * map is copied with `deepCopyRoleMap`.
      */
     async readAsIfSaved(staged: FactEnvelope[], start: FactReference[], specification: Specification): Promise<ProjectedResult[]> {
-        const facts = staged.map(e => e.fact).filter((value, index, self) =>
-            self.findIndex(factReferenceEquals(value)) === index);
+        const facts = distinctFacts(staged.map(e => e.fact));
         if (facts.some(f => !f.hash || !f.type)) {
             throw new Error('Attempted to stage a fact with no hash or type.');
         }
@@ -1330,8 +1322,49 @@ async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, co
     }
 }
 
+/**
+ * A key that two references share exactly when `factReferenceEquals` holds
+ * between them. JSON keeps it unambiguous whatever characters the type or the
+ * hash holds.
+ */
 function factKey(reference: FactReference): string {
-    return `${reference.type}:${reference.hash}`;
+    return JSON.stringify([reference.hash, reference.type]);
+}
+
+/**
+ * The facts with each reference's repeats removed, keeping the first
+ * occurrence, in the order given. A save can carry tens of thousands of facts,
+ * so this is one pass over a set rather than a search of the batch per fact.
+ */
+function distinctFacts(facts: FactRecord[]): FactRecord[] {
+    const seen = new Set<string>();
+    return facts.filter(fact => {
+        const key = factKey(fact);
+        if (seen.has(key)) {
+            return false;
+        }
+        seen.add(key);
+        return true;
+    });
+}
+
+/**
+ * The signatures each fact of a batch carries, by `factKey`: those of every
+ * envelope of that fact, in the order the envelopes were given.
+ */
+function signaturesOf(envelopes: FactEnvelope[]): Map<string, FactSignature[]> {
+    const signatures = new Map<string, FactSignature[]>();
+    for (const envelope of envelopes) {
+        const key = factKey(envelope.fact);
+        const existing = signatures.get(key);
+        if (existing) {
+            existing.push(...envelope.signatures);
+        }
+        else {
+            signatures.set(key, [...envelope.signatures]);
+        }
+    }
+    return signatures;
 }
 
 /**
@@ -1631,9 +1664,10 @@ function sqlInsertSignatures(signatures: SignatureRecord[], factTypes: FactTypeM
 }
 
 function ancestorRecords(facts: FactRecord[]): { fact: FactReference, ancestor: FactReference }[] {
+    const recursivePredecessors = ancestorsWithin(facts);
     return facts.flatMap(fact => {
         const factReference: FactReference = { hash: fact.hash, type: fact.type };
-        const ancestorReferences: FactReference[] = recursivePredecessors(factReference, facts);
+        const ancestorReferences: FactReference[] = recursivePredecessors(factReference);
         return ancestorReferences.map(ancestor => (
             {
                 fact: factReference,
@@ -1643,22 +1677,44 @@ function ancestorRecords(facts: FactRecord[]): { fact: FactReference, ancestor: 
     });
 }
 
-function recursivePredecessors(factReference: FactReference, facts: FactRecord[]): FactReference[] {
-    return facts
-        .filter(f => f.hash === factReference.hash && f.type === factReference.type)
-        .flatMap(fact => {
-            const predecessorReferences = Object.keys(fact.predecessors).flatMap(role => {
-                const predecessors = fact.predecessors[role];
-                if (Array.isArray(predecessors)) {
-                    return predecessors;
-                }
-                else {
-                    return [predecessors];
-                }
-            });
-            const ancestorReferences = predecessorReferences.flatMap(predecessor => recursivePredecessors(predecessor, facts));
+/**
+ * The ancestors of a reference that a batch reaches: the predecessors of each
+ * fact of the batch with that reference, each followed by its own ancestors
+ * within the batch, repeats included. The batch is indexed once and each
+ * reference's ancestors are computed once, so the cost is the size of the
+ * output rather than a scan of the batch per reference.
+ *
+ * The lists this returns are shared between calls. Callers must not mutate
+ * them.
+ */
+function ancestorsWithin(facts: FactRecord[]): (factReference: FactReference) => FactReference[] {
+    const factsByKey = new Map<string, FactRecord[]>();
+    for (const fact of facts) {
+        const key = factKey(fact);
+        const existing = factsByKey.get(key);
+        if (existing) {
+            existing.push(fact);
+        }
+        else {
+            factsByKey.set(key, [fact]);
+        }
+    }
+    const ancestorsByKey = new Map<string, FactReference[]>();
+    const recursivePredecessors = (factReference: FactReference): FactReference[] => {
+        const key = factKey(factReference);
+        const known = ancestorsByKey.get(key);
+        if (known) {
+            return known;
+        }
+        const ancestors = (factsByKey.get(key) ?? []).flatMap(fact => {
+            const predecessorReferences = predecessorsOf(fact);
+            const ancestorReferences = predecessorReferences.flatMap(recursivePredecessors);
             return [...predecessorReferences, ...ancestorReferences];
         });
+        ancestorsByKey.set(key, ancestors);
+        return ancestors;
+    };
+    return recursivePredecessors;
 }
 
 async function storePublicKeys(envelopes: FactEnvelope[], connection: PoolClient, schema: string) {
