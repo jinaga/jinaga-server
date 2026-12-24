@@ -52,6 +52,7 @@ import {
 } from "./maps";
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
+import { checkSchema } from "./schema-check";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
 
 interface PostgresFactRecord extends FactRecord {
@@ -308,6 +309,7 @@ export class PostgresStore implements Storage {
     private factTypeMap: FactTypeMap = emptyFactTypeMap();
     private roleMap: RoleMap = emptyRoleMap();
     private idOrderValidatedPromise: Promise<boolean> | null = null;
+    private readyPromise: Promise<void> | null = null;
 
     private readonly feedStatements: FeedStatementMode;
 
@@ -334,14 +336,37 @@ export class PostgresStore implements Storage {
     close() {
         return Promise.resolve();
     }
+
+    /**
+     * Resolves once the database holds what this store's statements need, and
+     * rejects with one error naming what it lacks and how to supply it
+     * (`schema-check.ts`): the save function `setup.sql` creates, which this
+     * store's role must be able to EXECUTE.
+     *
+     * A host awaits it before it accepts traffic (`JinagaServerInstance.ready`).
+     * Saves await it as well, so a host that does not still gets this error
+     * from its first one rather than PostgreSQL's own. An answer that the
+     * database is ready is kept; a failure is not, so a database set up after
+     * the server started is used without a restart.
+     */
+    ready(): Promise<void> {
+        if (this.readyPromise === null) {
+            this.readyPromise = this.connectionFactory
+                .with(connection => checkSchema(connection))
+                .catch(reason => {
+                    this.readyPromise = null;
+                    throw reason;
+                });
+        }
+        return this.readyPromise;
+    }
     
     /**
      * Save facts, assigning their ids in commit order.
      *
-     * The transaction takes the save lock immediately before it inserts the
-     * facts, so the saves that assign fact ids run one at a time. The lock is
-     * transaction-scoped: a commit or a rollback releases it, and a save that
-     * fails cannot strand the next one.
+     * The insert takes the save lock first, so the saves that assign fact ids
+     * run one at a time. The lock is transaction-scoped: a commit or a
+     * rollback releases it, and a save that fails cannot strand the next one.
      *
      * This is what lets a feed bookmark mean "every tuple up to here". A
      * bookmark is a position in `fact_id` order, so a fact whose id is lower
@@ -349,16 +374,27 @@ export class PostgresStore implements Storage {
      * that reader. Serializing the saves keeps that state from forming.
      *
      * Only the insert needs that guarantee. Resolving fact types, looking up
-     * which facts already exist, and resolving roles assign no fact id, so
-     * they run before the lock is taken, and a save whose facts all exist
-     * already returns without taking it at all.
+     * which facts already exist, resolving roles and storing public keys
+     * assign no fact id, so they run before the lock is taken, each statement
+     * committing on its own, and a save whose facts all exist already returns
+     * without taking it at all. What they store names a type, a role or a
+     * key, which a later save would store the same, so one that commits for a
+     * save that then fails leaves nothing a reader can see.
      *
-     * Because the existence check no longer runs under the lock, a concurrent
+     * The lock, the insert of the facts, their edges, ancestors and
+     * signatures, and the commit are one call, sent in one message and run as
+     * one transaction (`insertFactsUnderSaveLock`). The lock is therefore held
+     * only while PostgreSQL works, never while the backend waits for this
+     * process to send its next statement. A save that held it across round
+     * trips held it for as long as this process's event loop took to turn,
+     * and every other save waited that long.
+     *
+     * Because the existence check does not run under the lock, a concurrent
      * save can insert a fact this one has just found absent. The insert then
-     * violates `ux_fact`, and `ConnectionFactory` retries the whole
-     * transaction on a unique violation; the next attempt's existence check
-     * finds the fact and inserts nothing. That is the same race this save
-     * path ran before the lock existed, and the same mechanism answers it.
+     * violates `ux_fact`, and `ConnectionFactory` retries the whole save on a
+     * unique violation; the next attempt's existence check finds the fact and
+     * inserts nothing. That is the same race this save path ran before the
+     * lock existed, and the same mechanism answers it.
      */
     async save(envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
         if (envelopes.length > 0) {
@@ -367,73 +403,71 @@ export class PostgresStore implements Storage {
             if (facts.some(f => !f.hash || !f.type)) {
                 throw new Error('Attempted to save a fact with no hash or type.');
             }
-            const { newEnvelopes, factTypes, roles } : {
-                newEnvelopes: FactEnvelope[];
-                factTypes: FactTypeMap;
-                roles: RoleMap;
-            } = await this.connectionFactory.withTransaction(async (connection) => {
-                const factTypes = await storeFactTypes(facts, this.factTypeMap, connection, this.schema);
-                const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
-                const newFacts = sortByPredecessor(
-                    facts.filter(f => !hasFact(existingFacts, f.hash, ensureGetFactTypeId(factTypes, f.type))));
-                if (newFacts.length === 0) {
-                    return {
-                        newEnvelopes: [],
-                        factTypes,
-                        roles: emptyRoleMap()
-                    };
-                }
-
-                // `addRole` mutates the inner map it is given and
-                // `copyRoleMap` leaves those shared, so a shallow copy would
-                // put a role id into the store's own map before this
-                // transaction commits. A rollback would then leave an id
-                // behind that names no row, and the next save through this
-                // store would skip the insert and point an edge at it. The
-                // ids this transaction assigns stay local until it commits
-                // and `mergeRoleMaps` takes them, as in `readAsIfSaved`.
-                const roles = await storeRoles(newFacts, factTypes, deepCopyRoleMap(this.roleMap), connection, this.schema);
-
-                // Immediately before the insert, so that no save can take a
-                // fact id while another save that has already taken one is
-                // still open. Everything above this line assigns no fact id,
-                // and a save that reaches it inserts at least one fact.
-                await connection.query('SELECT pg_advisory_xact_lock($1::integer, hashtext(lower($2::text)))', [saveFactsLockKey, this.schema]);
-                const allFacts = await insertFactsEdgesAndAncestors(newFacts, factTypes, existingFacts, connection, roles, this.schema);
-                // For each new fact, find all of the signatures that were provided.
-                const newEnvelopes = newFacts.map(fact => {
-                    const predicate = factReferenceEquals(fact);
-                    const signatures = envelopes
-                        .filter(envelope => predicate(envelope.fact))
-                        .flatMap(envelope => envelope.signatures);
-                    return {
-                        fact,
-                        signatures
-                    };
-                });
-                if (newEnvelopes.length === 0) {
-                    return {
-                        newEnvelopes,
-                        factTypes,
-                        roles
-                    };
-                }
-
-                const publicKeys = await storePublicKeys(newEnvelopes, connection, this.schema);
-                await insertSignatures(newEnvelopes, allFacts, factTypes, publicKeys, connection, this.schema);
-                return {
-                    newEnvelopes,
-                    factTypes,
-                    roles
-                };
-            });
-            this.factTypeMap = mergeFactTypes(this.factTypeMap, factTypes);
-            this.roleMap = mergeRoleMaps(this.roleMap, roles);
-            return newEnvelopes;
+            await this.ready();
+            return await this.saveOnce(facts, envelopes);
         }
         else {
             return [];
         }
+    }
+
+    private async saveOnce(facts: FactRecord[], envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
+        const { newEnvelopes } = await this.connectionFactory.withThen(async (connection): Promise<{
+            newEnvelopes: FactEnvelope[];
+            factTypes: FactTypeMap;
+            roles: RoleMap;
+        }> => {
+            const factTypes = await storeFactTypes(facts, this.factTypeMap, connection, this.schema);
+            const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
+            const newFacts = sortByPredecessor(
+                facts.filter(f => !hasFact(existingFacts, f.hash, ensureGetFactTypeId(factTypes, f.type))));
+            if (newFacts.length === 0) {
+                return {
+                    newEnvelopes: [],
+                    factTypes,
+                    roles: emptyRoleMap()
+                };
+            }
+
+            // `addRole` mutates the inner map it is given and
+            // `copyRoleMap` leaves those shared, so a shallow copy would
+            // put a role id into the store's own map before this save
+            // has succeeded, where a concurrent save through this store
+            // would read it. The ids this save assigns stay local until
+            // it succeeds and `mergeRoleMaps` takes them, as in
+            // `readAsIfSaved`.
+            const roles = await storeRoles(newFacts, factTypes, deepCopyRoleMap(this.roleMap), connection, this.schema);
+
+            // For each new fact, find all of the signatures that were provided.
+            const newEnvelopes = newFacts.map(fact => {
+                const predicate = factReferenceEquals(fact);
+                const signatures = envelopes
+                    .filter(envelope => predicate(envelope.fact))
+                    .flatMap(envelope => envelope.signatures);
+                return {
+                    fact,
+                    signatures
+                };
+            });
+            const publicKeys = await storePublicKeys(newEnvelopes, connection, this.schema);
+            const signatures = newEnvelopes.flatMap(envelope => envelope.signatures.map(signature => ({
+                fact: envelope.fact,
+                publicKeyId: getPublicKeyId(publicKeys, signature.publicKey),
+                signature: signature.signature
+            })));
+
+            await insertFactsUnderSaveLock(newFacts, signatures, factTypes, connection, roles, this.schema);
+            return {
+                newEnvelopes,
+                factTypes,
+                roles
+            };
+        }, async (connection, committed) => {
+            this.factTypeMap = mergeFactTypes(this.factTypeMap, committed.factTypes);
+            this.roleMap = mergeRoleMaps(this.roleMap, committed.roles);
+            return committed;
+        });
+        return newEnvelopes;
     }
 
     /**
@@ -855,24 +889,23 @@ export class PostgresStore implements Storage {
 
         const factTypes = await this.loadFactTypesFromReferences(references);
 
-        const factValues = references.map((f, i) =>
-            `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
-        const factParameters = flatten(references, (f) =>
-            [f.hash, factTypes.get(f.type)]);
         const sql =
             'SELECT f.fact_type_id, f.hash ' +
             `FROM ${this.schema}.fact f ` +
-            'JOIN (VALUES ' + factValues.join(', ') + ') AS v (hash, fact_type_id) ' +
+            `JOIN ${unnestReferences} AS v (hash, fact_type_id) ` +
             '  ON v.fact_type_id = f.fact_type_id AND v.hash = f.hash ';
         const result: ExistsResult = await this.connectionFactory.with(async (connection) => {
-            return await connection.query(sql, factParameters);
+            return await connection.query(sql, referenceParameters(references, factTypes));
         });
 
-        const existing = references.filter(r =>
-            result.rows.some(row =>
-                row.fact_type_id === factTypes.get(r.type) && row.hash === r.hash
-            )
+        const found = result.rows.reduce(
+            (map, row) => addFact(map, row.hash, row.fact_type_id, 0),
+            emptyFactMap()
         );
+        const existing = references.filter(r => {
+            const factTypeId = factTypes.get(r.type);
+            return factTypeId !== undefined && hasFact(found, r.hash, factTypeId);
+        });
         return existing;
     }
 
@@ -1143,10 +1176,9 @@ async function storeFactTypes(facts: FactRecord[], factTypes: FactTypeMap, conne
     }
 
     // Insert new fact types
-    const values = remainingNames.map((name, index) => `($${index + 1})`);
-    const insertSql = `INSERT INTO ${schema}.fact_type (name) VALUES ` + values.join(', ') +
+    const insertSql = `INSERT INTO ${schema}.fact_type (name) SELECT unnest($1::text[])` +
         ' RETURNING fact_type_id, name;';
-    const { rows: newRows }: FactTypeResult = await connection.query(insertSql, remainingNames);
+    const { rows: newRows }: FactTypeResult = await connection.query(insertSql, [remainingNames]);
     if (newRows.length !== remainingNames.length) {
         throw new Error('Failed to insert all new fact types.');
     }
@@ -1219,16 +1251,10 @@ async function storeRoles(facts: FactRecord[], factTypes: FactTypeMap, roleMap: 
         }
 
         // Insert new roles
-        const remainingRoleValues = remainingRoles.map((role, index) =>
-            `($${index * 2 + 1}, $${index * 2 + 2}::integer)`);
-        const insertSql = `INSERT INTO ${schema}.role (name, defining_fact_type_id) VALUES ` +
-            remainingRoleValues.join(', ') +
+        const insertSql = `INSERT INTO ${schema}.role (name, defining_fact_type_id)` +
+            ` SELECT name, defining_fact_type_id FROM ${unnestRoles} AS v (name, defining_fact_type_id)` +
             ' RETURNING role_id, name, defining_fact_type_id;';
-        const remainingRoleParameters = flatten(remainingRoles, (role) => [
-            role.role,
-            role.successor_type_id
-        ]);
-        const { rows: newRows }: RoleResult = await connection.query(insertSql, remainingRoleParameters);
+        const { rows: newRows }: RoleResult = await connection.query(insertSql, roleParameters(remainingRoles));
         if (newRows.length !== remainingRoles.length) {
             throw new Error('Failed to insert all new roles.');
         }
@@ -1244,23 +1270,42 @@ async function storeRoles(facts: FactRecord[], factTypes: FactTypeMap, roleMap: 
 }
 
 async function loadRoles(roles: { role: string; successor_type_id: number; }[], roleMap: RoleMap, connection: PoolClient, schema: string) {
-    const roleValues = roles.map((role, index) =>
-        `($${index * 2 + 1}, $${index * 2 + 2}::integer)`);
-    const roleParameters = flatten(roles, (role) => [
-        role.role,
-        role.successor_type_id
-    ]);
-
     const lookUpSql = 'SELECT role.name, role.defining_fact_type_id, role.role_id' +
         ` FROM ${schema}.role` +
-        ' JOIN (VALUES ' + roleValues.join(', ') + ') AS v (name, defining_fact_type_id)' +
+        ` JOIN ${unnestRoles} AS v (name, defining_fact_type_id)` +
         ' ON v.name = role.name AND v.defining_fact_type_id = role.defining_fact_type_id;';
-    const { rows }: RoleResult = await connection.query(lookUpSql, roleParameters);
+    const { rows }: RoleResult = await connection.query(lookUpSql, roleParameters(roles));
     const roleIds = rows.reduce(
         (map, row) => addRole(map, row.defining_fact_type_id, row.name, row.role_id),
         roleMap
     );
     return roleIds;
+}
+
+/**
+ * Rows a statement reads from array parameters, one array per column.
+ *
+ * A VALUES list takes a bind parameter per value, and one statement accepts
+ * at most 65,535 of them, so a lookup or insert written that way bounded the
+ * batch it served. These take two parameters however many rows they carry.
+ */
+const unnestReferences = 'unnest($1::text[], $2::integer[])';
+const unnestRoles = 'unnest($1::text[], $2::integer[])';
+
+/** Fact references as the hashes and fact type ids `unnestReferences` reads. */
+function referenceParameters(references: FactReference[], factTypes: FactTypeMap): [string[], (number | null)[]] {
+    return [
+        references.map(r => r.hash),
+        references.map(r => factTypes.get(r.type) ?? null)
+    ];
+}
+
+/** Roles as the names and defining fact type ids `unnestRoles` reads. */
+function roleParameters(roles: { role: string; successor_type_id: number; }[]): [string[], number[]] {
+    return [
+        roles.map(r => r.role),
+        roles.map(r => r.successor_type_id)
+    ];
 }
 
 async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, connection: PoolClient, schema: string) {
@@ -1269,16 +1314,11 @@ async function findExistingFacts(facts: FactRecord[], factTypes: FactTypeMap, co
             ...predecessorsOf(fact),
             fact
         ]);
-        const factValues = factReferences.map((f, i) =>
-            `(\$${i * 2 + 1}, \$${i * 2 + 2}::integer)`);
-        const factParameters = factReferences.flatMap((f) =>
-            [f.hash, factTypes.get(f.type)]);
-
         const sql = 'SELECT fact_id, fact.fact_type_id, fact.hash' +
             ` FROM ${schema}.fact` +
-            ' JOIN (VALUES ' + factValues.join(', ') + ') AS v (hash, fact_type_id)' +
+            ` JOIN ${unnestReferences} AS v (hash, fact_type_id)` +
             ' ON v.fact_type_id = fact.fact_type_id AND v.hash = fact.hash;';
-        const { rows }: FactResult = await connection.query(sql, factParameters);
+        const { rows }: FactResult = await connection.query(sql, referenceParameters(factReferences, factTypes));
         const existingFacts = rows.reduce(
             (map, row) => addFact(map, row.hash, row.fact_type_id, row.fact_id),
             emptyFactMap()
@@ -1329,55 +1369,127 @@ function sortByPredecessor(facts: FactRecord[]): FactRecord[] {
     return sorted.concat(facts.filter(fact => !placed.has(factKey(fact))));
 }
 
-async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: FactTypeMap, existingFacts: Map<string, Map<number, number>>, connection: PoolClient, roles: RoleMap, schema: string) {
+/**
+ * A signature to insert with the new fact it signs, its public key already
+ * stored.
+ */
+interface SignatureRecord {
+    fact: FactReference;
+    publicKeyId: number | undefined;
+    signature: string;
+}
+
+/**
+ * Inserts a batch without taking the save lock. Only `readAsIfSaved` does
+ * this: its transaction always rolls back, so the ids it takes never commit.
+ */
+async function insertFactsEdgesAndAncestors(facts: FactRecord[], factTypes: FactTypeMap, existingFacts: FactMap, connection: PoolClient, roles: RoleMap, schema: string) {
     if (facts.length === 0) {
         return emptyFactMap();
     }
 
-    const { sql, parameters } = sqlInsertFacts(facts, roles, factTypes, schema);
-
-    const { rows }: FactResult = await connection.query(sql, parameters);
-    if (rows.length !== facts.length) {
-        throw new Error('Failed to insert all new facts.');
-    }
-    const allFacts = rows.reduce(
-        (map, row) => addFact(map, row.hash, row.fact_type_id, row.fact_id),
-        existingFacts
-    );
-    return allFacts;
-}
-
-function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: FactTypeMap, schema: string) {
-    const factValues = facts.map((f, i) => `(\$${i * 3 + 1}, \$${i * 3 + 2}::integer, \$${i * 3 + 3}::jsonb)`);
-    const factParameters = flatten(facts, (f) => [f.hash, ensureGetFactTypeId(factTypes, f.type), {
-        fields: f.fields,
-        predecessors: canonicalPredecessors(f.predecessors)
-    }]);
-
-    const edgeRecords = flatten(facts, fact => makeEdgeRecords(fact));
-    if (edgeRecords.length > 0) {
-        // The statement below inserts from a SELECT over this list, and a
-        // SELECT with no ORDER BY has no order to rely on. Carry each fact's
-        // position in the batch so the insert can order by it, and so the ids
-        // follow the order `sortByPredecessor` put the facts in. The ordinal is
-        // a literal taken from the array index rather than a parameter, so the
-        // parameter numbering of the rest of the statement is unchanged.
-        const orderedFactValues = facts.map((f, i) =>
-            `(\$${i * 3 + 1}, \$${i * 3 + 2}::integer, \$${i * 3 + 3}::jsonb, ${i})`);
-        return sqlInsertFactsEdgesAndAncestors(facts, factParameters, edgeRecords, factTypes, roles, orderedFactValues, schema);
-    }
-    else {
-        return {
-            sql: `INSERT INTO ${schema}.fact (hash, fact_type_id, data) VALUES ` +
-                factValues.join(', ') +
-                ' RETURNING fact_id, hash, fact_type_id;',
-            parameters: factParameters
-        };
-    }
+    const { sql, parameters } = sqlInsertFacts(facts, [], roles, factTypes, schema);
+    const { rows }: FactResult = await connection.query(sql, [parameters]);
+    return addInsertedFacts(rows, facts, existingFacts);
 }
 
 /**
- * Inserts a batch of facts with their edges and ancestors in one statement.
+ * Takes the save lock and inserts a batch, its edges, ancestors and
+ * signatures, in one call that is its own transaction.
+ *
+ * `jinaga_insert_under_save_lock` (`setup.sql`) takes the lock and then runs
+ * the insert as a query of its own, so the insert's snapshot is taken after
+ * the lock is granted. The connection must not be inside a transaction block:
+ * the call then commits as it completes, inside PostgreSQL, and the lock is
+ * never held while the backend waits on this process.
+ */
+async function insertFactsUnderSaveLock(facts: FactRecord[], signatures: SignatureRecord[], factTypes: FactTypeMap, connection: PoolClient, roles: RoleMap, schema: string) {
+    const { sql, parameters } = sqlInsertFacts(facts, signatures, roles, factTypes, schema);
+    const { rows }: FactResult = await connection.query(
+        'SELECT fact_id, fact_type_id, hash' +
+        ' FROM public.jinaga_insert_under_save_lock($1::integer, $2::text, $3::text, $4::text[]);',
+        [saveFactsLockKey, schema, sql, parameters]);
+    return addInsertedFacts(rows, facts, emptyFactMap());
+}
+
+function addInsertedFacts(rows: FactResult["rows"], facts: FactRecord[], existingFacts: FactMap) {
+    if (rows.length !== facts.length) {
+        throw new Error('Failed to insert all new facts.');
+    }
+    return rows.reduce(
+        (map, row) => addFact(map, row.hash, row.fact_type_id, row.fact_id),
+        existingFacts
+    );
+}
+
+/**
+ * A column of values the insert statement reads: the values are appended to
+ * the statement's one parameter, and the expression returned reads them back
+ * as an array of `type`.
+ */
+type Column = (values: (string | number | undefined)[], type: string) => string;
+
+/**
+ * The statement that inserts a batch, and the values it reads.
+ *
+ * Every value is an element of one `text[]` parameter, `$1`, laid out column
+ * by column. The statement reads each column as one slice of it, cast to the
+ * column's type, and unnests the columns into rows. One parameter can be
+ * passed through `jinaga_insert_under_save_lock` whatever the size of the
+ * batch, and the batch is not bounded by the 65,535 bind parameters one
+ * statement accepts.
+ *
+ * The statement reads `$1` a fixed number of times, not once per value: the
+ * planner replaces each reference with a copy of the whole array, so a
+ * reference per value would take memory in the square of the batch.
+ */
+function sqlInsertFacts(facts: FactRecord[], signatures: SignatureRecord[], roles: RoleMap, factTypes: FactTypeMap, schema: string) {
+    const parameters: (string | null)[] = [];
+    const column: Column = (values, type) => {
+        const first = parameters.length + 1;
+        parameters.push(...values.map(value => value === undefined ? null : String(value)));
+        return `($1::text[])[${first}:${parameters.length}]::${type}[]`;
+    };
+
+    // The insert reads the facts in the order `sortByPredecessor` put them,
+    // so that their ids follow it. A SELECT with no ORDER BY has no order to
+    // rely on, so the ordinal unnest gives each fact orders the insert.
+    const ctes = [
+`new_fact AS (
+    SELECT hash, fact_type_id, data, ordinal
+    FROM unnest(
+        ${column(facts.map(f => f.hash), 'text')},
+        ${column(facts.map(f => ensureGetFactTypeId(factTypes, f.type)), 'integer')},
+        ${column(facts.map(f => JSON.stringify({
+            fields: f.fields,
+            predecessors: canonicalPredecessors(f.predecessors)
+        })), 'jsonb')}
+    ) WITH ORDINALITY AS fv (hash, fact_type_id, data, ordinal)
+)`,
+`inserted_fact AS (
+    INSERT INTO ${schema}.fact (hash, fact_type_id, data)
+    SELECT hash, fact_type_id, data
+    FROM new_fact
+    ORDER BY ordinal
+    RETURNING fact_id, fact_type_id, hash
+)`
+    ];
+    const edgeRecords = flatten(facts, fact => makeEdgeRecords(fact));
+    if (edgeRecords.length > 0) {
+        ctes.push(...sqlInsertEdgesAndAncestors(facts, edgeRecords, factTypes, roles, column, schema));
+    }
+    if (signatures.length > 0) {
+        ctes.push(...sqlInsertSignatures(signatures, factTypes, column, schema));
+    }
+    const sql = `WITH ${ctes.join(',\n')}
+SELECT fact_id, fact_type_id, hash
+FROM inserted_fact;`;
+    return { sql, parameters };
+}
+
+/**
+ * The edges and ancestors of a batch, inserted in the statement that inserts
+ * its facts.
  *
  * Each predecessor or ancestor reference names either a fact of this batch,
  * found in `inserted_fact`, or a fact already in the store, found in `fact`.
@@ -1393,62 +1505,43 @@ function sqlInsertFacts(facts: FactRecord[], roles: RoleMap, factTypes: FactType
  * under the save lock, so a save of a fact with two predecessors cost time
  * linear in the size of the store.
  *
- * The lookup stays inside this statement, rather than taking ids found by an
- * earlier one, so that it sees every fact committed before the statement
- * starts: a predecessor another save commits while this one waits for the
- * save lock, or one committed during `readAsIfSaved`, which takes no lock.
+ * The lookup stays inside the insert statement, rather than taking ids found
+ * by an earlier one, so that it sees every fact committed before the
+ * statement starts: a predecessor another save commits while this one waits
+ * for the save lock, or one committed during `readAsIfSaved`, which takes no
+ * lock.
  *
  * A reference that resolves to neither inserts no row, as before.
  */
-function sqlInsertFactsEdgesAndAncestors(facts: FactRecord[], factParameters: (string | number | { fields: {}; predecessors: PredecessorCollection; })[], edgeRecords: EdgeRecord[], factTypes: FactTypeMap, roles: RoleMap, factValues: string[], schema: string) {
-    let parameterOffset = factParameters.length;
-    const edgeValues = edgeRecords.map((e, i) => `(\$${i * 5 + 1 + parameterOffset}, \$${i * 5 + 2 + parameterOffset}::integer, \$${i * 5 + 3 + parameterOffset}, \$${i * 5 + 4 + parameterOffset}::integer, \$${i * 5 + 5 + parameterOffset}::integer)`);
-    const edgeParameters = flatten(edgeRecords, (e) => {
-        const successor_fact_type_id = ensureGetFactTypeId(factTypes, e.successor_type);
-        const predecessor_fact_type_id = ensureGetFactTypeId(factTypes, e.predecessor_type);
-        return [
-            e.successor_hash,
-            successor_fact_type_id,
-            e.predecessor_hash,
-            predecessor_fact_type_id,
-            getRoleId(roles, successor_fact_type_id, e.role)
-        ];
-    });
-
-    parameterOffset += edgeParameters.length;
+function sqlInsertEdgesAndAncestors(facts: FactRecord[], edgeRecords: EdgeRecord[], factTypes: FactTypeMap, roles: RoleMap, column: Column, schema: string): string[] {
+    const successorTypeIds = edgeRecords.map(e => ensureGetFactTypeId(factTypes, e.successor_type));
     const ancestors = ancestorRecords(facts);
-    const ancestorValues = ancestors.map((a, i) => `(\$${i * 4 + 1 + parameterOffset}, \$${i * 4 + 2 + parameterOffset}::integer, \$${i * 4 + 3 + parameterOffset}, \$${i * 4 + 4 + parameterOffset}::integer)`);
-    const ancestorParameters = flatten(ancestors, (a) => [
-        a.fact.hash,
-        factTypes.get(a.fact.type),
-        a.ancestor.hash,
-        factTypes.get(a.ancestor.type)
-    ]);
+    const edgeColumns = [
+        column(edgeRecords.map(e => e.successor_hash), 'text'),
+        column(successorTypeIds, 'integer'),
+        column(edgeRecords.map(e => e.predecessor_hash), 'text'),
+        column(edgeRecords.map(e => ensureGetFactTypeId(factTypes, e.predecessor_type)), 'integer'),
+        column(edgeRecords.map((e, i) => getRoleId(roles, successorTypeIds[i], e.role)), 'integer')
+    ];
+    const ancestorColumns = [
+        column(ancestors.map(a => a.fact.hash), 'text'),
+        column(ancestors.map(a => factTypes.get(a.fact.type)), 'integer'),
+        column(ancestors.map(a => a.ancestor.hash), 'text'),
+        column(ancestors.map(a => factTypes.get(a.ancestor.type)), 'integer')
+    ];
 
-    const sql =
-`WITH new_fact AS (
-    SELECT hash, fact_type_id, data, ordinal
-    FROM (VALUES ${factValues.join(', ')})
-        AS fv (hash, fact_type_id, data, ordinal)
-),
-new_edge AS (
+    return [
+`new_edge AS (
     SELECT successor_hash, successor_fact_type_id, predecessor_hash, predecessor_fact_type_id, role_id
-    FROM (VALUES ${edgeValues.join(', ')})
+    FROM unnest(${edgeColumns.join(', ')})
         AS ev (successor_hash, successor_fact_type_id, predecessor_hash, predecessor_fact_type_id, role_id)
-),
-new_ancestor AS (
+)`,
+`new_ancestor AS (
     SELECT hash, fact_type_id, ancestor_hash, ancestor_fact_type_id
-    FROM (VALUES ${ancestorValues.join(', ')})
-        AS ev (hash, fact_type_id, ancestor_hash, ancestor_fact_type_id)
-),
-inserted_fact AS (
-    INSERT INTO ${schema}.fact (hash, fact_type_id, data)
-    SELECT hash, fact_type_id, data
-    FROM new_fact
-    ORDER BY ordinal
-    RETURNING fact_id, fact_type_id, hash
-),
-inserted_edge AS (
+    FROM unnest(${ancestorColumns.join(', ')})
+        AS av (hash, fact_type_id, ancestor_hash, ancestor_fact_type_id)
+)`,
+`inserted_edge AS (
     INSERT INTO ${schema}.edge
         (role_id, successor_fact_id, predecessor_fact_id)
     SELECT
@@ -1471,8 +1564,8 @@ inserted_edge AS (
     ) AS stored ON true
     WHERE COALESCE(batch.fact_id, stored.fact_id) IS NOT NULL
     ON CONFLICT DO NOTHING
-),
-ancestor_id AS (
+)`,
+`ancestor_id AS (
     SELECT
         fact.fact_id,
         COALESCE(batch.fact_id, stored.fact_id) AS ancestor_fact_id
@@ -1491,8 +1584,8 @@ ancestor_id AS (
             AND stored_fact.fact_type_id = new_ancestor.ancestor_fact_type_id
     ) AS stored ON true
     WHERE COALESCE(batch.fact_id, stored.fact_id) IS NOT NULL
-),
-inserted_ancestor AS (
+)`,
+`inserted_ancestor AS (
     INSERT INTO ${schema}.ancestor
         (fact_id, ancestor_fact_id)
         SELECT ancestor_id.fact_id, ancestor_id.ancestor_fact_id
@@ -1503,11 +1596,38 @@ inserted_ancestor AS (
         JOIN ${schema}.ancestor
             ON ancestor.fact_id = ancestor_id.ancestor_fact_id
     ON CONFLICT DO NOTHING
-)
-SELECT fact_id, fact_type_id, hash
-FROM inserted_fact;`;
-    const parameters = [...factParameters, ...edgeParameters, ...ancestorParameters];
-    return { sql, parameters };
+)`
+    ];
+}
+
+/**
+ * The signatures of a batch's new facts, inserted in the statement that
+ * inserts the facts, so that a fact never commits without them.
+ */
+function sqlInsertSignatures(signatures: SignatureRecord[], factTypes: FactTypeMap, column: Column, schema: string): string[] {
+    const signatureColumns = [
+        column(signatures.map(s => s.fact.hash), 'text'),
+        column(signatures.map(s => ensureGetFactTypeId(factTypes, s.fact.type)), 'integer'),
+        column(signatures.map(s => s.publicKeyId), 'integer'),
+        column(signatures.map(s => s.signature), 'text')
+    ];
+    return [
+`new_signature AS (
+    SELECT hash, fact_type_id, public_key_id, signature
+    FROM unnest(${signatureColumns.join(', ')})
+        AS sv (hash, fact_type_id, public_key_id, signature)
+)`,
+`inserted_signature AS (
+    INSERT INTO ${schema}.signature
+        (fact_id, public_key_id, signature)
+    SELECT signed.fact_id, new_signature.public_key_id, new_signature.signature
+    FROM new_signature
+    JOIN inserted_fact AS signed
+        ON signed.hash = new_signature.hash
+        AND signed.fact_type_id = new_signature.fact_type_id
+    ON CONFLICT DO NOTHING
+)`
+    ];
 }
 
 function ancestorRecords(facts: FactRecord[]): { fact: FactReference, ancestor: FactReference }[] {
@@ -1545,6 +1665,9 @@ async function storePublicKeys(envelopes: FactEnvelope[], connection: PoolClient
     // Look up existing fact types
     const publicKeys = flatten(envelopes, e => e.signatures.map(s => s.publicKey))
         .filter(distinct);
+    if (publicKeys.length === 0) {
+        return emptyPublicKeyMap();
+    }
     const lookUpSql = `SELECT public_key, public_key_id FROM ${schema}.public_key WHERE public_key=ANY($1);`;
     const { rows: existingRows }: PublicKeyResult = await connection.query(lookUpSql, [publicKeys]);
     const publicKeyIds = existingRows.reduce(
@@ -1556,11 +1679,10 @@ async function storePublicKeys(envelopes: FactEnvelope[], connection: PoolClient
         return publicKeyIds;
     }
 
-    // Insert new fact types
-    const values = remainingPublicKeys.map((name, index) => `($${index + 1})`);
-    const insertSql = `INSERT INTO ${schema}.public_key (public_key) VALUES ` + values.join(', ') +
+    // Insert new public keys
+    const insertSql = `INSERT INTO ${schema}.public_key (public_key) SELECT unnest($1::text[])` +
         ' RETURNING public_key, public_key_id;';
-    const { rows: newRows }: PublicKeyResult = await connection.query(insertSql, remainingPublicKeys);
+    const { rows: newRows }: PublicKeyResult = await connection.query(insertSql, [remainingPublicKeys]);
     if (newRows.length !== remainingPublicKeys.length) {
         throw new Error('Failed to insert all new public keys.');
     }
@@ -1569,27 +1691,6 @@ async function storePublicKeys(envelopes: FactEnvelope[], connection: PoolClient
         publicKeyIds
     );
     return allPublicKeyIds;
-}
-
-async function insertSignatures(envelopes: FactEnvelope[], allFacts: FactMap, factTypes: FactTypeMap, publicKey: PublicKeyMap, connection: PoolClient, schema: string) {
-    const signatureRecords = flatten(envelopes, envelope => envelope.signatures.map(signature => ({
-        factId: getFactId(allFacts, envelope.fact.hash, ensureGetFactTypeId(factTypes, envelope.fact.type)),
-        publicKeyId: getPublicKeyId(publicKey, signature.publicKey),
-        signature: signature.signature
-    })));
-    if (signatureRecords.length > 0) {
-        const signatureValues = signatureRecords.map((s, i) =>
-            `($${i * 3 + 1}::integer, $${i * 3 + 2}::integer, $${i * 3 + 3})`);
-        const signatureParameters = flatten(signatureRecords, s =>
-            [s.factId, s.publicKeyId, s.signature]);
-
-        const sql = `INSERT INTO ${schema}.signature
-            (fact_id, public_key_id, signature) 
-            (SELECT fact_id, public_key_id, signature 
-             FROM (VALUES ${signatureValues.join(', ')}) AS v(fact_id, public_key_id, signature)) 
-            ON CONFLICT DO NOTHING`;
-        await connection.query(sql, signatureParameters);
-    }
 }
 
 function predecessorsOf(fact: FactRecord): FactReference[] {

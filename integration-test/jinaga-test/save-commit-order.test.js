@@ -10,12 +10,20 @@ const { PostgresStore } = require('./jinaga-server');
 // the lower id would land behind a bookmark a reader had already passed. It
 // would never be delivered to that reader again.
 //
-// Each test here holds one save open after its fact insert and runs a second
-// save against it. The hold is fixed by which statement the hook waits on, not
-// by any interval, so each test takes the same path on every run. This is the
-// instrument `read-snapshot.test.js` uses, for the same reason: the test user
-// is NOSUPERUSER and holds only SELECT, INSERT and DELETE on `public.fact`
+// Each test here holds one save open after it has taken the save lock and its
+// fact id, and runs a second save against it. The save is held inside
+// PostgreSQL: a blocker transaction first inserts the same fact row and keeps
+// it uncommitted, so the save's own insert waits on `ux_fact` for the blocker
+// to end. Releasing the hold rolls the blocker back, and the save's insert goes
+// on. The hold is fixed by which row the insert waits on, not by any interval,
+// so each test takes the same path on every run. The test user is NOSUPERUSER
+// and holds only SELECT, INSERT and DELETE on `public.fact`
 // (`integration-test/postgres/2-grant.sh`), so it can install no trigger.
+//
+// The save cannot be held from this process instead, between two of its
+// statements: the lock, the insert and the commit are one call, so no
+// statement of the save is sent while it holds the lock. The last describe
+// below shows that.
 
 const host = "db";
 // const host = "localhost";
@@ -24,14 +32,19 @@ const connectionString = `postgresql://dev:devpw@${host}:5432/integrationtest`;
 const pool = new Pool({
     connectionString
 });
+// The backends of this file's pool. Other files run beside this one and save
+// to the same schema, so their saves wait for the same lock; a wait for this
+// file's saves counts only these.
+const filePids = new Set();
+pool.on('connect', client => filePids.add(client.processID));
 
-// Every held transaction is released and awaited after each test, so that a
-// failing assertion cannot strand an open transaction and its pooled client.
+// Every held save is released and awaited after each test, so that a failing
+// assertion cannot strand an open transaction and its pooled client.
 let gates = [];
 let saves = [];
 
 afterEach(async () => {
-    gates.forEach(release => release());
+    await Promise.all(gates.map(release => release()));
     gates = [];
     await Promise.allSettled(saves);
     saves = [];
@@ -88,17 +101,13 @@ function referenceOf(fact) {
     return { type: record.type, hash: record.hash };
 }
 
+// The call that takes the save lock and inserts a save's facts.
 function isFactInsert(text) {
-    return text.includes('INSERT INTO public.fact (hash, fact_type_id, data)');
-}
-
-function isCommit(text) {
-    return text.trim() === 'COMMIT';
+    return text.includes('jinaga_insert_under_save_lock');
 }
 
 // A pool whose clients call `before` with each statement's text just before
-// running it. `before` may await, which holds the transaction open, or throw,
-// which fails it.
+// running it. `before` may await, or throw, which fails the statement.
 function hookedPool(before) {
     return {
         connect: async () => {
@@ -122,34 +131,60 @@ function hookedPool(before) {
     };
 }
 
-// Start a save that stops just before its COMMIT, so it has inserted its fact
-// and taken its id but has not committed. Returns the save, a flag that says
-// when it is holding, and the function that lets it commit.
-function startHeldSave(envelopes) {
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    const state = { holding: false };
-    const wrapped = hookedPool(async text => {
-        if (isCommit(text)) {
-            state.holding = true;
-            await gate;
+// The backend whose statement waits on a lock `pid` holds, once there is one.
+// pg_stat_activity announces no event, so this polls it. A `save` that
+// settles first never waited, and fails the test with what it settled to.
+async function blockedBy(pid, save) {
+    let settled = null;
+    save.then(value => { settled = { value }; }, error => { settled = { error }; });
+    for (;;) {
+        const { rows } = await pool.query(
+            `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, [pid]);
+        if (rows.length > 0) {
+            return rows[0].pid;
         }
-    });
+        if (settled) {
+            throw settled.error ?? new Error(`The save finished without waiting: ${JSON.stringify(settled.value)}`);
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+}
+
+// Start a save of `envelopes`, and hold it inside PostgreSQL
+// once it has taken the save lock and its last fact's id, before it commits.
+// Resolves once it is holding, to the save, the pid of the backend running
+// it, and the function that lets it go on.
+async function startHeldSave(envelopes) {
+    const record = envelopes[envelopes.length - 1].fact;
+    // The type is committed first, so the save finds it and does not wait on
+    // the blocker for it before it reaches the lock.
+    await pool.query(
+        `INSERT INTO public.fact_type (name) VALUES ($1) ON CONFLICT DO NOTHING`, [record.type]);
+    const blocker = await pool.connect();
+    let released = false;
+    const release = async () => {
+        if (!released) {
+            released = true;
+            await blocker.query('ROLLBACK');
+            blocker.release();
+        }
+    };
     gates.push(release);
-    const save = new PostgresStore(wrapped, 'public').save(envelopes);
+    const { rows: [{ pid: blockerPid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+        `INSERT INTO public.fact (hash, fact_type_id, data)
+         SELECT $1, fact_type_id, '{}'::jsonb FROM public.fact_type WHERE name = $2`,
+        [record.hash, record.type]);
+    const save = new PostgresStore(pool, 'public').save(envelopes);
     saves.push(save);
-    return { save, state, release };
+    const savePid = await blockedBy(blockerPid, save);
+    return { save, savePid, release };
 }
 
 function track(save) {
     saves.push(save);
     return save;
-}
-
-async function untilHolding(state) {
-    while (!state.holding) {
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
 }
 
 // Resolves to "settled" if `promise` settles within `ms`, else "pending".
@@ -162,14 +197,16 @@ function within(promise, ms) {
     ]).finally(() => clearTimeout(timer));
 }
 
-// The number of backends waiting for an advisory lock. `PostgresStore.save`
-// holds the only advisory lock this codebase takes, so on a build without it
-// this is always zero and the wait below can only end by the save finishing.
+// The number of this file's backends waiting for an advisory lock.
+// `PostgresStore.save` holds the only advisory lock this codebase takes, so on
+// a build without it this is always zero and the wait below can only end by
+// the save finishing. Another file's save waiting for the lock is not this
+// file's save parked on it, so only this file's backends count.
 async function advisoryWaiters() {
     const { rows } = await pool.query(
         `SELECT count(*)::int AS waiting
          FROM pg_locks
-         WHERE locktype = 'advisory' AND NOT granted`);
+         WHERE locktype = 'advisory' AND NOT granted AND pid = ANY($1::int[])`, [[...filePids]]);
     return rows[0].waiting;
 }
 
@@ -240,8 +277,7 @@ describe("PostgresStore save assigns fact ids in commit order", () => {
         const first = new Answer(tenant, "first");
         const second = new Answer(tenant, "second");
 
-        const held = startHeldSave(envelopesOf(first));
-        await untilHolding(held.state);
+        const held = await startHeldSave(envelopesOf(first));
 
         // The second save cannot take an id while the first one holds its own,
         // so it parks on the lock rather than running to completion. On main
@@ -249,7 +285,7 @@ describe("PostgresStore save assigns fact ids in commit order", () => {
         const secondSave = track(writer.save(envelopesOf(second)));
         expect(await settledOrBlocked(secondSave)).toBe("blocked");
 
-        held.release();
+        await held.release();
         await held.save;
         await secondSave;
 
@@ -269,8 +305,7 @@ describe("PostgresStore save assigns fact ids in commit order", () => {
 
         let { bookmark } = await drain(writer, start, "");
 
-        const held = startHeldSave(envelopesOf(first));
-        await untilHolding(held.state);
+        const held = await startHeldSave(envelopesOf(first));
         const secondSave = track(writer.save(envelopesOf(second)));
 
         // Do not read until the second save has gone as far as it can. On main
@@ -284,7 +319,7 @@ describe("PostgresStore save assigns fact ids in commit order", () => {
         const between = await drain(writer, start, bookmark);
         bookmark = between.bookmark;
 
-        held.release();
+        await held.release();
         await held.save;
         await secondSave;
 
@@ -298,18 +333,12 @@ describe("PostgresStore save assigns fact ids in commit order", () => {
 
     // Criterion 3.
     it("lets the next save proceed after one rolls back", async () => {
-        let thrown = false;
-        const failing = hookedPool(async text => {
-            if (isFactInsert(text) && !thrown) {
-                thrown = true;
-                throw new Error("insert failed for the test");
-            }
-        });
-
-        await expect(new PostgresStore(failing, 'public')
-            .save(envelopesOf(new Answer(tenant, "rolled back"))))
-            .rejects.toThrow("insert failed for the test");
-        expect(thrown).toBe(true);
+        // Cancel the held save's statement: its transaction rolls back while
+        // it holds the lock and an id.
+        const held = await startHeldSave(envelopesOf(new Answer(tenant, "rolled back")));
+        await pool.query('SELECT pg_cancel_backend($1)', [held.savePid]);
+        await expect(held.save).rejects.toThrow(/cancel/);
+        await held.release();
 
         // The lock is transaction-scoped, so the rollback released it.
         const next = new Answer(tenant, "after the rollback");
@@ -321,8 +350,8 @@ describe("PostgresStore save assigns fact ids in commit order", () => {
 // Issue #252. The lock is taken immediately before the fact insert, and keyed
 // by schema, so it serializes only the work that assigns a fact id.
 //
-// The instrument is the one above: a save held at its COMMIT has inserted its
-// fact and holds the lock. What differs here is what the second save is. Each
+// The instrument is the one above: a held save has taken its fact id and holds
+// the lock. What differs here is what the second save is. Each
 // of the first two cases is a save that #244's version made wait and this one
 // does not, so each reads "pending" on that version. The third is the race the
 // change opens, between a save's existence check and its lock, and it must
@@ -345,8 +374,7 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
         const existing = new Answer(tenant, "saved before the hold");
         await writer.save(envelopesOf(existing));
 
-        const held = startHeldSave(envelopesOf(new Answer(tenant, "holding")));
-        await untilHolding(held.state);
+        const held = await startHeldSave(envelopesOf(new Answer(tenant, "holding")));
 
         // This save inserts nothing, so it assigns no fact id and has nothing
         // to order against the save that is holding. It never reaches the lock.
@@ -354,14 +382,13 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
         expect(await within(again, 5000)).toBe("settled");
         expect(await again).toEqual([]);
 
-        held.release();
+        await held.release();
         await held.save;
     });
 
     // Criterion 3.
     it("completes a save to another schema while this schema's lock is held", async () => {
-        const held = startHeldSave(envelopesOf(new Answer(tenant, "holding public")));
-        await untilHolding(held.state);
+        const held = await startHeldSave(envelopesOf(new Answer(tenant, "holding public")));
 
         // The `alt` schema has its own fact_id sequence
         // (integration-test/postgres/3-alt-schema.sh), so the lock that puts
@@ -381,7 +408,7 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
             [reference.hash, reference.type]);
         expect(rows.length).toBe(1);
 
-        held.release();
+        await held.release();
         await held.save;
     });
 
@@ -393,15 +420,14 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
         const same = new Answer(tenant, "saved twice at once");
         const reference = referenceOf(same);
 
-        const held = startHeldSave(envelopesOf(same));
-        await untilHolding(held.state);
+        const held = await startHeldSave(envelopesOf(same));
 
         // The holding save has not committed, so nothing the second save can
         // read says the fact exists. It parks on the lock on both versions.
         const second = track(writer.save(envelopesOf(same)));
         expect(await settledOrBlocked(second)).toBe("blocked");
 
-        held.release();
+        await held.release();
         const heldEnvelopes = await held.save;
         const secondEnvelopes = await second;
 
@@ -426,15 +452,14 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
     // let them assign ids at the same time, which is the state the lock
     // exists to prevent.
     it("serializes two stores that spell the same schema differently", async () => {
-        const held = startHeldSave(envelopesOf(new Answer(tenant, "holding public")));
-        await untilHolding(held.state);
+        const held = await startHeldSave(envelopesOf(new Answer(tenant, "holding public")));
 
         // Same tables, same sequence, so this save has to wait.
         const shouting = new PostgresStore(pool, 'PUBLIC');
         const save = track(shouting.save(envelopesOf(new Answer(tenant, "saved as PUBLIC"))));
         expect(await settledOrBlocked(save)).toBe("blocked");
 
-        held.release();
+        await held.release();
         await held.save;
         await save;
     });
@@ -452,6 +477,10 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
     // has committed, because the shallow copy only shares an inner map that
     // already exists. The model classes cannot express that, so these are
     // raw fact records, as in `postgres-duplicates.test.js`.
+    //
+    // Since the save lock and the insert became one call, `storeRoles`
+    // commits its insert on its own, so the role outlives the failed save.
+    // What this still requires is that the store is left able to save.
     it("does not keep a role id from a save that rolled back", async () => {
         const id = Math.random().toString(36).slice(2, 10);
         const node = hash => ({ type: nodeType, hash, fields: {}, predecessors: {} });
@@ -492,5 +521,133 @@ describe("PostgresStore takes the save lock only when it will insert", () => {
         const kept = link(`link-after-${id}`, "second", after);
         await track(store.save(envelopesFor([after, kept])));
         expect(await factIdOf({ type: kept.type, hash: kept.hash })).not.toBeNull();
+    });
+});
+
+// A save held the save lock from its lock statement to its COMMIT, across two
+// round trips to this process. While this process's event loop was busy (with
+// other requests, say), the backend sat idle in its transaction holding the
+// lock, and every other save queued behind it.
+//
+// The instrument stands in for a busy event loop: it stops reading the
+// saving client's socket right after each statement is sent, so the save
+// cannot see the answer or send its next statement. While it is stopped, and
+// once the backend has finished the statement, it reads from PostgreSQL
+// whether that backend holds the save lock, and runs a second save.
+describe("PostgresStore holds the save lock only while PostgreSQL works", () => {
+    const writer = new PostgresStore(pool, 'public');
+    let tenant;
+
+    beforeEach(async () => {
+        const id = Math.random().toString(36).slice(2, 10);
+        const user = new User(`PUBLIC KEY ${suffix} ${id}`);
+        tenant = new Tenant(user, id);
+        await writer.save(envelopesOf(new Answer(tenant, "seed")));
+    });
+
+    // When backend `pid` started its last statement, or null if it has run
+    // none. As text, so that the microseconds survive the round trip.
+    async function queryStart(pid) {
+        const { rows: [{ started }] } = await pool.query(
+            `SELECT query_start::text AS started FROM pg_stat_activity WHERE pid = $1`, [pid]);
+        return started;
+    }
+
+    // Whether backend `pid` has finished the statement it started after
+    // `before` (its last statement's start, from `queryStart`) and waits for
+    // its client, and whether it then holds the save lock.
+    //
+    // Until the backend has read the new statement from its socket,
+    // pg_stat_activity still shows it idle after the one before. The state
+    // alone would answer before the statement had run, and the lock read
+    // that follows could land while it runs. So the backend must also show a
+    // later start than `before`: `query_start` only moves forward, and moves
+    // when a statement starts.
+    async function waitingForClient(pid, before) {
+        for (;;) {
+            const { rows: [activity] } = await pool.query(
+                `SELECT state, query_start IS DISTINCT FROM $2::timestamptz AS started
+                 FROM pg_stat_activity WHERE pid = $1`, [pid, before]);
+            if (activity.started && activity.state !== 'active') {
+                const { rows: [{ holding }] } = await pool.query(
+                    `SELECT count(*)::int AS holding FROM pg_locks
+                     WHERE pid = $1 AND locktype = 'advisory' AND granted AND classid::bigint = 1263186513`,
+                    [pid]);
+                return holding > 0;
+            }
+            // pg_stat_activity announces no event, so this polls it.
+            await new Promise(resolve => setTimeout(resolve, 5));
+        }
+    }
+
+    // Like `settledOrBlocked`, but blocked only by backend `pid`, so that a
+    // save another test file runs concurrently cannot be mistaken for it.
+    async function settledOrBlockedBy(save, pid) {
+        let settled = false;
+        const mark = () => { settled = true; };
+        save.then(mark, mark);
+        for (;;) {
+            await new Promise(resolve => setImmediate(resolve));
+            if (settled) {
+                return "settled";
+            }
+            const { rows: [{ blocked }] } = await pool.query(
+                `SELECT count(*)::int AS blocked FROM pg_stat_activity
+                 WHERE $1 = ANY(pg_blocking_pids(pid))`, [pid]);
+            if (blocked > 0) {
+                return "blocked";
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    }
+
+    it("completes another save while the saving client is not reading", async () => {
+        const stops = [];
+        const stalling = {
+            connect: async () => {
+                const client = await pool.connect();
+                const query = client.query;
+                const release = client.release;
+                client.query = function (text, ...rest) {
+                    if (typeof text !== 'string') {
+                        return query.call(client, text, ...rest);
+                    }
+                    return (async () => {
+                        const before = await queryStart(client.processID);
+                        const result = query.call(client, text, ...rest);
+                        // A failure is the caller's, through the promise
+                        // returned below; this only keeps it from being
+                        // reported as unhandled while the client is stopped.
+                        result.catch(() => { });
+                        // The statement has been written to the socket; stop
+                        // reading before its answer can be processed.
+                        client.connection.stream.pause();
+                        try {
+                            const holdsLock = await waitingForClient(client.processID, before);
+                            const other = track(writer.save(envelopesOf(new Answer(tenant, `while stopped ${stops.length}`))));
+                            const otherSave = await settledOrBlockedBy(other, client.processID);
+                            stops.push({ statement: text.trim().split(/\s+/).slice(0, 4).join(' '), holdsLock, otherSave });
+                        }
+                        finally {
+                            client.connection.stream.resume();
+                        }
+                        return result;
+                    })();
+                };
+                client.release = function (...args) {
+                    delete client.query;
+                    delete client.release;
+                    return release.call(client, ...args);
+                };
+                return client;
+            }
+        };
+
+        const saved = await new PostgresStore(stalling, 'public')
+            .save(envelopesOf(new Answer(tenant, "saved by a stalled client")));
+        expect(saved.length).toBe(1);
+
+        expect(stops.length).toBeGreaterThan(0);
+        expect(stops.filter(stop => stop.holdsLock || stop.otherSave !== "settled")).toEqual([]);
     });
 });

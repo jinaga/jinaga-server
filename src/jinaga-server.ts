@@ -17,7 +17,6 @@ import {
     Model,
     Network,
     NetworkNoOp,
-    ObservableSource,
     ObservableSourceImpl,
     PassThroughFork,
     PersistentFork,
@@ -49,6 +48,7 @@ import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
+import { NotifyingStore, StoreObservableSource } from "./notifying-store";
 import { PostgresKeystore } from "./postgres/postgres-keystore";
 import { PostgresQueue } from "./postgres/postgres-queue";
 import { FeedStatementMode, PostgresStore, validateFeedStatements } from "./postgres/postgres-store";
@@ -152,7 +152,20 @@ export type JinagaServerInstance = {
     j: Jinaga,
     factManager: FactManager,
     withSession: (req: Request, callback: ((j: Jinaga) => Promise<void>)) => Promise<void>,
-    close: () => Promise<void>
+    close: () => Promise<void>,
+    /**
+     * Resolves once the database holds what this server needs, and rejects
+     * with an error naming what it lacks and how to supply it: the functions
+     * `setup.sql` creates, with EXECUTE for the server's role. It reads the
+     * catalog and changes nothing.
+     *
+     * Await it before accepting traffic, so that a database that has not run
+     * this version's `setup.sql` and `grant.sql` stops the server at startup.
+     * `create` cannot do it itself, because it returns synchronously and opens
+     * no connection. A server that does not await it fails its first save
+     * with the same error. Without `pgStore` it resolves at once.
+     */
+    ready: () => Promise<void>
 };
 
 const localDeviceIdentity = {
@@ -186,8 +199,10 @@ export class JinagaServer {
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
         const schema = validateSchema(config.pgStoreSchema);
-        const store = createStore(pool, schema, feedStatements);
-        const source = new ObservableSourceImpl(store);
+        const innerStore = createStore(pool, schema, feedStatements);
+        const source = new StoreObservableSource(innerStore);
+        // Every save to the store notifies the source once, whatever made it.
+        const store = new NotifyingStore(innerStore, source);
         const webClient = createWebClient(config, syncStatusNotifier);
         const fork = createFork(config, webClient, store, pool, schema);
         const keystore = createKeystore(config, pools);
@@ -225,7 +240,8 @@ export class JinagaServer {
             withSession: (req, callback) => {
                 return withSession(store, keystore, authorizationRules, purgeConditions, req, callback);
             },
-            close
+            close,
+            ready: () => innerStore instanceof PostgresStore ? innerStore.ready() : Promise.resolve()
         }
     }
 }
@@ -640,6 +656,12 @@ export function tracePool(postgresPool: Pool) {
     }
 }
 
+/**
+ * Run a callback with a fact manager for one request's user. Its source's
+ * listeners are the request's own. Its saves reach the server's observers
+ * and feed streams through the store, which notifies the server's source of
+ * every save.
+ */
 async function withSession(store: Storage, keystore: Keystore | null, authorizationRules: AuthorizationRules | null, purgeConditions: Specification[], req: Request, callback: ((j: Jinaga) => Promise<void>)) {
     const user = <RequestUser>(req as any).user;
     const userIdentity: UserIdentity = {
@@ -649,7 +671,7 @@ async function withSession(store: Storage, keystore: Keystore | null, authorizat
     const authentication = keystore ? new AuthenticationSession(store, keystore, authorizationRules, userIdentity, user.profile.displayName, localDeviceIdentity) : new AuthenticationNoOp();
     const syncStatusNotifier = new SyncStatusNotifier();
     const fork = new PassThroughFork(store);
-    const observableSource = new ObservableSource(store);
+    const observableSource = new ObservableSourceImpl(store);
     const network = new NetworkNoOp();
     const factManager = new FactManager(fork, observableSource, store, network, purgeConditions);
     const j = new Jinaga(authentication, factManager, syncStatusNotifier);
