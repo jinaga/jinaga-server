@@ -213,6 +213,10 @@ async function parameterCounts(size: number) {
             if (/to_regprocedure/.test(sql)) {
                 return { rows: [{ present: true, returns: true, executable: true }] };
             }
+            if (/to_regclass/.test(sql)) {
+                // No feed log mark table, as in recordingPool.
+                return { rows: [{ present: false }] };
+            }
             if (/^INSERT INTO public\.fact_type/.test(sql)) {
                 return { rows: Array.from(typeIds, ([name, fact_type_id]) => ({ name, fact_type_id })) };
             }
@@ -234,7 +238,7 @@ async function parameterCounts(size: number) {
     const saved = await new PostgresStore(pool, "public").save(envelopes);
     expect(saved).toHaveLength(size + 1);
     return statements
-        .filter(s => !/to_regprocedure|current_user/.test(s.sql))
+        .filter(s => !/to_regprocedure|to_regclass|current_user/.test(s.sql))
         .map(s => `${s.sql.split(/\s+/).slice(0, 4).join(" ")}: ${s.parameters.length}`);
 }
 
