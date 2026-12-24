@@ -217,6 +217,11 @@ export class JinagaServer {
         // them off for.
         const feedStatements = validateFeedStatements(config.feedStatements);
         const feedLog = feedLogTrigger(config.feedLog);
+        if (feedLog !== null && !config.pgStore) {
+            // Only `PostgresStore` keeps a feed log. Without `pgStore` the
+            // facts are kept in memory and the setting would do nothing.
+            throw new RangeError("feedLog.enabled is set, but a feed log is kept in Postgres and this server has no pgStore.");
+        }
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
