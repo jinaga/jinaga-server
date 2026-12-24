@@ -341,7 +341,9 @@ END IF;
 -- restarted server reruns the work of the facts above it. high is null until
 -- the first server that keeps feed logs has evicted every log it finds and set
 -- it to the largest fact_id: a database written before this table existed
--- holds logs nothing vouches for.
+-- holds logs nothing vouches for. A server that keeps no feed log sets high to
+-- null in the transaction of each purge, because a log does not follow a
+-- purge, so the next server that keeps feed logs evicts every log.
 --
 -- A server bumps epoch under the save lock when it starts, before it reads the
 -- largest fact_id, and every save it makes passes the epoch it read to

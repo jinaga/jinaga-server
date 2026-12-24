@@ -92,6 +92,19 @@ const feedLogTables: RequiredTable[] = [
     }
 ];
 
+/**
+ * What a store that keeps no feed log needs of the mark, when the database
+ * has the table: a purge clears it (`clearFeedLogMark`), so that the logs an
+ * earlier store left are evicted when a store that keeps them next starts.
+ * A database without the table holds no logs, and needs nothing.
+ */
+const purgeMark: RequiredTable = {
+    name: "feed_log_mark",
+    columns: ["id", "high", "epoch"],
+    indexes: [],
+    privileges: ["UPDATE"]
+};
+
 const fix = "Run setup.sql (or upgrade.sh) against this database as its owner, then grant.sql for the server's role.";
 
 /**
@@ -101,7 +114,8 @@ const fix = "Run setup.sql (or upgrade.sh) against this database as its owner, t
  * It reads the catalog only, as the server's own role: it creates and grants
  * nothing, because that role holds neither right (`grant.sql` gives it only
  * what it uses). The feed log's functions and tables are checked only for a store
- * that keeps feed logs, since no other store touches them.
+ * that keeps feed logs. Another store touches only the mark, which its purges
+ * clear, and only when the table exists (`purgeMark`).
  */
 export async function schemaErrors(connection: PoolClient, schema: string, feedLog: boolean): Promise<string[]> {
     const errors: string[] = [];
@@ -127,14 +141,15 @@ export async function schemaErrors(connection: PoolClient, schema: string, feedL
             errors.push(...await tableErrors(connection, schema, table));
         }
     }
+    else if (await tableExists(connection, `${schema}.${purgeMark.name}`)) {
+        errors.push(...await tableErrors(connection, schema, purgeMark));
+    }
     return errors;
 }
 
 async function tableErrors(connection: PoolClient, schema: string, table: RequiredTable): Promise<string[]> {
     const qualified = `${schema}.${table.name}`;
-    const { rows: [{ present }] } = await connection.query(
-        `SELECT to_regclass($1) IS NOT NULL AS present`, [qualified]);
-    if (!present) {
+    if (!await tableExists(connection, qualified)) {
         return [`The feed log table ${qualified} does not exist in this database.`];
     }
     const errors: string[] = [];
@@ -193,6 +208,12 @@ async function tableErrors(connection: PoolClient, schema: string, table: Requir
             `which the feed log table ${qualified} takes its ids from.`);
     }
     return errors;
+}
+
+async function tableExists(connection: PoolClient, qualified: string): Promise<boolean> {
+    const { rows: [{ present }] } = await connection.query(
+        `SELECT to_regclass($1) IS NOT NULL AS present`, [qualified]);
+    return present;
 }
 
 async function currentUser(connection: PoolClient): Promise<string> {

@@ -54,7 +54,7 @@ import {
 import { ResultSetFact, ResultSetRow, ResultSetTree, resultSqlFromSpecification, SqlQueryTree } from "./specification-result-sql";
 import { sqlFromFeed } from "./specification-sql";
 import { checkSchema } from "./schema-check";
-import { FeedLogController, LoggedFact, PostgresFeedLog, SaveTicket, fencedErrorCode } from "./feed-log";
+import { clearFeedLogMark, FeedLogController, LoggedFact, PostgresFeedLog, SaveTicket, fencedErrorCode } from "./feed-log";
 import { isLogBookmark } from "../feeds/feed-log/log-bookmark";
 import { FeedLogTrigger } from "../feeds/feed-log/demand";
 import { purgeDescendantsSql, purgeSqlFromSpecifications } from "./purge-sql";
@@ -435,7 +435,8 @@ export class PostgresStore implements Storage {
      * (`schema-check.ts`): the save function `setup.sql` creates, which this
      * store's role must be able to EXECUTE, and, for a store that keeps feed
      * logs, the feed log's functions and its tables as this version writes
-     * them.
+     * them. A store that keeps none needs UPDATE on the feed log's mark, when
+     * the database has that table, because its purges clear it.
      *
      * A host awaits it before it accepts traffic (`JinagaServerInstance.ready`).
      * Saves, and feed reads of a store with feed logs, await it as well, so a
@@ -1182,15 +1183,24 @@ export class PostgresStore implements Storage {
     }
 
     /**
-     * Run a purge's deletes. A log holds tuples of facts and does not follow
-     * a purge, so a store that keeps logs runs them through the log, which
-     * evicts every log in the same transaction (`PostgresFeedLog.purge`).
+     * Run a purge's deletes, in one transaction. A log holds tuples of facts
+     * and does not follow a purge, so a store that keeps logs runs them
+     * through the log, which evicts every log in the same transaction
+     * (`PostgresFeedLog.purge`). A store that keeps none clears the mark in
+     * the same transaction (`clearFeedLogMark`), so the logs an earlier
+     * store left are evicted when a store that keeps logs next starts.
      */
     private async deleteForPurge(deletes: (connection: PoolClient) => Promise<number>): Promise<number> {
         if (this.feedLog) {
             return await this.feedLog.purge(deletes);
         }
-        return await this.connectionFactory.with(deletes);
+        return await this.connectionFactory.withTransaction(async connection => {
+            const count = await deletes(connection);
+            if (count > 0) {
+                await clearFeedLogMark(connection, this.schema);
+            }
+            return count;
+        });
     }
 
     async loadBookmark(feed: string): Promise<string> {

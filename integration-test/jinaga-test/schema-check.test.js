@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
-const { dehydrateFact, Trace } = require('jinaga');
+const { dehydrateFact, dehydrateReference, Trace } = require('jinaga');
 const { defaultTrigger, JinagaServer, PostgresStore } = require('./jinaga-server');
 
 // A database that has not run this version's setup.sql and grant.sql lacks
@@ -93,6 +93,40 @@ async function firstSave(connectionString, feedLog) {
     try {
         const store = new PostgresStore(pool, 'public', undefined, feedLog ? defaultTrigger : null);
         return await store.save(envelopesOf({ type: 'SchemaCheck.Thing', id: Math.random().toString(36) }));
+    }
+    finally {
+        await pool.end();
+    }
+}
+
+// Save a root with two children, then purge, through a store with no feed log,
+// every descendant of the root but the trigger, running `alter` as the
+// database's owner between the two. Reports the count, or the purge's error,
+// and whether the other child is still stored.
+async function purgeWithLogOff(connectionString, alter) {
+    const pool = quiet(new Pool({ connectionString, max: 2 }));
+    try {
+        const store = new PostgresStore(pool, 'public', undefined, null);
+        const root = { type: 'SchemaCheck.Root', id: Math.random().toString(36) };
+        const trigger = { type: 'SchemaCheck.Child', root, name: 'trigger' };
+        const child = { type: 'SchemaCheck.Child', root, name: 'purged' };
+        await store.save([...envelopesOf(trigger), ...envelopesOf(child)]);
+        if (alter) {
+            await scratch.admin.query(alter);
+        }
+        let count = null;
+        let error = null;
+        try {
+            count = await store.purgeDescendants(dehydrateReference(root), [dehydrateReference(trigger)]);
+        }
+        catch (e) {
+            error = e.message;
+        }
+        const childRef = dehydrateReference(child);
+        const { rows } = await pool.query(
+            `SELECT 1 FROM public.fact f JOIN public.fact_type t ON t.fact_type_id = f.fact_type_id` +
+            ` WHERE t.name = $1 AND f.hash = $2`, [childRef.type, childRef.hash]);
+        return { count, error, childStored: rows.length > 0 };
     }
     finally {
         await pool.end();
@@ -214,6 +248,34 @@ describe("the server's check of its database", () => {
 
             const message = await refusal(server(connectionString, { feedLog: { enabled: true } }).ready());
             expect(message).toContain(`The role ${appUser} lacks USAGE on the sequence public.feed_log_instance_instance_id_seq`);
+            expect(message).toContain('grant.sql');
+        });
+
+        it("purges with the log off in a database without the table that holds the mark", async () => {
+            // A database with no mark holds no feed logs, so there is no mark to clear.
+            const connectionString = await scratchDatabase('DROP TABLE public.feed_log_mark');
+
+            const { count, childStored } = await purgeWithLogOff(connectionString);
+            expect(count).toBeGreaterThan(0);
+            expect(childStored).toBe(false);
+        });
+
+        it("refuses to start with the log off, and fails a purge, without UPDATE on the mark", async () => {
+            // A purge with the log off clears the mark, so that the next
+            // store with the log on evicts every log rather than serve a
+            // purged fact from one.
+            // The facts are saved before the privilege is revoked, because a
+            // save checks the database as a start does.
+            const connectionString = await scratchDatabase();
+            const outcome = await purgeWithLogOff(connectionString,
+                `REVOKE UPDATE ON public.feed_log_mark FROM ${appUser}`);
+            expect(outcome.error).toContain('public.feed_log_mark');
+            expect(outcome.error).toContain('grant.sql');
+            // The purge rolled back: purging without clearing the mark is refused.
+            expect(outcome.childStored).toBe(true);
+
+            const message = await refusal(server(connectionString).ready());
+            expect(message).toContain(`The role ${appUser} lacks UPDATE on the feed log table public.feed_log_mark`);
             expect(message).toContain('grant.sql');
         });
 
