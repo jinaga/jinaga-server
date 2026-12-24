@@ -63,6 +63,10 @@ const O = {
     cache: opt(["--cache"], "1") !== "0",
     // Sample pg_stat_activity every this many ms in the measured window (0: off).
     sampleWaitsMs: num(["--sample-waits-ms"], 0),
+    // Sample how far the feed log's durable mark (feed_log_mark.high) lags
+    // max(fact_id), in facts, every this many ms in the measured window (0:
+    // off; a checkout without the mark reports nothing).
+    sampleMarkMs: num(["--sample-mark-ms"], 0),
     // Also count backends idle in a transaction (waiting on their client).
     sampleIdleInTxn: opt(["--sample-idle-in-txn"], "0") === "1",
     // Writers save back to back instead of one per --ratio reads (a
@@ -444,6 +448,37 @@ async function relationSizes(admin: Client, patterns: string[]) {
  * NOTIFYs takes a database-wide lock (Lock:object); the save lock is an
  * advisory lock (Lock:advisory).
  */
+/**
+ * Sample max(fact_id) − feed_log_mark.high every `everyMs`: the facts a
+ * restart would rerun. Resolves to the samples' median, p99 and max, or null
+ * where the schema has no mark.
+ */
+function startMarkSampler(admin: Client, everyMs: number) {
+    const lags: number[] = [];
+    let stop = false, missing = false;
+    const loop = (async () => {
+        while (!stop && !missing) {
+            try {
+                const { rows } = await admin.query(
+                    `SELECT (SELECT max(fact_id) FROM fact) - (SELECT high FROM feed_log_mark) AS lag`);
+                if (rows[0].lag !== null) lags.push(Number(rows[0].lag));
+            }
+            catch {
+                missing = true;
+            }
+            await sleep(everyMs);
+        }
+    })();
+    return async () => {
+        stop = true;
+        await loop;
+        if (lags.length === 0) return null;
+        lags.sort((a, b) => a - b);
+        const at = (q: number) => lags[Math.min(lags.length - 1, Math.floor(q * lags.length))];
+        return { samples: lags.length, p50: at(0.5), p99: at(0.99), max: lags[lags.length - 1] };
+    };
+}
+
 function startWaitSampler(admin: Client, everyMs: number) {
     const counts = new Map<string, number>();
     let samples = 0, stop = false;
@@ -625,6 +660,9 @@ async function main() {
     const samplerClient = O.sampleWaitsMs > 0 ? new Client({ connectionString: ADMIN_URI }) : null;
     if (samplerClient) await samplerClient.connect();
     const sampler = samplerClient ? startWaitSampler(samplerClient, O.sampleWaitsMs) : null;
+    const markClient = O.sampleMarkMs > 0 ? new Client({ connectionString: ADMIN_URI }) : null;
+    if (markClient) await markClient.connect();
+    const markSampler = markClient ? startMarkSampler(markClient, O.sampleMarkMs) : null;
     const t0 = performance.now();
     heldChange(0);
     measuring = true;
@@ -640,6 +678,8 @@ async function main() {
     const log1 = mech.stats();
     const waits = sampler ? await sampler() : null;
     if (samplerClient) await samplerClient.end();
+    const mark = markSampler ? await markSampler() : null;
+    if (markClient) await markClient.end();
     const pss = await statementStats(admin);
     const rel = await relationSizes(admin, mech.logTablePatterns);
 
@@ -710,6 +750,8 @@ async function main() {
         pss_lock_calls: pss.lockCalls, pss_lock_ms: round(pss.lockMs, 1),
         pss_call_calls: pss.callCalls, pss_call_ms: round(pss.callMs, 1),
         wait_samples: waits ? waits.samples : "", waits: waits ? waits.text : "",
+        mark_lag_samples: mark ? mark.samples : "", mark_lag_p50: mark ? mark.p50 : "",
+        mark_lag_p99: mark ? mark.p99 : "", mark_lag_max: mark ? mark.max : "",
         top_statement: pss.top[0] ? String(pss.top[0].query).slice(0, 160) : "",
         error_sample: errorSamples[0] ?? "",
     };

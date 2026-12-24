@@ -20,6 +20,15 @@ restored seed; 15 s warm-up, 60 s measured. Raw rows are in `results/`;
 
 > **Stale (before #385).** Write latency, write throughput and the read rates of loaded cells in this file were measured with the save statement that scanned `fact` under the save lock; jinaga-server#385 replaced it. Read cost per read (the sweep) and the log's own write overhead still stand. See [After #385](#after-385-2026-12-22).
 
+**Crash recovery, in short (2026-12-24).** A feed log now survives a crash
+between a save's commit and its log calls: a durable mark, a rerun at
+startup of every fact above it, and fences on the save lock, as jinaga-spec
+proves in `FeedLogRecovery.lean`. The save path costs nothing measurable;
+the log's write p50 fell 18–27% because the generation map replaced two
+per-save statements. The mark trails `max(fact_id)` by 5–42 facts at
+90–530 writes/s, a server serves 16–40 ms after it starts, and reruns cost
+about 0.2 ms per fact. See [Crash recovery](#crash-recovery-2026-12-24).
+
 **After #385, in short.** A comment or title save costs 2 ms of Postgres CPU
 instead of 41–44 and takes 3 ms instead of 45; under 16 writers and 500
 readers the fallback's write p50 fell from 440 to 56 ms and its reads per
@@ -3614,3 +3623,227 @@ append's one call (its JSON and the tuples) is the peak either way.
   tuples back fill in one statement either way.
 - **The estimate does not follow growth** (unchanged): a probe's count
   stands until the instance is initialized.
+
+## Crash recovery (2026-12-24)
+
+Until this change, a feed log trusted that every committed save's log work
+also committed. A crash between a save's commit and its log calls left a
+ready log without the save's tuples, or still serving tuples the save
+excluded, for good. jinaga-spec now states the recovery protocol
+(`FeedLogRecovery.lean`) and proves it over every interleaving of saves,
+replies in any order, work completing in any order, failed calls, crashes,
+recoveries and re-initializations. Commit 4753cd0 implements it, 8326821
+settles the tests around it, and this section measures it. Head against a
+worktree of c75ee2b; raw rows in `results/recovery/`.
+
+### The change
+
+- **The mark.** `feed_log_mark` holds `m` and an epoch. Every committed fact
+  with `fact_id <= m` has had its log work committed. `m` moves to
+  `GREATEST(m, min(known, floors, pending - 1))` in its own statement, at
+  most every 100 ms once work completes, never under the save lock.
+  `known` is the largest id this process knows committed. A save is
+  outstanding from just before its insert, with `known` as its floor. Its
+  reply makes its facts pending, and only then is it dropped. A fact leaves
+  pending once its removal and append calls have committed.
+- **Startup** (`store.ready()`): one transaction under the save lock bumps
+  the epoch, empties `feed_log_revoked` and reads `max(fact_id)`. Instances
+  an earlier process left initializing are evicted, and every fact above
+  `m` is made pending and rerun in the background through the save's own
+  calls: batches of 200, backoff, and eviction of the logs of their types
+  after three failures in a row. With no mark (the first run with the
+  table: deployment) or more than 100,000 facts above it, startup evicts
+  every log and sets `m` to `max(fact_id)` instead.
+- **Fences.** A save passes its process's epoch and a per-save token to
+  `jinaga_insert_under_save_lock`. Once it holds the lock, the function
+  refuses a stale epoch (JF001) or a revoked token (JF002). A save whose
+  insert throws is settled by `jinaga_revoke_save`: under the save lock it
+  revokes the token and looks the facts up by hash. The insert either
+  committed, and its facts become pending, or it will never commit. The
+  floor stays until the settlement succeeds. A store fenced by another
+  store on its schema recovers again and retries, at most 3 times.
+- **Generations.** Each append and remove call writes an instance only in
+  the generation noted before the fact's inverse queries. Generations come
+  from an in-memory map of live instances. With one process per database,
+  the map is exact: it is set after `initialize`'s step 1, before the
+  backfill snapshot, and an entry is dropped only after its eviction
+  commits. This replaces the per-save instance lookup. Pin ids come from
+  the insert's `RETURNING`, so the per-save `factIds` statement is gone too.
+- **S1, S2, S3.** An `L` bookmark read with the log disabled restarts from
+  `""` instead of throwing (S1). Adopting a ready instance records no init
+  cost (S2). A ready log an earlier run left is adopted at its first read,
+  which `replay_above` and `recovered_delivered` make safe: a tuple it lacks
+  lands above its watermark and reaches every reader who keeps reading (S3).
+
+### Defects, before → after
+
+Each test below fails at c75ee2b, or on head before its fix, and passes at
+head. `feed-log-recovery.test.js` runs on `public` at the base, where the
+`alt` schema had not been made.
+
+| defect | test (`feed-log-recovery.test.js`) | before | after |
+|---|---|---|---|
+| D1: crash after the commit, before the append | reruns at startup the append a crash cut off after the save committed | log lacks the tuple | pass |
+| D1: crash before the removal | reruns at startup the removal a crash cut off | removed tuple still served | pass |
+| D1: failed append, swallowed eviction | keeps a fact pending, and the log converges, when its append fails and so does the eviction meant to recover it | log lacks the tuple | pass |
+| mark passes an unfinished save | keeps the mark below a save that commits first and completes last, and recovery restores it | log lacks the tuple | pass |
+| lost reply | logs the facts of a save whose insert committed and whose reply was lost | committed, never logged | pass |
+| failed save still at the lock | settles a failed save whose insert still waits at the save lock before looking its facts up | committed after the lookup, never logged (head before the token fence too) | pass |
+| failed save after settlement | refuses the insert of a failed save that reaches the database only after its failure was settled | committed, never logged (head before the token fence too) | JF002, nothing committed |
+| dead process ahead of startup | recovers a save of a dead process that takes the save lock ahead of the new process's startup | log lacks the tuple | pass |
+| dead process after recovery | refuses a save of a dead process that reaches the save lock after a new process recovered | committed, never logged | JF001 |
+| D2: stale generation | never writes a tuple queried against one generation into the next | removed tuple served | pass |
+| D3: abandoned initialization | evicts at startup an initialization a crash interrupted | `initializing` | `evicted` |
+| S2 | adopts a log an earlier run left ready without recording an init | 1 initialization | 0 |
+| S3 | serves an L-bookmark from a stored ready log at the first read after a restart | `L` bookmark replays every tuple | pass |
+| S1 | replays a log bookmark from the start | `Invalid bookmark L3:1` | restarts from `""` |
+
+The 17 vectors of jinaga-spec 0bb970b (`test/feeds/feed-log-recovery/`,
+pinned in its own `jinaga-spec.ref`) run as a harness that parks the
+store's calls at each step a vector names: issue, save, reply or lost reply,
+generation, query, remove, append, failures, crash, fence, deployment,
+re-initialization and reads. Each asserts facts, served tuples, rows,
+removals, the reader's tuples and the bounds on `m`. All 17 pass.
+
+### Mutations
+
+Each mutant is one edit to `feed-log.ts`, `postgres-store.ts` or the SQL.
+Every one fails at least one test.
+
+| mutant | what it breaks | failing tests |
+|---|---|---|
+| maxCompleted | `m` advances to the largest completed id | 3: completes-last; vectors out-of-order-completion, out-of-order-return |
+| earlyMark | a fact counts done once queried | 22, 16 of the 17 vectors |
+| skipRemovals | recovery reruns appends only | 2: crash before the removal; vector replay-removal |
+| noGeneration | calls write whatever generation is live | 1: vector generation-noted-before-reinit |
+| noRecovery | startup reruns nothing | 10 |
+| failDone | a failed call counts done | 2: swallowed eviction; vector failed-call-retried |
+| noFence | the insert ignores the epoch (and so the token) | 5 |
+| noToken | the save passes no token | 3: both settle tests; vector failed-save |
+| blindFloor | a failed save's floor is dropped without a lookup | 5, vector lost-reply among them |
+| noSettle | the lookup runs without revoking the token | 3 |
+| fenceAfterRead | startup reads `max(fact_id)` before the bump | 1: ahead of the new process's startup |
+
+fenceAfterRead escapes the vector harness, which cannot fit a commit
+between the read and the bump. The hand test holds the lock so that a dead
+process's save takes it first.
+
+### Save-path overhead
+
+`split.sh`: 16 writers back to back in one process, with 16 light readers
+(alone) or 500 closed-loop readers on the writers' event loop (beside), the
+log with its watermark cache and the fallback, head and base interleaved, 2
+runs of 30 s each. Medians of the runs, range in brackets (`ana-split.md`).
+
+| cell | mechanism | writes/s, base → head | write p50 ms | write p99 ms | afterSave ms/save | write checkouts/save | PG CPU s/s |
+|---|---|---|---|---|---|---|---|
+| alone | log+cache | 545 [484–606] → 530 [464–596] | 29.3 → 30.2 | 42.0 → 42.0 | 2.85 → 2.19 | 1.00 → 1.02 | 1.75 → 1.66 |
+| alone | fallback | 619 → 608 | 24.7 → 25.2 | 41.2 → 41.1 | – | 1.00 → 1.00 | 1.77 → 1.77 |
+| beside | log+cache | 180 [175–185] → 199 [186–213] | 91.9 → 80.8 | 128 → 119 | 31.6 → 20.5 | 1.00 → 1.05 | 1.15 → 1.20 |
+| beside | fallback | 400 → 401 | 39.1 → 39.4 | 61.0 → 58.0 | – | 1.00 → 1.00 | 2.29 → 2.28 |
+
+Recovery adds no measurable cost to the save path. Alone, every difference
+is inside the run-to-run range. Beside 500 readers, the log's saves got
+faster: `afterSave` takes 20.5 ms instead of 31.6, because it no longer
+looks up the instances each save touches or the fact ids it pins (both
+came from the generation map and the insert's `RETURNING`). The fallback,
+which keeps no mark, ticket or generation map, is unchanged within 2%. The
+0.02–0.05 extra checkouts per save are the mark's advance, one statement
+on its own connection at most every 100 ms.
+
+`matrix.sh`: the W = 16 cells of the earlier matrix, R in {10, 100, 500},
+2 runs of 40 s (`ana-matrix.md`).
+
+| R | mechanism | writes/s, base → head | write p50 ms | write p99 ms | afterSave ms/save | reads/s |
+|---|---|---|---|---|---|---|
+| 10 | log+cache | 91.5 → 92.7 | 9.23 → 7.57 | 18.5 → 15.4 | 4.33 → 2.95 | 9,152 → 9,269 |
+| 100 | log+cache | 121 → 121 | **29.2 → 21.2** | 58.1 → 41.4 | 16.8 → 9.87 | 12,053 → 12,145 |
+| 500 | log+cache | 170 → 200 | **97.0 → 80.4** | 139 → 116 | 33.1 → 21.9 | 22,651 → 22,211 |
+| 10 | fallback | 29.3 → 29.8 | 4.11 → 4.15 | 10.9 → 11.4 | – | 2,932 → 2,979 |
+| 100 | fallback | 40.5 → 38.7 | 15.6 → 16.1 | 29.1 → 29.1 | – | 4,045 → 3,867 |
+| 500 | fallback | 70.4 → 68.8 | 39.7 → 40.4 | 59.9 → 64.6 | – | 7,036 → 6,882 |
+
+The same picture: the log's write median falls 18–27% for the statements
+the generation map removed, and the fallback moves within its noise
+(±4%). Reads per second are unchanged within 2%.
+
+How far the durable mark trails `max(fact_id)`, sampled every 50 ms on
+head's log runs: how many facts a crash at that moment would leave to rerun.
+
+| cell | writes/s | mark lag p50 (facts) | p99 | max |
+|---|---|---|---|---|
+| matrix R=10 | 92.7 | 5 | 12.5 | 15 |
+| matrix R=100 | 121 | 8 | 17.5 | 19.5 |
+| matrix R=500 | 200 | 25 | 37.5 | 41 |
+| split, beside | 199 | 24.5 | 37.5 | 38.5 |
+| split, alone | 530 | 41.5 | 69.5 | 74.5 |
+
+The lag is about 0.1–0.2 s of writes: the 100 ms interval plus the work in
+flight. A crash leaves at most a few dozen facts to rerun at these rates.
+
+### Recovery time
+
+`recovery.ts`: a server keeps N logs (`sitePosts` of N seed sites), its mark
+reaches `max(fact_id)`, and it dies with K posts to those sites committed
+but not logged, as a crash between the commit and the calls leaves them. A
+new server starts on the same database. `ready` is the startup transaction
+and loading the facts above the mark, which a server does before it
+serves. Recovery is the time until every rerun has committed and the mark
+is at `max(fact_id)`, measured from the start of `ready`. Two runs, each on
+a fresh copy of the seed (100,082 facts): rep 1 / rep 2.
+
+| K facts above m | N logs | ready ms | recovery ms | rerun batches | first read after restart, median ms | first init, median ms | first reads from the stored log | inits after restart | logs mismatched |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 20 | 24.7 / 16.0 | 6.4 / 3.8 | 0 | 1.58 / 1.55 | 13.5 / 12.7 | 20 of 20 | 0 | 0 |
+| 1,000 | 20 | 28.3 / 27.7 | 255 / 248 | 5 | 1.49 / 1.49 | 13.6 / 13.5 | 20 of 20 | 0 | 0 |
+| 10,000 | 20 | 36.6 / 39.8 | 1,774 / 2,084 | 50 | 1.22 / 1.49 | 14.3 / 16.8 | 20 of 20 | 0 | 0 |
+| 1,000 | 1 | 22.5 / 28.1 | 237 / 361 | 5 | 4.16 / 4.28 | 102 / 108 | 1 of 1 | 0 | 0 |
+| 1,000 | 100 | 25.3 / 26.5 | 253 / 299 | 5 | 1.08 / 1.19 | 7.3 / 7.3 | 100 of 100 | 0 | 0 |
+| 1,000 | 300 | 34.2 / 31.2 | 265 / 274 | 5 | 0.86 / 0.87 | 5.8 / 6.4 | 300 of 300 | 0 | 0 |
+
+- **A server serves within 16–40 ms of starting**, whatever the backlog:
+  `ready` reads the facts above the mark but does not wait for their work.
+- **Reruns cost about 0.2 ms per fact** (40–50 ms per batch of 200),
+  linear in K and flat in N: a fact's inverses reach only the logs it lands
+  in. At the mark lags above, a crash leaves well under 10 ms of reruns.
+- **S3: every stored log serves its first read** after the restart, with
+  no init (0 initializations), at the cost of a warm log read (0.9–4 ms).
+  At c75ee2b, an `L` bookmark read after a restart went to the fallback and
+  replayed every tuple of the feed (the S3 test).
+- The first 20 logs (or all, when fewer) hold as many tuples as the feed
+  query returns, after every run.
+- Not measured: the deployment path (no mark, or over 100,000 facts above
+  it), which evicts every log and moves the mark. It costs one eviction of
+  every log, then each log's init again on demand.
+
+### Fence cost
+
+`recovery.ts --fence-bench 5000`: `jinaga_insert_under_save_lock` with a
+statement that inserts nothing, 5,000 calls back to back on one connection,
+twice each way.
+
+| call | median µs | mean µs |
+|---|---|---|
+| without fences (no epoch, no token) | 89 / 87 | 96 / 92 |
+| with the epoch and a token | 108 / 106 | 116 / 114 |
+
+The two checks add about 19 µs inside the save lock per save: a read of
+`feed_log_mark` and an index probe of `feed_log_revoked`. A comment save
+costs about 2 ms of Postgres CPU under the lock (after #385), so the fence
+adds about 1% to it. The settlement (`jinaga_revoke_save`) runs only for a
+save whose insert threw.
+
+### Limits
+
+- One process per database, as before: the generation map and the epoch
+  assume it. A second store on one schema fences the first, which recovers
+  and retries. That keeps tests with several stores working, but two
+  serving processes would fence each other on every save.
+- The reruns of a new store run inverse queries for every live instance in
+  the database. On an integration database grown to 5.7 million facts over
+  many runs, a second store's rerun of 3 facts took more than a minute.
+  Fresh databases, as `run.sh` makes them, take milliseconds.
+- `save-commit-order.test.js` "completes another save while the saving
+  client is not reading" failed once in 15 runs: the lock was seen held
+  after the statement returned. That file opens no store with a log, and
+  with no epoch the insert function runs the base's statement.

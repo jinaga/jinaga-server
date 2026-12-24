@@ -1,0 +1,2 @@
+label,timestamp,calls,epoch,unfenced_r1_median_us,unfenced_r1_mean_us,fenced_r1_median_us,fenced_r1_mean_us,unfenced_r2_median_us,unfenced_r2_mean_us,fenced_r2_median_us,fenced_r2_mean_us
+fence,2026-12-24T01:12:31.774Z,5000,2,89,96,108,116,87,92,106,114
