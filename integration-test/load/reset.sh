@@ -7,7 +7,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-LOAD_SCRATCH="${LOAD_SCRATCH:-/tmp/claude-0/s/920025926980/scratchpad}"
+LOAD_SCRATCH="${LOAD_SCRATCH:-$SCRIPT_DIR/.scratch}"
 SEED_DIR="${LOAD_SEED_DIR:-$LOAD_SCRATCH/loadseed}"
 PGPORT="${LOAD_PGPORT:-5432}"
 DB="${LOAD_DB:-loadtest}"

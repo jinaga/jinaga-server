@@ -20,10 +20,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PGBIN=/usr/lib/postgresql/16/bin
-LOAD_SCRATCH="${LOAD_SCRATCH:-/tmp/claude-0/s/920025926980/scratchpad}"
-# Not under the scratchpad: /tmp/claude-0 is reset to mode 700 from time to
-# time, which takes the postgres user's path to its data directory away and
-# makes the checkpointer PANIC. Large files (dump, manifest) stay in scratch.
+LOAD_SCRATCH="${LOAD_SCRATCH:-$SCRIPT_DIR/.scratch}"
+# The data directory is kept apart from LOAD_SCRATCH, under a path the
+# postgres user owns: if a directory above it loses the postgres user's
+# access mid-run, the checkpointer PANICs. Large files (dump, manifest) stay
+# in LOAD_SCRATCH.
 PGROOT="${LOAD_PGROOT:-/var/lib/postgresql/loadtest}"
 PGDATA="${LOAD_PGDATA:-$PGROOT/data}"
 PGPORT="${LOAD_PGPORT:-5432}"

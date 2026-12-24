@@ -43,9 +43,11 @@ were measured before the cross-process code was removed, and no longer apply; th
 | `recovery.ts` | The feed log's crash recovery: a server keeps N logs and its mark reaches max(fact_id), K saves commit through a store without the log (what a crash between a save's commit and its log calls leaves), and a new server starts; `ready()` time, time until every recovered fact's work has committed, and each log's first read after the restart. `--fence-bench N` times `jinaga_insert_under_save_lock` with and without the epoch and token. `results/recovery/recovery.csv`, `fence-bench.csv`. `run.ts --sample-mark-ms` samples how far the mark lags max(fact_id). |
 | `RESULTS.md` | The measurements of December 2026 and what they show. The raw rows, and the per-campaign scripts and analyzer output it names, are not committed here: they are in the history of branch `claude/lucid-euler-834q9k` at commit b2b8798, under `integration-test/load/results/`. |
 
-The data directory is not under the scratchpad because `/tmp/claude-0` is
-periodically reset to mode 700, which makes the postgres user lose its data
-directory mid-run (the checkpointer PANICs).
+Large files (the seed dump and manifest) go to `$LOAD_SCRATCH`, by default
+`integration-test/load/.scratch`, which git ignores. The Postgres data
+directory is kept apart from it, under a path the postgres user owns: if a
+directory above it loses the postgres user's access mid-run, the checkpointer
+PANICs.
 
 ## Model and shapes
 

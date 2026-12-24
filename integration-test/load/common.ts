@@ -3,7 +3,7 @@
 import { buildFeeds, computeHash, FactRecord, FactReference, Specification, SpecificationParser } from "jinaga";
 import { existsSync, readdirSync, readFileSync } from "fs";
 
-export const SCRATCH = process.env.LOAD_SCRATCH ?? "/tmp/claude-0/s/920025926980/scratchpad";
+export const SCRATCH = process.env.LOAD_SCRATCH ?? `${__dirname}/.scratch`;
 export const PGPORT = process.env.LOAD_PGPORT ?? "5432";
 export const DB = process.env.LOAD_DB ?? "loadtest";
 export const APP_URI = process.env.LOAD_APP_URI ?? `postgresql://dev:devpw@localhost:${PGPORT}/${DB}`;
