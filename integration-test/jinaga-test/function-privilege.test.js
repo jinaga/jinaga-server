@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
 const { dehydrateFact, Trace } = require('jinaga');
-const { PostgresStore } = require('./jinaga-server');
+const { defaultTrigger, PostgresStore } = require('./jinaga-server');
 
 // PostgreSQL grants EXECUTE on a new function to PUBLIC. The save function
 // takes the save lock and then runs whatever statement it is given, so if
@@ -126,14 +126,37 @@ describe("EXECUTE on the schema's functions", () => {
         // the call would take the save lock and hold it while the statement ran.
         const call = untrusted.query(
             `SELECT * FROM public.jinaga_insert_under_save_lock(0, 'public',` +
-            ` 'SELECT 0, 0, ''x''::character varying', ARRAY[]::text[])`);
+            ` 'SELECT 0, 0, ''x''::character varying', ARRAY[]::text[], NULL::bigint, NULL::uuid)`);
 
         expect(await failure(call)).toMatch(/^permission denied for function jinaga_insert_under_save_lock$/);
     });
 
-    it("lets the server's role save and read", async () => {
+    it("refuses a role that can only connect a call of every function", async () => {
+        const { admin, untrusted } = await scratchDatabase();
+        const { rows } = await admin.query(
+            `SELECT p.proname AS name,` +
+            ` array(SELECT format_type(t, NULL) FROM unnest(p.proargtypes) t) AS types` +
+            ` FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace` +
+            ` WHERE n.nspname = 'public' AND p.proname LIKE 'jinaga\\_%'` +
+            ` ORDER BY 1`);
+
+        const refusals = [];
+        for (const { name, types } of rows) {
+            const call = untrusted.query(
+                `SELECT * FROM public.${name}(${types.map(type => `NULL::${type}`).join(', ')})`);
+            refusals.push({ name, error: await failure(call) });
+        }
+
+        expect(refusals.length).toBeGreaterThan(0);
+        expect(refusals).toEqual(rows.map(({ name }) => ({ name, error: `permission denied for function ${name}` })));
+    });
+
+    it.each([
+        ['without a feed log', null],
+        ['with a feed log', defaultTrigger]
+    ])("lets the server's role save and read %s", async (_, trigger) => {
         const { app } = await scratchDatabase();
-        const store = new PostgresStore(app, 'public');
+        const store = new PostgresStore(app, 'public', undefined, trigger);
         const fact = { type: 'FunctionPrivilege.Thing', id: Math.random().toString(36) };
 
         const saved = await store.save(envelopesOf(fact));

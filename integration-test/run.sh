@@ -20,6 +20,9 @@ cp ../grant.sql ./jinaga-test/jinaga-server/grant.sql
 # The content vectors, so the Postgres run checks the files test/content/jinaga-spec.ref
 # pins rather than a second copy of them.
 cp -R ../test/content ./jinaga-test/jinaga-server/content
+# The feed-log crash-recovery vectors, which feed-log-recovery.test.js drives
+# against the server, pinned by test/feeds/feed-log-recovery/jinaga-spec.ref.
+cp -R ../test/feeds/feed-log-recovery ./jinaga-test/jinaga-server/feed-log-recovery
 docker build -t jinaga-test ./jinaga-test
 
 cleanup() {

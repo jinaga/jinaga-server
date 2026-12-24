@@ -33,7 +33,8 @@ export class StoreObservableSource extends ObservableSourceImpl {
 /**
  * The server's store, notifying its observable source of the facts each save
  * adds. The notification follows the inner store's save, so it comes after
- * the save has committed, and before the save returns, so a caller that
+ * the save has committed and, for a store that keeps feed logs, after the
+ * logs hold the save's tuples; and before the save returns, so a caller that
  * awaits a save has had its listeners run, as a fact manager's save does.
  */
 export class NotifyingStore implements Storage {
