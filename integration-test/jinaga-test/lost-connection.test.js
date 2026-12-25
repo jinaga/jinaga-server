@@ -6,12 +6,12 @@ const host = "db";
 // const host = "localhost";
 const connectionString = `postgresql://dev:devpw@${host}:5432/integrationtest`;
 
-// The purge server's pool carries an application name of this test's choosing,
-// so the backend that is waiting for the lock can be told from every other
-// connection on this database. The suite runs its files in parallel against
-// one database, and terminating the wrong backend would fail another file.
-// The seeding server below carries no such name, so only the purge server's
-// connections are in the search.
+// The purge server's pool carries an application name of this test's choosing.
+// The backend search below does not rely on it: the suite runs its files in
+// parallel against one database, so the search asks PostgreSQL which backend
+// this test's own transaction is blocking rather than matching a name. The
+// name is here so that the diagnostic snapshot of a timeout says which
+// connection was whose.
 const applicationName = 'jinaga-lost-connection-test';
 const purgeConnectionString = `${connectionString}?application_name=${applicationName}`;
 
@@ -27,24 +27,40 @@ function delay(milliseconds) {
     return new Promise(resolve => setTimeout(resolve, milliseconds));
 }
 
-// The purge server's backend that is waiting for a lock. Only the purge is
-// waiting: the blocker holds one fact row that only the purge deletes, and the
-// application name keeps the search inside that one server.
-async function waitingPurgeBackend(blocker) {
+// The backend this test's own transaction is blocking. `pg_blocking_pids`
+// names it directly, which is stronger than matching on an application name
+// and a wait event: it cannot match a lock wait anywhere else in the suite,
+// because the row being waited for is in this file's own fact tree, and it
+// does not depend on the application name reaching the server at all.
+//
+// `settled` lets a purge that never waits fail here with its own result,
+// rather than as a silent timeout that says nothing about why.
+async function backendBlockedByUs(blocker, settled) {
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
+        if (settled.value !== null) {
+            throw new Error('The purge settled without ever waiting for the held row: ' +
+                JSON.stringify(settled.value));
+        }
         const { rows } = await blocker.query(
             `SELECT pid FROM pg_stat_activity
              WHERE datname = current_database()
-               AND application_name = $1
-               AND state = 'active'
-               AND wait_event_type = 'Lock'`, [applicationName]);
+               AND pid <> pg_backend_pid()
+               AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
         if (rows.length > 0) {
             return rows[0].pid;
         }
         await delay(100);
     }
-    throw new Error('No purge-server backend was waiting for the lock within 20 seconds.');
+    // What every connection on this database was doing, so a timeout reports
+    // the state it timed out in rather than only that it timed out.
+    const { rows } = await blocker.query(
+        `SELECT pid, application_name, state, wait_event_type, wait_event,
+                left(query, 200) AS statement
+         FROM pg_stat_activity
+         WHERE datname = current_database()`);
+    throw new Error('No backend was blocked by this test within 20 seconds. Activity: ' +
+        JSON.stringify(rows));
 }
 
 describe("A connection lost while an operation holds it", () => {
@@ -117,13 +133,15 @@ describe("A connection lost while an operation holds it", () => {
             'DELETE FROM public.fact WHERE hash = $1', [itemHash]);
         expect(held.rowCount).toBe(1);
 
-        // The rejection is attached before the terminate, so it is never an
-        // unhandled rejection while the poll below runs.
+        // The outcome is attached before the terminate, so it is never an
+        // unhandled rejection while the poll below runs, and so the poll can
+        // see that the purge settled early.
+        const settled = { value: null };
         const outcome = jPurge.purge().then(
-            () => ({ rejected: false, message: '' }),
-            error => ({ rejected: true, message: error.message }));
+            () => (settled.value = { rejected: false, message: '' }),
+            error => (settled.value = { rejected: true, message: error.message }));
 
-        const pid = await waitingPurgeBackend(blocker);
+        const pid = await backendBlockedByUs(blocker, settled);
         await blocker.query('SELECT pg_terminate_backend($1)', [pid]);
         await blocker.query('ROLLBACK');
 
