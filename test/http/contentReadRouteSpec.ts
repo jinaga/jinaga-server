@@ -17,9 +17,12 @@ import {
     FeedCache,
     MemoryStore,
     NetworkNoOp,
+    NoOpTracer,
     ObservableSource,
     PassThroughFork,
     RuleSet,
+    Trace,
+    Tracer,
     User,
     UserIdentity,
     buildModel,
@@ -32,6 +35,7 @@ import { ContentPolicy, ContentService } from "../../src/content/content-service
 import { DeclaredContentPolicy } from "../../src/content/declared-content-policy";
 import { MemoryContentIndex } from "../../src/content/memory-content-index";
 import { FileSystemObjectStore, contentHash } from "../../src/content/object-store";
+import { ContentRateLimiter } from "../../src/http/content-rate-limit";
 import { exceptContentRoutes, HttpRouter, RequestUser } from "../../src/http/router";
 import { JinagaServer } from "../../src/jinaga-server";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
@@ -271,6 +275,221 @@ const CONNECTED_TWO_GIVEN_PROOF = `
 // hand.
 const jinagaPath = "/jinaga";
 
+/**
+ * Markers a case sends through the server and then looks for in the log.
+ *
+ * One stands for the proof's text and one for the object's bytes, because NF-3
+ * names both and a line could leak either. Each is distinctive enough that its
+ * appearance anywhere in a captured line is this server having written it, and
+ * the proof's is spelled as a label name, since that is where a reader's own
+ * text goes in a specification.
+ */
+const ProofMarker = "gProofMarker9c2e4a17";
+const ObjectMarker = "OBJECT-MARKER-4b81f0d7-DO-NOT-LOG";
+
+/**
+ * The router, the content service behind it, and the facts the cases below
+ * read through it.
+ *
+ * Every server in this file is built from here and differs only in whether a
+ * rate limiter is mounted, which is the variable under test once a bucket
+ * enters the picture (#341).
+ */
+interface Fixture {
+    router: HttpRouter;
+    // The service the router was built over, so a case can count the reads
+    // that reached it. A request the limiter refused is one that never did
+    // (#341).
+    contentService: ContentService;
+    group: FactReference;
+    plainBytes: Buffer;
+    plainDocument: FactReference;
+    attachmentBytes: Buffer;
+    attachment: FactReference;
+    neverUploaded: FactReference;
+    slashHashBytes: Buffer;
+    slashHashDocument: FactReference;
+    // An object whose bytes carry `ObjectMarker`, uploaded and readable, so a
+    // case can send the marker through the server and then ask whether any
+    // byte of an object reached the log.
+    markedBytes: Buffer;
+    markedDocument: FactReference;
+}
+
+async function buildFixture(
+    directory: string,
+    contentRateLimiter?: ContentRateLimiter
+): Promise<Fixture> {
+    const storage = new MemoryStore();
+    const keystore = new MemoryKeystore();
+    const ownerFact = await keystore.getOrCreateUserFact(ownerIdentity);
+    const memberFact = await keystore.getOrCreateUserFact(memberIdentity);
+    // The stranger holds an identity and a key of their own, as a real
+    // caller the rules refuse would. Only group membership is withheld.
+    await keystore.getOrCreateUserFact(strangerIdentity);
+    const owner = new User(ownerFact.fields.publicKey);
+    const memberUser = new User(memberFact.fields.publicKey);
+
+    const groupFact = new Group(owner, "group-1");
+    const plainBytes = Buffer.from("the quick brown fox", "utf8");
+    const attachmentBytes = Buffer.from("%PDF-1.4 pretend", "utf8");
+    const markedBytes = Buffer.from(`an object carrying ${ObjectMarker}`, "utf8");
+    const slashHashed = documentWhoseFactHashHolds(groupFact, "/");
+
+    const graph: FactRecord[] = [
+        ...dehydrateFact(new Member(groupFact, memberUser)),
+        ...dehydrateFact(new Document(groupFact, contentHash(plainBytes), "text/plain")),
+        ...dehydrateFact(new Attachment(groupFact, contentHash(attachmentBytes))),
+        ...dehydrateFact(new Document(groupFact, contentHash(markedBytes), "text/plain")),
+        ...slashHashed.records,
+        // Stored, content-bearing, and never uploaded, so a read of it
+        // reaches RR-7 rather than RR-5.
+        ...dehydrateFact(new Document(groupFact, contentHash(Buffer.from("absent", "utf8")), "text/plain"))
+    ];
+    await storage.save(graph.map(fact => ({ fact, signatures: [] } as FactEnvelope)));
+
+    const plainDocument = contentFactNaming(Document.Type, contentHash(plainBytes));
+    const attachment = contentFactNaming(Attachment.Type, contentHash(attachmentBytes));
+    const markedDocument = contentFactNaming(Document.Type, contentHash(markedBytes));
+    const slashHashDocument = referenceOf(slashHashed.records, Document.Type);
+
+    function contentFactNaming(type: string, hash: string): FactReference {
+        const record = graph.find(
+            fact => fact.type === type && fact.fields.contentHash === hash)!;
+        return { type: record.type, hash: record.hash };
+    }
+
+    const factManager = new FactManager(
+        new PassThroughFork(storage),
+        new ObservableSource(storage),
+        storage,
+        new NetworkNoOp(),
+        []
+    );
+    const authorizationKeystore = new AuthorizationKeystore(
+        factManager,
+        storage,
+        keystore,
+        authorization(new AuthorizationRules(model)),
+        distribution(new DistributionRules([])));
+    const declared = new DeclaredContentPolicy(contentDeclarations);
+    const configured = new ConfiguredContentPolicy(
+        authorizationKeystore, storage, keystore,
+        distribution(new DistributionRules([])));
+    // The production policy, not a double: the declarations answer what a
+    // fact says about its object, and the configured rules answer who may
+    // read one, compared with a proof by canonical form (#323).
+    const policy: ContentPolicy = {
+        contentHash: fact => declared.contentHash(fact),
+        maxBytes: fact => declared.maxBytes(fact),
+        mediaType: fact => declared.mediaType(fact),
+        mayCreate: (user, fact) => configured.mayCreate(user, fact),
+        matches: proof => configured.matches(proof),
+        matchesNamed: proof => configured.matchesNamed(proof),
+        admits: (user, key, proof) => configured.admits(user, key, proof)
+    };
+    const contentService = new ContentService(
+        storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
+
+    // The objects these tests read. Uploaded through the service rather
+    // than over `PUT`, so a read's answer here never turns on the write
+    // route (#282), and no token is spent before a case begins.
+    await upload(contentService, memberIdentity, plainDocument, plainBytes);
+    await upload(contentService, memberIdentity, attachment, attachmentBytes);
+    await upload(contentService, memberIdentity, markedDocument, markedBytes);
+    await upload(contentService, memberIdentity, slashHashDocument, slashHashed.bytes);
+
+    return {
+        router: new HttpRouter(
+            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined,
+            contentService, contentRateLimiter),
+        contentService,
+        group: referenceOf(graph, Group.Type),
+        plainBytes,
+        plainDocument,
+        attachmentBytes,
+        attachment,
+        neverUploaded: contentFactNaming(Document.Type, contentHash(Buffer.from("absent", "utf8"))),
+        slashHashBytes: slashHashed.bytes,
+        slashHashDocument,
+        markedBytes,
+        markedDocument
+    };
+}
+
+async function upload(
+    service: ContentService,
+    identity: UserIdentity,
+    key: FactReference,
+    bytes: Buffer
+): Promise<void> {
+    const response = await service.write(identity, key, Readable.from([bytes]));
+    if (response.code !== "stored") {
+        throw new Error(
+            `Setting up ${key.type} ${key.hash} answered '${response.code}' rather than 'stored'.`);
+    }
+}
+
+/**
+ * The host setup `README.md` documents, and the one `src/debug.ts` and
+ * `replicator/index.ts` use: the parsers the other routes need, mounted
+ * everywhere except where a content route reads the request stream itself.
+ *
+ * `exceptContentRoutes` is the library's own, imported rather than restated,
+ * so every case below runs against the derivation a host actually gets. A
+ * suite that mounted `express.text()` over the content routes would pass while
+ * a replicator answered 400 to every read.
+ *
+ * The identity is read per request, so a case changes who is calling by
+ * assigning to the variable this closure reads rather than by starting a
+ * second server.
+ */
+async function startHost(
+    router: HttpRouter,
+    currentUser: () => RequestUser | null
+): Promise<{ server: Server, baseUrl: string }> {
+    const app = express();
+    app.use((req, _res, next) => {
+        const user = currentUser();
+        if (user) {
+            (req as any).user = user;
+        }
+        next();
+    });
+    app.use(exceptContentRoutes(jinagaPath), express.json());
+    app.use(exceptContentRoutes(jinagaPath), express.text());
+    app.use(jinagaPath, router.handler);
+    const server = app.listen(0);
+    await new Promise<void>(resolve => server.once("listening", () => resolve()));
+    return {
+        server,
+        baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    };
+}
+
+/** `POST /content/:factType/:factHash/read`, as a reader sends it. */
+function readFrom(
+    baseUrl: string,
+    key: FactReference,
+    body: string,
+    headers: { [name: string]: string } = {}
+): Promise<Response> {
+    return fetch(
+        `${baseUrl}${jinagaPath}/content/${encodeURIComponent(key.type)}/${encodeURIComponent(key.hash)}/read`,
+        {
+            method: "POST",
+            headers: { "Content-Type": "text/plain", ...headers },
+            body
+        });
+}
+
+/** `PUT /content/:factType/:factHash`, as an uploader sends it. */
+function putTo(baseUrl: string, key: FactReference, body: Buffer): Promise<Response> {
+    return fetch(
+        `${baseUrl}${jinagaPath}/content/${encodeURIComponent(key.type)}/${encodeURIComponent(key.hash)}`,
+        { method: "PUT", body: new Uint8Array(body) });
+}
+
 describe("POST /content/:factType/:factHash/read", () => {
     let server: Server;
     let baseUrl: string;
@@ -287,109 +506,14 @@ describe("POST /content/:factType/:factHash/read", () => {
 
     beforeEach(async () => {
         directory = await mkdtemp(join(tmpdir(), "content-read-"));
-        const storage = new MemoryStore();
-        const keystore = new MemoryKeystore();
-        const ownerFact = await keystore.getOrCreateUserFact(ownerIdentity);
-        const memberFact = await keystore.getOrCreateUserFact(memberIdentity);
-        // The stranger holds an identity and a key of their own, as a real
-        // caller the rules refuse would. Only group membership is withheld.
-        await keystore.getOrCreateUserFact(strangerIdentity);
-        const owner = new User(ownerFact.fields.publicKey);
-        const memberUser = new User(memberFact.fields.publicKey);
-
-        const groupFact = new Group(owner, "group-1");
-        plainBytes = Buffer.from("the quick brown fox", "utf8");
-        attachmentBytes = Buffer.from("%PDF-1.4 pretend", "utf8");
-        const slashHashed = documentWhoseFactHashHolds(groupFact, "/");
-        slashHashBytes = slashHashed.bytes;
-
-        const graph: FactRecord[] = [
-            ...dehydrateFact(new Member(groupFact, memberUser)),
-            ...dehydrateFact(new Document(groupFact, contentHash(plainBytes), "text/plain")),
-            ...dehydrateFact(new Attachment(groupFact, contentHash(attachmentBytes))),
-            ...slashHashed.records,
-            // Stored, content-bearing, and never uploaded, so a read of it
-            // reaches RR-7 rather than RR-5.
-            ...dehydrateFact(new Document(groupFact, contentHash(Buffer.from("absent", "utf8")), "text/plain"))
-        ];
-        await storage.save(graph.map(fact => ({ fact, signatures: [] } as FactEnvelope)));
-
-        group = referenceOf(graph, Group.Type);
-        plainDocument = contentFactNaming(Document.Type, contentHash(plainBytes));
-        attachment = contentFactNaming(Attachment.Type, contentHash(attachmentBytes));
-        neverUploaded = contentFactNaming(Document.Type, contentHash(Buffer.from("absent", "utf8")));
-        slashHashDocument = referenceOf(slashHashed.records, Document.Type);
-
-        function contentFactNaming(type: string, hash: string): FactReference {
-            const record = graph.find(
-                fact => fact.type === type && fact.fields.contentHash === hash)!;
-            return { type: record.type, hash: record.hash };
-        }
-
-        const factManager = new FactManager(
-            new PassThroughFork(storage),
-            new ObservableSource(storage),
-            storage,
-            new NetworkNoOp(),
-            []
-        );
-        const authorizationKeystore = new AuthorizationKeystore(
-            factManager,
-            storage,
-            keystore,
-            authorization(new AuthorizationRules(model)),
-            distribution(new DistributionRules([])));
-        const declared = new DeclaredContentPolicy(contentDeclarations);
-        const configured = new ConfiguredContentPolicy(
-            authorizationKeystore, storage, keystore,
-            distribution(new DistributionRules([])));
-        // The production policy, not a double: the declarations answer what a
-        // fact says about its object, and the configured rules answer who may
-        // read one, compared with a proof by canonical form (#323).
-        const policy: ContentPolicy = {
-            contentHash: fact => declared.contentHash(fact),
-            maxBytes: fact => declared.maxBytes(fact),
-            mediaType: fact => declared.mediaType(fact),
-            mayCreate: (user, fact) => configured.mayCreate(user, fact),
-            matches: proof => configured.matches(proof),
-            matchesNamed: proof => configured.matchesNamed(proof),
-            admits: (user, key, proof) => configured.admits(user, key, proof)
-        };
-        const contentService = new ContentService(
-            storage, new FileSystemObjectStore(directory), new MemoryContentIndex(), policy);
-
-        // The objects these tests read. Uploaded through the service rather
-        // than over `PUT`, so a read's answer here never turns on the write
-        // route (#282).
-        await upload(contentService, memberIdentity, plainDocument, plainBytes);
-        await upload(contentService, memberIdentity, attachment, attachmentBytes);
-        await upload(contentService, memberIdentity, slashHashDocument, slashHashBytes);
-
-        const router = new HttpRouter(
-            factManager, authorizationKeystore, new FeedCache(), "*", {}, undefined, undefined, contentService);
+        const fixture = await buildFixture(directory);
+        ({
+            group, plainBytes, plainDocument, attachmentBytes, attachment,
+            neverUploaded, slashHashBytes, slashHashDocument
+        } = fixture);
 
         currentUser = requestUserOf(memberIdentity);
-        const app = express();
-        app.use((req, _res, next) => {
-            if (currentUser) {
-                (req as any).user = currentUser;
-            }
-            next();
-        });
-        // The host setup `README.md` documents, and the one `src/debug.ts` and
-        // `replicator/index.ts` use: the parsers the other routes need,
-        // mounted everywhere except where a content route reads the request
-        // stream itself. `exceptContentRoutes` is the library's own, imported
-        // rather than restated, so every case below runs against the
-        // derivation a host actually gets. A suite that mounted
-        // `express.text()` over the content routes would pass while a
-        // replicator answered 400 to every read.
-        app.use(exceptContentRoutes(jinagaPath), express.json());
-        app.use(exceptContentRoutes(jinagaPath), express.text());
-        app.use(jinagaPath, router.handler);
-        server = app.listen(0);
-        await new Promise<void>(resolve => server.once("listening", () => resolve()));
-        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        ({ server, baseUrl } = await startHost(fixture.router, () => currentUser));
     });
 
     afterEach(async () => {
@@ -399,31 +523,12 @@ describe("POST /content/:factType/:factHash/read", () => {
         await rm(directory, { recursive: true, force: true });
     });
 
-    async function upload(
-        service: ContentService,
-        identity: UserIdentity,
-        key: FactReference,
-        bytes: Buffer
-    ): Promise<void> {
-        const response = await service.write(identity, key, Readable.from([bytes]));
-        if (response.code !== "stored") {
-            throw new Error(
-                `Setting up ${key.type} ${key.hash} answered '${response.code}' rather than 'stored'.`);
-        }
-    }
-
     function read(
         key: FactReference,
         body: string,
         headers: { [name: string]: string } = {}
     ): Promise<Response> {
-        return fetch(
-            `${baseUrl}${jinagaPath}/content/${encodeURIComponent(key.type)}/${encodeURIComponent(key.hash)}/read`,
-            {
-                method: "POST",
-                headers: { "Content-Type": "text/plain", ...headers },
-                body
-            });
+        return readFrom(baseUrl, key, body, headers);
     }
 
     /** The proof of the group's documents, declaring the group as its given. */
@@ -944,5 +1049,394 @@ ${DOCUMENTS_OF_GROUP}`;
         // holds no objects.
         expect(unmounted.status).toBe(404);
         expect(await unmounted.text()).not.toContain("code");
+    });
+});
+
+/**
+ * Records every line `Trace` forwards, so a case can say which level a line
+ * arrived at and read back everything that reached the sink.
+ *
+ * `dependency` still runs its operation, so the code under test behaves as it
+ * does in production, and it records nothing into `lines`: what the cases
+ * below assert on is the lines, and a dependency name is not one.
+ */
+class CapturingTracer extends NoOpTracer implements Tracer {
+    readonly lines: { level: string; message: string }[] = [];
+
+    debug(message: string): void {
+        this.lines.push({ level: "debug", message });
+    }
+
+    info(message: string): void {
+        this.lines.push({ level: "info", message });
+    }
+
+    warn(message: string): void {
+        this.lines.push({ level: "warn", message });
+    }
+
+    error(error: any): void {
+        this.lines.push({ level: "error", message: String(error) });
+    }
+
+    dependency<T>(name: string, data: string, operation: () => Promise<T>): Promise<T> {
+        return operation();
+    }
+
+    /**
+     * The lines this route writes, told apart from anything else the request
+     * traced. The prefix is the route's own, so a line from the storage layer
+     * or from `handleError` does not answer for it.
+     */
+    contentReads(): { level: string; message: string }[] {
+        return this.lines.filter(line => line.message.startsWith("content read:"));
+    }
+}
+
+async function withTracer<T>(tracer: Tracer, action: () => Promise<T>): Promise<T> {
+    Trace.configure(tracer);
+    try {
+        return await action();
+    } finally {
+        Trace.configure(new NoOpTracer());
+    }
+}
+
+// NF-3 (#341), the read half of #284. A read's code went to the client and
+// nowhere else, so a refused read left the operator no record of it: neither
+// that a reader had been turned away, nor that one caller was working through
+// keys. What a line may carry is bounded from the other side — the proof's
+// text and the object's bytes never reach it.
+describe("POST /content/:factType/:factHash/read logging", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let currentUser: RequestUser | null;
+    let group: FactReference;
+    let plainDocument: FactReference;
+    let markedBytes: Buffer;
+    let markedDocument: FactReference;
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-read-log-"));
+        const fixture = await buildFixture(directory);
+        ({ group, plainDocument, markedBytes, markedDocument } = fixture);
+
+        currentUser = requestUserOf(memberIdentity);
+        ({ server, baseUrl } = await startHost(fixture.router, () => currentUser));
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    function read(key: FactReference, body: string): Promise<Response> {
+        return readFrom(baseUrl, key, body);
+    }
+
+    /** The proof of the group's documents, declaring the group as its given. */
+    function documentsOfGroup(): string {
+        return proof([{ name: "g", reference: group }], DOCUMENTS_OF_GROUP);
+    }
+
+    /**
+     * The same proof, with every label a reader chose spelled as
+     * {@link ProofMarker}.
+     *
+     * A reader names the labels in a proof, so this is where their own text
+     * goes in a specification that parses — the counterpart to a body that
+     * does not parse at all.
+     */
+    function markedProof(): string {
+        return proof([{ name: ProofMarker, reference: group }], `
+    (${ProofMarker}: Content.Group) {
+        d: Content.Document [
+            d->group: Content.Group = ${ProofMarker}
+        ]
+    } => d
+`);
+    }
+
+    function lineFor(key: FactReference, user: string, code: string): { level: string, message: string } {
+        return {
+            level: "warn",
+            message: `content read: user=${user} key=${key.type}/${key.hash} code=${code}`
+        };
+    }
+
+    it("warns once for a refused read, naming the user, the key and the code", async () => {
+        // The refusal RR-3 gives a reader no rule shares this shape with. On
+        // `main` it reached the client and nothing else: this is the line that
+        // makes it visible to an operator.
+        currentUser = requestUserOf(strangerIdentity);
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => read(plainDocument, documentsOfGroup()));
+
+        expect(response.status).toBe(403);
+        expect(tracer.contentReads())
+            .toEqual([lineFor(plainDocument, strangerIdentity.id, "forbidden")]);
+    });
+
+    it("says nothing for a read it serves", async () => {
+        // A served read says only that a reader the rules admit was given what
+        // they proved they could have. The refusals are what a probe looks
+        // like, so they are what the log carries.
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => read(plainDocument, documentsOfGroup()));
+
+        expect(response.status).toBe(200);
+        expect(tracer.contentReads()).toEqual([]);
+    });
+
+    it("warns for a read that carries no identity", async () => {
+        // The challenge a reader gets where a rule could name them (#324).
+        // The identity is absent rather than empty, and the line spells that
+        // as the write's lines and the stream's spell it, so one search over a
+        // log finds them all.
+        currentUser = null;
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => read(plainDocument, documentsOfGroup()));
+
+        expect(response.status).toBe(401);
+        expect(tracer.contentReads())
+            .toEqual([lineFor(plainDocument, "anonymous", "unauthenticated")]);
+    });
+
+    it("warns for a proof whose given is bound to a fact of another type", async () => {
+        // jinaga-spec's `given-not-held`, which this route answers 403 rather
+        // than 400 (#347). It is a read whose code is not `ok`, so it is a
+        // read the log carries, and the code it carries is the service's.
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => read(
+            plainDocument, proof([{ name: "g", reference: plainDocument }], DOCUMENTS_OF_GROUP)));
+
+        expect(response.status).toBe(403);
+        expect(tracer.contentReads())
+            .toEqual([lineFor(plainDocument, memberIdentity.id, "forbidden")]);
+    });
+
+    it("keeps the proof's text out of every line, whether or not it parses", async () => {
+        // On `main` the parser's message was traced, and it quotes the text it
+        // stopped at: a body that did not parse put its own text in the log,
+        // which is the half of NF-3 this case pins. The proof that parses is
+        // sent under the same tracer, so the marker has gone through the
+        // parser both ways.
+        const tracer = new CapturingTracer();
+
+        const { served, refused } = await withTracer(tracer, async () => ({
+            served: await read(markedDocument, markedProof()),
+            refused: await read(plainDocument, `not a proof, ${ProofMarker}`)
+        }));
+
+        // The label a reader chose is the proof's own text and is no bar to
+        // being served: the rules are compared with a proof by canonical form
+        // (#323), which the names in it do not enter.
+        expect(served.status).toBe(200);
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toEqual({ code: "bad_request" });
+        // Every line the sink captured, not only this route's: a line from any
+        // layer that carried the proof would be a leak just the same.
+        expect(tracer.lines.filter(line => line.message.includes(ProofMarker))).toEqual([]);
+        // The read was traced, so the absence above is not simply an empty
+        // log. One without this would pass on a route that logged nothing.
+        expect(tracer.contentReads())
+            .toEqual([lineFor(plainDocument, memberIdentity.id, "bad_request")]);
+    });
+
+    it("keeps the object's bytes out of every line it writes", async () => {
+        // The object is served in full, so its bytes have passed through the
+        // server, which is what makes their absence from the log mean
+        // something. The refusal that follows is the same key read by a
+        // stranger: it is what puts a line in the log at all, since a served
+        // read writes none.
+        const tracer = new CapturingTracer();
+
+        const served = await withTracer(tracer, async () => {
+            const response = await read(markedDocument, documentsOfGroup());
+            const bytes = Buffer.from(await response.arrayBuffer());
+            currentUser = requestUserOf(strangerIdentity);
+            await read(markedDocument, documentsOfGroup());
+            return { status: response.status, bytes };
+        });
+
+        expect(served.status).toBe(200);
+        expect(served.bytes).toEqual(markedBytes);
+        expect(tracer.lines.filter(line => line.message.includes(ObjectMarker))).toEqual([]);
+        expect(tracer.contentReads())
+            .toEqual([lineFor(markedDocument, strangerIdentity.id, "forbidden")]);
+    });
+
+    it("escapes a control character a caller put in the content key", async () => {
+        // `factType` arrives percent-decoded off the path, so an encoded
+        // newline would end the line and the rest of the caller's text would
+        // begin one of its own — reading, in the case below, as a read that
+        // was served. The write route was found forgeable this way in review
+        // of #361, and the read shares that route's line.
+        const forged = "content read: user=attacker key=X/Y code=ok";
+        const injected: FactReference = {
+            type: `Content.Document\n${forged}`,
+            hash: plainDocument.hash
+        };
+        const tracer = new CapturingTracer();
+
+        const response = await withTracer(tracer, () => read(injected, documentsOfGroup()));
+
+        // No fact of that type is held, and SEC-5 says a reader the rules do
+        // not admit is told nothing about which keys exist, so the answer is
+        // `forbidden`. What the case is about is the line, not the code.
+        expect(response.status).toBe(403);
+        expect(tracer.contentReads()).toEqual([{
+            level: "warn",
+            message: `content read: user=${memberIdentity.id} ` +
+                `key=Content.Document\\x0a${forged}/${plainDocument.hash} code=forbidden`
+        }]);
+        // The decisive assertion, independent of the exact escape spelling:
+        // nothing the sink captured carries a real line break, so no line of
+        // this log was written by the caller.
+        expect(tracer.lines.filter(line => line.message.includes("\n"))).toEqual([]);
+    });
+});
+
+// NF-3 (#341), the other half: a reader could send reads at any rate, so they
+// could probe a key without limit. The bucket answers before
+// `ContentService.read` runs, so a throttled read reveals nothing about the
+// key it named, and it is the same bucket an upload spends from, because it is
+// the same limiter.
+describe("POST /content/:factType/:factHash/read rate limiting", () => {
+    let server: Server;
+    let baseUrl: string;
+    let directory: string;
+    let currentUser: RequestUser | null;
+    let group: FactReference;
+    let plainBytes: Buffer;
+    let plainDocument: FactReference;
+    let reads: jest.SpyInstance;
+    // The limiter's clock, which these cases move by hand. A minute of a
+    // bucket's refill is a minute of this number, not a minute of waiting.
+    let clock: number;
+
+    async function startServer(contentRateLimiter?: ContentRateLimiter): Promise<void> {
+        const fixture = await buildFixture(directory, contentRateLimiter);
+        ({ group, plainBytes, plainDocument } = fixture);
+        reads = jest.spyOn(fixture.contentService, "read");
+
+        currentUser = requestUserOf(memberIdentity);
+        ({ server, baseUrl } = await startHost(fixture.router, () => currentUser));
+    }
+
+    beforeEach(async () => {
+        directory = await mkdtemp(join(tmpdir(), "content-read-limit-"));
+        clock = 0;
+    });
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+        jest.restoreAllMocks();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    function read(key: FactReference, body: string): Promise<Response> {
+        return readFrom(baseUrl, key, body);
+    }
+
+    /** The proof of the group's documents, declaring the group as its given. */
+    function documentsOfGroup(): string {
+        return proof([{ name: "g", reference: group }], DOCUMENTS_OF_GROUP);
+    }
+
+    it("refuses a caller's third read in a minute, and serves it once a token returns", async () => {
+        await startServer(new ContentRateLimiter(2, () => clock));
+
+        expect((await read(plainDocument, documentsOfGroup())).status).toBe(200);
+        expect((await read(plainDocument, documentsOfGroup())).status).toBe(200);
+        expect(reads).toHaveBeenCalledTimes(2);
+
+        const throttled = await read(plainDocument, documentsOfGroup());
+
+        expect(throttled.status).toBe(429);
+        // Two a minute is one every thirty seconds, and the bucket was spent
+        // at the instant this clock reads, so the next token is thirty seconds
+        // out. The number is derived from the configured rate rather than
+        // chosen: a limiter that reported some other wait would fail here, and
+        // so would one whose wait did not come true below.
+        expect(throttled.headers.get("retry-after")).toBe("30");
+        // The whole point of answering ahead of the service: a throttled read
+        // learns nothing about the key, because nothing looked it up. Not
+        // whether this replica holds the fact, not whether the fact bears
+        // content, and not whether its object is there.
+        expect(reads).toHaveBeenCalledTimes(2);
+        // No `{ code }`, because jinaga-spec's `Code` has none for a rate
+        // limit and `ResponseCode` does not grow one.
+        expect(await throttled.text()).toBe("");
+
+        clock += 30000;
+
+        const afterWaiting = await read(plainDocument, documentsOfGroup());
+
+        expect(afterWaiting.status).toBe(200);
+        expect(Buffer.from(await afterWaiting.arrayBuffer())).toEqual(plainBytes);
+        expect(reads).toHaveBeenCalledTimes(3);
+    });
+
+    it("spends each caller's tokens from their own bucket", async () => {
+        await startServer(new ContentRateLimiter(2, () => clock));
+
+        await read(plainDocument, documentsOfGroup());
+        await read(plainDocument, documentsOfGroup());
+        expect((await read(plainDocument, documentsOfGroup())).status).toBe(429);
+
+        // A different identity, whose own bucket is untouched. Its normal
+        // answer is RR-3's refusal, which is the answer that shows the request
+        // reached the service rather than the limiter.
+        currentUser = requestUserOf(strangerIdentity);
+
+        const other = await read(plainDocument, documentsOfGroup());
+
+        expect(other.status).toBe(403);
+        expect(await other.json()).toEqual({ code: "forbidden" });
+        expect(reads).toHaveBeenCalledTimes(3);
+    });
+
+    it("spends a caller's reads and uploads from one bucket", async () => {
+        // The decision #284 made and this route inherits: the bucket is named
+        // by the caller and by no route, so one limiter instance mounted on
+        // both routes gives a caller one rate over content rather than one per
+        // method. One token a minute makes that visible in a request each.
+        await startServer(new ContentRateLimiter(1, () => clock));
+
+        const upload = await putTo(baseUrl, plainDocument, plainBytes);
+
+        // The object is already stored, which is beside the point: what the
+        // upload did here was spend the caller's only token.
+        expect(upload.status).toBe(200);
+
+        const throttled = await read(plainDocument, documentsOfGroup());
+
+        expect(throttled.status).toBe(429);
+        expect(reads).not.toHaveBeenCalled();
+    });
+
+    it("serves ten reads in a minute where no limit is configured", async () => {
+        // The companion to the cases above, and the one that fails if the
+        // limiter is ever mounted unconditionally: with no limit there is no
+        // bucket, so nothing is refused however fast the reads arrive.
+        await startServer(undefined);
+
+        const statuses: number[] = [];
+        for (let i = 0; i < 10; i++) {
+            statuses.push((await read(plainDocument, documentsOfGroup())).status);
+        }
+
+        expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 200, 200, 200]);
+        expect(reads).toHaveBeenCalledTimes(10);
     });
 });

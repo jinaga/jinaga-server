@@ -103,7 +103,10 @@ export type JinagaServerConfig = {
      *
      * A caller is an authenticated identity, or, for a request that carries
      * none, the remote address Express resolves under the host's own
-     * `trust proxy` setting.
+     * `trust proxy` setting. One bucket per caller covers every content
+     * request they make, an upload and a read alike (#341): the rate is how
+     * fast a caller may reach the content logic, and which route they reach it
+     * through is not another axis of it.
      *
      * Omit it to leave content requests unlimited. A `requestsPerMinute` that
      * is not a positive integer denotes no usable rate, and server creation

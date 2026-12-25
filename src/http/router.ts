@@ -554,19 +554,20 @@ function lineSafe(value: string): string {
 }
 
 /**
- * One line per content write: who asked, which key, and what they were told
- * (NF-3).
+ * The line a content request writes: who asked, which key, and what they were
+ * told (NF-3).
  *
- * The outcome decides the level, so an operator reading at `warn` sees every
- * upload that was refused or failed and none that succeeded. The codes that
- * say the object is in hand are named here; every other code is a refusal of
- * some kind, so the level follows from the pair rather than from a second list
- * that would have to be extended alongside `ResponseCode`.
+ * One form for both routes, named once and spent by each (Constitution,
+ * Article 2), so an operator greps `user=` once and a field added to the line
+ * reaches the read and the write together. The verb is the only thing that
+ * differs, and it is the caller's to say because it is the route's own name
+ * for itself rather than anything the request carries.
  *
- * **The object's bytes are never part of the line.** Nothing but the identity,
- * the key and the code reaches it, and none of those is derived from the body.
- * The key is the fact's own reference from the path, which the write answers
- * about rather than reads.
+ * **Neither the object's bytes nor the proof's text is ever part of the
+ * line.** Nothing but the identity, the key and the code reaches it, and none
+ * of those is derived from the body. The key is the fact's own reference from
+ * the path, which a write answers about rather than reads and a read names
+ * rather than parses.
  *
  * `anonymous` stands for a caller with no identity, spelled as the stream log
  * lines above spell it, so one grep over a log finds both.
@@ -575,14 +576,56 @@ function lineSafe(value: string): string {
  * request path and a caller who could end this line could write the next one
  * themselves.
  */
-function traceContentWrite(user: UserIdentity | null, key: FactReference, code: string): void {
-    const line = `content write: user=${lineSafe(user?.id || "anonymous")} ` +
+function contentTraceLine(
+    verb: "read" | "write",
+    user: UserIdentity | null,
+    key: FactReference,
+    code: string
+): string {
+    return `content ${verb}: user=${lineSafe(user?.id || "anonymous")} ` +
         `key=${lineSafe(key.type)}/${lineSafe(key.hash)} code=${lineSafe(code)}`;
+}
+
+/**
+ * One line per content write (NF-3).
+ *
+ * The outcome decides the level, so an operator reading at `warn` sees every
+ * upload that was refused or failed and none that succeeded. The codes that
+ * say the object is in hand are named here; every other code is a refusal of
+ * some kind, so the level follows from the pair rather than from a second list
+ * that would have to be extended alongside `ResponseCode`.
+ */
+function traceContentWrite(user: UserIdentity | null, key: FactReference, code: string): void {
+    const line = contentTraceLine("write", user, key, code);
     if (code === "stored" || code === "already_stored") {
         Trace.info(line);
     } else {
         Trace.warn(line);
     }
+}
+
+/**
+ * One line per refused content read, and none for a read that is served
+ * (NF-3, #341).
+ *
+ * A read that answers `ok` says only that a reader the rules admit was given
+ * what they proved they could have, which an operator already expects of every
+ * served read. Every other code is a refusal of some kind, and those are what
+ * a probe looks like from the outside, so they are what goes in the log — at
+ * the same level the write's refusals arrive at, so one read of a log at
+ * `warn` covers the upload and the read together.
+ *
+ * Unlike the write, there is no level for a success here, because there is no
+ * line for one. `ok` is the one code the read route does not log, and it is
+ * named rather than derived from the status: the status is this function's
+ * caller's translation of the code, and the code is what the service decided
+ * (Constitution, Article 6).
+ */
+function traceContentRead(user: UserIdentity | null, key: FactReference, code: string): void {
+    if (code === "ok") {
+        return;
+    }
+    Trace.warn(contentTraceLine("read", user, key, code));
 }
 
 /**
@@ -636,6 +679,11 @@ function requestedRange(header: string | undefined): RangeRequest | undefined {
  * `forbidden` answers - one for a stored object and one for a fact that holds
  * none - are the same bytes. The headers below are set on an answer that
  * carries the object and on no other.
+ *
+ * Every refusal also writes one line to the log, through
+ * {@link traceContentRead}: on `main` a refused read reached the client and
+ * nothing else, so an operator had no record that a reader had been turned
+ * away, nor of a caller working through keys one at a time (NF-3, #341).
  */
 function postContentRead(
     service: ContentService,
@@ -665,19 +713,31 @@ function postContentRead(
                 // A body this server cannot parse reaches the service as no
                 // proof at all, and the service answers it: RR-1 is the first
                 // question a read asks, so a body that is not a proof is a
-                // bad request whoever sent it. The parser's message names the
-                // offending text and is traced rather than returned: the body
-                // of a content answer is the code, and a message on one of the
-                // two 400s would make a second shape for one meaning.
+                // bad request whoever sent it. It is not returned either: the
+                // body of a content answer is the code, and a message on one
+                // of the two 400s would make a second shape for one meaning.
+                //
+                // The parser's message is not traced, because it quotes the
+                // text it stopped at — `Expected '(' but found '...'` — and
+                // the proof's text is the one thing a read must never write
+                // to a log (NF-3, #341). What an operator gets instead is the
+                // `content read:` line below, which names the key and
+                // `bad_request`, and the kind of the error here, which says a
+                // parse failed without saying what failed to parse. The path
+                // is the request target as it arrived, still percent-encoded,
+                // so a caller cannot end this line from inside the key.
                 Trace.warn(
-                    `A content read body did not parse as a proof: ` +
-                    `${error instanceof Error ? error.message : String(error)} ` +
+                    `A content read body did not parse as a proof ` +
+                    `(${error instanceof Error ? error.name : typeof error}) ` +
                     `(Path: ${req.path})`);
                 proof = undefined;
             }
 
-            const response = await service.read(
-                serializeUserIdentity(requestUser ?? null), key, proof, range);
+            const user = serializeUserIdentity(requestUser ?? null);
+            const response = await service.read(user, key, proof, range);
+            // Before the answer is sent, so a line is written whether or not
+            // the reader is still there to receive it. `ok` writes none.
+            traceContentRead(user, key, response.code);
             if (response.code !== "ok") {
                 // As the upload does: the status decides the challenge, so
                 // the one place that sends a 401 sends this one too (#324).
@@ -776,12 +836,20 @@ function contentRateLimitKey(user: UserIdentity | null, req: Request): string {
  * Refuses a content request whose caller has spent their tokens, before the
  * request reaches the service (NF-3).
  *
- * It answers **before** {@link ContentService.write} runs, so a throttled
- * request reveals nothing about the key: not whether this replica holds the
- * fact, not whether the fact bears content, and not whether its object is
- * already stored. That is also why it decides nothing about authorization —
- * the order in which a write reaches its answer stays in the service
- * (Constitution, Article 6), and the limiter sits ahead of all of it.
+ * One handler for the upload and the read, mounted from one
+ * {@link ContentRateLimiter}, so a caller's content requests spend from one
+ * bucket however they are spelled (#341). A second limiter would be a second
+ * answer to how fast one caller may make content requests, and the
+ * configuration has one axis (Constitution, Article 1); a bucket per route
+ * would also leave a prober the whole of the other route's rate.
+ *
+ * It answers **before** {@link ContentService.write} or
+ * {@link ContentService.read} runs, so a throttled request reveals nothing
+ * about the key: not whether this replica holds the fact, not whether the fact
+ * bears content, and not whether its object is already stored. That is also
+ * why it decides nothing about authorization — the order in which a content
+ * request reaches its answer stays in the service (Constitution, Article 6),
+ * and the limiter sits ahead of all of it.
  *
  * The 429 carries `Retry-After` and no `{ code }` body. jinaga-spec's `Code`
  * has no rate-limit code, so there is none to send, and inventing one here
@@ -790,7 +858,9 @@ function contentRateLimitKey(user: UserIdentity | null, req: Request): string {
  * `Connection: close` under the same rule the write's other early answers use:
  * a request refused before its body was read leaves the upload outstanding,
  * and a keep-alive connection would read the remainder as the start of the
- * next request.
+ * next request. A read whose proof a host's parser has already read is past
+ * that, and `readableEnded` is what says so, so the header goes on the
+ * requests that have a remainder rather than on a route.
  *
  * Mounted only where a limit is configured, so an unlimited server runs no
  * limiter rather than one that admits everything.
@@ -1007,21 +1077,25 @@ export class HttpRouter {
         // `Authorization` header is refused at the preflight and never
         // reaches the service.
         if (this.contentService) {
-            // The limiter goes between the CORS header and the write, so a
-            // throttled upload still carries `Access-Control-Allow-Origin` —
+            // The limiter goes between the CORS header and the handler, so a
+            // throttled request still carries `Access-Control-Allow-Origin` —
             // a browser cannot read a 429 it is not allowed to see — and still
-            // answers before the service runs. The `OPTIONS` preflight below
-            // is deliberately not limited: it carries no identity to spend a
-            // token for, and refusing one would stop the upload it describes
-            // from ever being sent.
-            const content: Handler[] = this.contentRateLimiter
-                ? [limitContentRate(this.contentRateLimiter), putContent(this.contentService)]
-                : [putContent(this.contentService)];
-            router.put(contentRoute, applyAllowOrigin, ...content);
+            // answers before the service runs. The `OPTIONS` preflights below
+            // are deliberately not limited: they carry no identity to spend a
+            // token for, and refusing one would stop the upload or read they
+            // describe from ever being sent.
+            const limit: Handler[] = this.contentRateLimiter
+                ? [limitContentRate(this.contentRateLimiter)]
+                : [];
+            router.put(contentRoute, applyAllowOrigin, ...limit, putContent(this.contentService));
             this.setOptions(router, contentRoute)
                 .intendedForPut()
                 .returningContent();
-            router.post(contentReadRoute, applyAllowOrigin, postContentRead(
+            // The same limiter instance, in the same place in the chain, so a
+            // caller's reads and uploads spend from the one bucket their
+            // identity names and a server with no limit configured mounts no
+            // limiter on either route (#341).
+            router.post(contentReadRoute, applyAllowOrigin, ...limit, postContentRead(
                 this.contentService,
                 user => this.getKnownFacts(user),
                 (knownFacts, input) => this.proofOf(knownFacts, input)));
