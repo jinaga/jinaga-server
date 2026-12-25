@@ -116,7 +116,7 @@ function recordingPool(rowsPerStatement: (statement: string) => number) {
                 }), {} as any));
                 return { rows };
             }
-            // Every other statement of a read -- BEGIN, COMMIT, and the load
+            // Every other statement of a read -- BEGIN, COMMIT or ROLLBACK, and the load
             // of the projected facts -- answers empty. A projection of facts
             // the load does not return composes to the same shape with no
             // fields, which is all these tests read.
@@ -208,7 +208,7 @@ describe("The row cap POST /read carries", () => {
 
         expect(resultStatements(statements)).toHaveLength(1);
         // The read still leaves its snapshot closed.
-        expect(statements[statements.length - 1].sql).toBe("COMMIT");
+        expect(statements[statements.length - 1].sql).toBe("ROLLBACK");
     });
 
     it("names the cap, the statement that passed it, and what to do about it", async () => {

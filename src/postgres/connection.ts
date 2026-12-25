@@ -13,18 +13,7 @@ export class ConnectionFactory {
     }
 
     private async withTransactionInternal<T>(callback: (connection: PoolClient) => Promise<T>) {
-        return this.with(async connection => {
-            try {
-                await connection.query('BEGIN');
-                const result = await callback(connection);
-                await connection.query('COMMIT');
-                return result;
-            }
-            catch (e) {
-                await rollbackAfterFailure(connection);
-                throw e;
-            }
-        });
+        return this.with(connection => inTransaction(connection, 'BEGIN', () => callback(connection)));
     }
 
     /**
@@ -108,6 +97,36 @@ export class ConnectionFactory {
 
     private createClient() {
         return this.postgresPool.connect();
+    }
+}
+
+/**
+ * The `BEGIN` of a transaction whose statements all read one snapshot, taken
+ * by the first of them.
+ */
+export const beginSnapshot = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
+
+/**
+ * Run `operation` in a transaction on a connection the caller already holds.
+ *
+ * `COMMIT` is sent only after `operation` succeeds. When it fails, the
+ * transaction ends through `rollbackAfterFailure`, so the caller hears the
+ * error that ended the operation.
+ */
+export async function inTransaction<T>(
+    connection: PoolClient,
+    begin: string,
+    operation: () => Promise<T>
+): Promise<T> {
+    try {
+        await connection.query(begin);
+        const result = await operation();
+        await connection.query('COMMIT');
+        return result;
+    }
+    catch (e) {
+        await rollbackAfterFailure(connection);
+        throw e;
     }
 }
 

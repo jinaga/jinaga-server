@@ -25,7 +25,7 @@ import { performance } from "perf_hooks";
 import { PayloadTooLarge } from "../http/errors";
 import { compareBookmarkPositions, parseBookmarkPositions } from "../util/bookmark";
 import { distinct, flatten } from "../util/fn";
-import { ConnectionFactory, Row } from "./connection";
+import { beginSnapshot, ConnectionFactory, inTransaction, Row } from "./connection";
 import { EdgeRecord, makeEdgeRecords } from "./edge-record";
 import {
     addFact,
@@ -628,15 +628,9 @@ export class PostgresStore implements Storage {
      * roles it discovers are merged into the store's caches afterwards.
      */
     async read(start: FactReference[], specification: Specification, maxRows?: number | null): Promise<ProjectedResult[]> {
-        const { results, factTypes, roleMap } = await this.connectionFactory.with(async (connection) => {
-            await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-            try {
-                return await this.readInSnapshot(start, specification, connection, maxRows ?? null);
-            }
-            finally {
-                await connection.query('COMMIT');
-            }
-        });
+        const { results, factTypes, roleMap } = await this.connectionFactory.with(connection =>
+            inTransaction(connection, beginSnapshot, () =>
+                this.readInSnapshot(start, specification, connection, maxRows ?? null)));
         this.factTypeMap = mergeFactTypes(this.factTypeMap, factTypes);
         this.roleMap = mergeRoleMaps(this.roleMap, roleMap);
         return results;
