@@ -20,7 +20,7 @@ import { pageOf } from "../feeds/feed-log/log-page";
 import { WatermarkCache, WatermarkToken } from "../feeds/feed-log/watermark-cache";
 import { instanceKeyer, shapeKey } from "../feeds/feed-identity";
 import { parseBookmarkPositions } from "../util/bookmark";
-import { ConnectionFactory } from "./connection";
+import { beginSnapshot, ConnectionFactory, inTransaction } from "./connection";
 import { FactTypeMap, RoleMap } from "./maps";
 import type { FeedStatementMode } from "./postgres-store";
 import { sqlFromFeed } from "./specification-sql";
@@ -1027,8 +1027,7 @@ export class PostgresFeedLog implements FeedLogController {
             }
             // A fact-id bookmark from the fallback. The position it maps to
             // and the page after it are read in one snapshot.
-            await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-            try {
+            return await inTransaction(connection, beginSnapshot, async () => {
                 const { rows } = await connection.query(
                     `SELECT i.instance_id, i.watermark,` +
                     ` (SELECT min(t.position) FROM ${this.host.schema}.feed_log_tuple t` +
@@ -1041,10 +1040,7 @@ export class PostgresFeedLog implements FeedLogController {
                 }
                 return await this.page(connection, instance.key,
                     resumePosition(Number(rows[0].watermark), rows[0].first_past === null ? null : Number(rows[0].first_past)));
-            }
-            finally {
-                await connection.query('COMMIT');
-            }
+            });
         });
         if (outcome === "absent") {
             // Evicted since this process found it ready, or never ready.
@@ -1142,9 +1138,7 @@ export class PostgresFeedLog implements FeedLogController {
         }
         const timeout = Math.max(1, Math.ceil(timeoutMs));
         await this.host.connectionFactory.with(async connection => {
-            await connection.query('BEGIN READ ONLY');
-            let ok = false;
-            try {
+            await inTransaction(connection, 'BEGIN READ ONLY', async () => {
                 await connection.query(
                     `SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true),` +
                     ` set_config('statement_timeout', $1, true)`, [String(timeout)]);
@@ -1154,21 +1148,19 @@ export class PostgresFeedLog implements FeedLogController {
                     const ms = performance.now() - began;
                     this.counters.probeMsTotal += ms;
                     this.demand.recordProbe(instance.key, Number(rows[0].n), ms);
-                    ok = true;
                 }
                 catch (error: any) {
                     if (error?.code !== '57014') {
                         throw error;
                     }
-                    // query_canceled: the count ran past its timeout.
+                    // query_canceled: the count ran past its timeout. PostgreSQL
+                    // has aborted the transaction, so the COMMIT that ends it
+                    // rolls it back.
                     this.counters.probeMsTotal += performance.now() - began;
                     this.counters.probesExceeded++;
                     this.demand.recordProbeExceeded(instance.key, timeout);
                 }
-            }
-            finally {
-                await connection.query(ok ? 'COMMIT' : 'ROLLBACK');
-            }
+            });
         });
     }
 
@@ -1349,8 +1341,7 @@ export class PostgresFeedLog implements FeedLogController {
             // Step 2: the backfill, in one snapshot taken after step 1 committed.
             const snapshotBegan = cost.connectionMs;
             const tuples = await connections.with(async connection => {
-                await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-                try {
+                return await inTransaction(connection, beginSnapshot, async () => {
                     if (!await givensStored(connection, s, instance.start, factTypes)) {
                         return null;
                     }
@@ -1369,10 +1360,7 @@ export class PostgresFeedLog implements FeedLogController {
                         hashes: probe.labels.map(l => row[`hash${l.index}`]),
                         factBookmark: row.bookmark
                     }));
-                }
-                finally {
-                    await connection.query('COMMIT');
-                }
+                });
             });
             cost.snapshotMs = cost.connectionMs - snapshotBegan;
             if (tuples === null) {

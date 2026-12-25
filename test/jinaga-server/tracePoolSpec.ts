@@ -77,7 +77,10 @@ class PoolDouble extends EventEmitter {
 
     connect(counts: Counts) {
         this.report(counts);
-        this.emit('connect', {});
+        // A real pool hands the `connect` handler the client it just made,
+        // and the handler listens on it, so the double hands over something
+        // that can be listened to.
+        this.emit('connect', new EventEmitter());
     }
 
     remove(counts: Counts) {
@@ -288,5 +291,117 @@ describe('tracePool', () => {
         pool.fail(error);
 
         expect(tracer.errors).toEqual([error]);
+    });
+});
+
+// Stands in for a pg Client inside a real pool, so that the pool checks it
+// out, releases it and removes it exactly as it does a real one. A test can
+// then end its connection at the moment the pool has stopped listening.
+class ClientDouble extends EventEmitter {
+    public _queryable = true;
+    public _ending = false;
+    public endedConnection = false;
+
+    connect(callback: (err?: Error) => void) {
+        process.nextTick(() => callback());
+    }
+
+    async query(): Promise<{ rows: never[], rowCount: number }> {
+        return { rows: [], rowCount: 0 };
+    }
+
+    async end(): Promise<void> {
+        this.endedConnection = true;
+    }
+
+    /**
+     * What `pg` does to a client whose connection ends: the client is no
+     * longer queryable, and it emits `error`.
+     */
+    loseConnection(error: Error) {
+        this._queryable = false;
+        this.emit('error', error);
+    }
+}
+
+// A real pg Pool over client doubles. Only the clients are fake, so the
+// pool's own listener bookkeeping is the production one.
+function poolOfDoubles(): { pool: Pool, clients: ClientDouble[] } {
+    const clients: ClientDouble[] = [];
+    class CountedClientDouble extends ClientDouble {
+        constructor() {
+            super();
+            clients.push(this);
+        }
+    }
+    const pool = new Pool({
+        Client: CountedClientDouble,
+        max: 10,
+        idleTimeoutMillis: 0,
+        connectionTimeoutMillis: 0
+    } as any);
+    return { pool, clients };
+}
+
+describe('a connection lost while its client is checked out', () => {
+    let tracer: RecordingTracer;
+
+    beforeEach(() => {
+        tracer = new RecordingTracer();
+        Trace.configure(tracer);
+    });
+
+    afterEach(() => {
+        Trace.off();
+    });
+
+    it('should be logged rather than reach the process', async () => {
+        const { pool } = poolOfDoubles();
+        tracePool(pool);
+
+        const checkedOut = await pool.connect() as unknown as ClientDouble;
+        const error = new Error('Connection terminated unexpectedly');
+
+        // With no listener of its own on the client, this emit throws, and
+        // nothing between here and the event loop catches it.
+        checkedOut.loseConnection(error);
+
+        expect(tracer.errors).toContain(error);
+
+        (checkedOut as any).release();
+        await pool.end();
+    });
+
+    it('should leave the next operation a connection of its own', async () => {
+        const { pool, clients } = poolOfDoubles();
+        tracePool(pool);
+
+        const lost = await pool.connect() as unknown as ClientDouble;
+        lost.loseConnection(new Error('Connection terminated unexpectedly'));
+        (lost as any).release();
+
+        const replacement = await pool.connect() as unknown as ClientDouble;
+
+        expect(replacement).not.toBe(lost);
+        expect(lost.endedConnection).toBe(true);
+        expect(clients).toHaveLength(2);
+
+        (replacement as any).release();
+        await pool.end();
+    });
+
+    it('should log an idle client error once the pool has handed it back', async () => {
+        const { pool } = poolOfDoubles();
+        tracePool(pool);
+
+        const checkedOut = await pool.connect() as unknown as ClientDouble;
+        (checkedOut as any).release();
+        const error = new Error('Connection terminated unexpectedly');
+
+        checkedOut.loseConnection(error);
+
+        expect(tracer.errors).toContain(error);
+
+        await pool.end();
     });
 });
