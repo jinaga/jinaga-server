@@ -1,14 +1,10 @@
 import { Stream } from "../../src/http/stream";
 
-// Issue #237. The queue exists so that a handler attached after the stream is
-// returned still receives the items fed in between: `streamFeed` starts the
-// session before `getOrStream` attaches its handler. It used to keep every item
-// for the stream's whole life, so a busy feed stream held every message it had
-// sent until it closed, and each open stream held its own copy. The buffer is
-// now derived from whether the stream has a handler, which is the only thing it
-// is for.
+// The queue exists so that a handler attached after the stream is returned still
+// receives the items fed in between: `streamFeed` starts the session before
+// `getOrStream` attaches its handler. Once a handler is attached the stream
+// holds nothing, so an open stream's memory does not grow with what it has sent.
 describe("Stream replay buffer", () => {
-    // Criterion 1.
     it("delivers the items fed before the first handler to that handler, in order", () => {
         const stream = new Stream<number>();
         stream.feed(1);
@@ -21,8 +17,8 @@ describe("Stream replay buffer", () => {
         expect(received).toEqual([1, 2, 3]);
     });
 
-    // Criterion 2. The count is what the defect was: it used to equal the
-    // number of items the stream had ever carried.
+    // A stream that kept what it delivered would hold every message it had sent
+    // until it closed.
     it("retains nothing once a handler is attached", () => {
         const stream = new Stream<number>();
 
@@ -37,8 +33,8 @@ describe("Stream replay buffer", () => {
         expect(stream.bufferedCount).toBe(0);
     });
 
-    // Criterion 2, for the items the buffer did legitimately hold: replaying
-    // them is what they were kept for, so they are not kept past the replay.
+    // Replaying the items is what they were kept for, so they are not kept past
+    // the replay.
     it("retains nothing after replaying the items fed before the first handler", () => {
         const stream = new Stream<number>();
         stream.feed(1);
@@ -64,9 +60,8 @@ describe("Stream replay buffer", () => {
         expect(received).toEqual([1, 2, 3]);
     });
 
-    // The Build section's stated consequence of deriving the buffer from the
-    // handlers: there is nothing left to replay to a second handler. The only
-    // consumer attaches one, so nothing relies on the old behavior.
+    // The first handler's replay empties the buffer, so there is nothing left to
+    // replay to a second one.
     it("gives a handler attached later only the items fed after it was attached", () => {
         const stream = new Stream<number>();
 
@@ -84,7 +79,6 @@ describe("Stream replay buffer", () => {
         expect(second).toEqual([2]);
     });
 
-    // Criterion 3.
     it("drops an item fed after close", () => {
         const stream = new Stream<number>();
 

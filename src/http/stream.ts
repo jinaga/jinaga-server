@@ -9,8 +9,7 @@ import { Trace } from "jinaga";
 export class Stream<T> {
     // Items fed before a handler was attached, kept only until one is, so that
     // the handler `getOrStream` attaches after `streamFeed` returns still
-    // receives what the session fed in between. Issue #237: this used to hold
-    // every item the stream had ever carried, per open stream, until it closed.
+    // receives what the session fed in between.
     private queue: T[] = [];
     private handlers: ((data: T) => void)[] = [];
     private doneHandlers: (() => void)[] = [];
