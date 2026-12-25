@@ -21,9 +21,8 @@ class CapturingTracer extends NoOpTracer implements Tracer {
 /**
  * Stands in for a `pg` client on a connection that ends while a statement is
  * running. `BEGIN` succeeded before the connection was lost; the statement
- * that was running fails with the error that ended it; and every statement
- * after it, `ROLLBACK` among them, fails because the client is no longer
- * queryable.
+ * that was running fails with the error that ended it; and the `COMMIT` or
+ * `ROLLBACK` after it fails because the client is no longer queryable.
  */
 class LostClientDouble {
     public readonly statements: string[] = [];
@@ -31,10 +30,10 @@ class LostClientDouble {
 
     async query(text: string): Promise<{ rows: never[], rowCount: number }> {
         this.statements.push(text);
-        if (text === 'BEGIN') {
+        if (text.startsWith('BEGIN')) {
             return { rows: [], rowCount: 0 };
         }
-        if (text === 'ROLLBACK') {
+        if (text === 'ROLLBACK' || text === 'COMMIT') {
             throw new Error(notQueryable);
         }
         throw new Error(connectionLost);
@@ -126,6 +125,18 @@ describe('a rollback that fails after the operation failed', () => {
             await connection.query('DELETE FROM public.fact WHERE fact_id = 1');
         })).rejects.toThrow(connectionLost);
 
+        expect(tracer.errors.map(e => e.message)).toContain(notQueryable);
+    });
+
+    it('should leave read rejecting with the error that ended it', async () => {
+        const client = new LostClientDouble();
+        const store = new PostgresStore(poolOf(client), 'public');
+
+        await expect(store.read([siteReference], postsOfSite))
+            .rejects.toThrow(connectionLost);
+
+        expect(client.statements[client.statements.length - 1]).toBe('ROLLBACK');
+        expect(client.released).toBe(true);
         expect(tracer.errors.map(e => e.message)).toContain(notQueryable);
     });
 
