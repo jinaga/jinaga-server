@@ -8,6 +8,8 @@ import {
     Storage
 } from "jinaga";
 
+import { CappedReadStore } from "./read-cap";
+
 /**
  * The server's observable source: the listeners of its observers and of its
  * feed streams. It hears every save to the server's store once, from
@@ -37,10 +39,10 @@ export class StoreObservableSource extends ObservableSourceImpl {
  * logs hold the save's tuples; and before the save returns, so a caller that
  * awaits a save has had its listeners run, as a fact manager's save does.
  */
-export class NotifyingStore implements Storage {
+export class NotifyingStore implements CappedReadStore {
     readonly readAsIfSaved?: (staged: FactEnvelope[], start: FactReference[], specification: Specification) => Promise<ProjectedResult[]>;
 
-    constructor(private readonly inner: Storage, private readonly source: StoreObservableSource) {
+    constructor(private readonly inner: CappedReadStore, private readonly source: StoreObservableSource) {
         const readAsIfSaved = inner.readAsIfSaved;
         if (readAsIfSaved) {
             this.readAsIfSaved = (staged, start, specification) => readAsIfSaved.call(inner, staged, start, specification);
@@ -59,8 +61,14 @@ export class NotifyingStore implements Storage {
         return this.inner.close();
     }
 
-    read(start: FactReference[], specification: Specification): Promise<ProjectedResult[]> {
-        return this.inner.read(start, specification);
+    /**
+     * `maxRows`, when given, is the row cap `POST /read` carries (#236). It is
+     * passed straight through: the store that runs the statements is the one
+     * that enforces it, and a store that takes no cap ignores the argument as
+     * it did before the cap existed.
+     */
+    read(start: FactReference[], specification: Specification, maxRows?: number | null): Promise<ProjectedResult[]> {
+        return this.inner.read(start, specification, maxRows);
     }
 
     feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {

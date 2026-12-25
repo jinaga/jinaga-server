@@ -22,6 +22,7 @@ import {
 import { Pool, PoolClient } from "pg";
 import { performance } from "perf_hooks";
 
+import { PayloadTooLarge } from "../http/errors";
 import { compareBookmarkPositions, parseBookmarkPositions } from "../util/bookmark";
 import { distinct, flatten } from "../util/fn";
 import { ConnectionFactory, Row } from "./connection";
@@ -626,11 +627,11 @@ export class PostgresStore implements Storage {
      * Every id the read sees belongs to a committed row, so the fact types and
      * roles it discovers are merged into the store's caches afterwards.
      */
-    async read(start: FactReference[], specification: Specification): Promise<ProjectedResult[]> {
+    async read(start: FactReference[], specification: Specification, maxRows?: number | null): Promise<ProjectedResult[]> {
         const { results, factTypes, roleMap } = await this.connectionFactory.with(async (connection) => {
             await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
             try {
-                return await this.readInSnapshot(start, specification, connection);
+                return await this.readInSnapshot(start, specification, connection, maxRows ?? null);
             }
             finally {
                 await connection.query('COMMIT');
@@ -641,7 +642,7 @@ export class PostgresStore implements Storage {
         return results;
     }
 
-    private async readInSnapshot(start: FactReference[], specification: Specification, connection: PoolClient): Promise<{
+    private async readInSnapshot(start: FactReference[], specification: Specification, connection: PoolClient, maxRows: number | null): Promise<{
         results: ProjectedResult[];
         factTypes: FactTypeMap;
         roleMap: RoleMap;
@@ -659,7 +660,7 @@ export class PostgresStore implements Storage {
             return { results: [], factTypes, roleMap };
         }
 
-        const resultSets = await executeQueryTree(composer.getSqlQueries(), connection);
+        const resultSets = await executeQueryTree(composer.getSqlQueries(), connection, maxRows);
 
         // Load the facts that the results project, with their ancestors.
         const factReferences: FactReference[] = composer.findFactReferences(resultSets);
@@ -730,7 +731,9 @@ export class PostgresStore implements Storage {
                 return [];
             }
 
-            const resultSets = await executeQueryTree(composer.getSqlQueries(), connection);
+            // No cap. This read answers a write rule's tail, whose size is
+            // the rule's business and not the client's (#236).
+            const resultSets = await executeQueryTree(composer.getSqlQueries(), connection, null);
             const factReferences: FactReference[] = composer.findFactReferences(resultSets);
             const projectionFactTypes = await resolveFactTypes(
                 factReferences.map(r => r.type), factTypes, connection, this.schema);
@@ -1311,9 +1314,30 @@ async function loadEnvelopes(references: FactReference[], factTypes: FactTypeMap
     return { envelopes, discoveredFactTypes };
 }
 
-async function executeQueryTree(sqlQueryTree: SqlQueryTree, connection: PoolClient): Promise<ResultSetTree> {
+/**
+ * Run a result query and its children, holding every row of each in memory.
+ *
+ * `maxRows`, when given, is how many rows one statement may return before the
+ * read is refused. The statement asks for one row more than the cap, so a read
+ * that would exceed it is recognized from the rows themselves rather than from
+ * a second count, and the database stops reading the moment it has them. The
+ * refusal throws, so the children of an over-cap statement are never sent: a
+ * read either returns its complete result or an error, and it is never
+ * truncated (Constitution, Article 3).
+ *
+ * With no cap the statement is sent exactly as
+ * `generateResultSqlQuery` composed it, which is what every read did before
+ * the cap existed (#236).
+ */
+async function executeQueryTree(sqlQueryTree: SqlQueryTree, connection: PoolClient, maxRows: number | null): Promise<ResultSetTree> {
     const sqlQuery = sqlQueryTree.sqlQuery;
-    const { rows: dataRows } = await connection.query(sqlQuery.sql, sqlQuery.parameters);
+    const sql = maxRows === null ? sqlQuery.sql : `${sqlQuery.sql} LIMIT ${maxRows + 1}`;
+    const { rows: dataRows } = await connection.query(sql, sqlQuery.parameters);
+    if (maxRows !== null && dataRows.length > maxRows) {
+        throw new PayloadTooLarge(
+            `This read matched more than ${maxRows} rows, which is the most one read of this ` +
+            `server returns. Narrow the specification, or read it as a feed, which is paged.`);
+    }
     const rows: ResultSetRow[] = dataRows.map(dataRow => {
         const row = sqlQuery.labels.reduce((acc, label) => {
             const fact: ResultSetFact = {
@@ -1334,7 +1358,7 @@ async function executeQueryTree(sqlQueryTree: SqlQueryTree, connection: PoolClie
         childResultSets: []
     };
     for (const child of sqlQueryTree.childQueries) {
-        const childResultSet = await executeQueryTree(child, connection);
+        const childResultSet = await executeQueryTree(child, connection, maxRows);
         resultSets.childResultSets.push({
             name: child.name,
             ...childResultSet
