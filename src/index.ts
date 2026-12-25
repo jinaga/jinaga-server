@@ -18,5 +18,6 @@ export { Stream } from "./http/stream";
 export { JinagaServer, JinagaServerConfig, JinagaServerInstance, tracePool } from "./jinaga-server";
 export { Keystore } from "./keystore";
 export { MemoryKeystore } from "./memory/memory-keystore";
+export { CappedReadStore, DefaultMaxReadRows, validateMaxReadRows } from "./read-cap";
 export { PostgresKeystore } from "./postgres/postgres-keystore";
 export { FeedStatementMode, PostgresStore, validateFeedStatements } from "./postgres/postgres-store";

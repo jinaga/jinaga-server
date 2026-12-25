@@ -85,6 +85,7 @@ export interface CreationAuthorizer {
 import { instanceKey } from "../feeds/feed-identity";
 import { Unauthenticated } from "../http/errors";
 import { Keystore } from "../keystore";
+import { CappedReadStore, DefaultMaxReadRows, readWithRowCap } from "../read-cap";
 import { DistributedFactCache } from "./distributed-fact-cache";
 import { projectsOutputs } from "./read-projection";
 
@@ -137,7 +138,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     constructor(
         private factManager: FactManager,
-        private store: Storage,
+        private store: CappedReadStore,
         private keystore: Keystore,
         // Kept, not only given to the engine: `mayCreate` asks the rules
         // directly, because the engine cannot be asked about a stored fact.
@@ -145,7 +146,15 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         // Kept, not only given to the engine: `distributionUserFactTypes`
         // reads each rule's user specification, which the engine does not
         // expose.
-        private distributionRules: DistributionRules | null
+        private distributionRules: DistributionRules | null,
+        // How many rows one statement of a `POST /read` may return before the
+        // read is refused, or `null` for no cap (#236). This is the only read
+        // of the store that carries one: the distribution check below and the
+        // write rules' tails read the store through their engines and pass
+        // none, so a rule that names many users refuses no feed page and no
+        // save. `JinagaServer.create` resolves the configured value, and the
+        // default is stated once, on {@link DefaultMaxReadRows}.
+        private maxReadRows: number | null = DefaultMaxReadRows
     ) {
         this.authorizationEngine = authorizationRules &&
             new AuthorizationEngine(authorizationRules, store);
@@ -230,7 +239,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
                 throw this.refusalOf(canDistribute, userReference);
             }
         }
-        return await this.factManager.read(start, specification);
+        return await readWithRowCap(this.factManager, this.store, start, specification, this.maxReadRows);
     }
 
     /**

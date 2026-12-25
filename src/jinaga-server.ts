@@ -20,6 +20,7 @@ import {
     ObservableSourceImpl,
     PassThroughFork,
     PersistentFork,
+    ProjectedResult,
     PurgeConditions,
     ReferencesByName,
     Specification,
@@ -52,6 +53,7 @@ import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
 import { NotifyingStore, StoreObservableSource } from "./notifying-store";
+import { CappedReadStore, readWithRowCap, validateMaxReadRows } from "./read-cap";
 import { FeedLogController } from "./postgres/feed-log";
 import { PostgresKeystore } from "./postgres/postgres-keystore";
 import { PostgresQueue } from "./postgres/postgres-queue";
@@ -130,6 +132,29 @@ export type JinagaServerConfig = {
      * usable bound, and server creation throws a `RangeError`.
      */
     maxSaveLineBytes?: number,
+    /**
+     * How many rows one statement of a `POST /read` may return before the read
+     * is refused with 413 (#236). Defaults to 100,000.
+     *
+     * A read holds every row of its result in memory at once, so a
+     * client-supplied specification that matches a large part of the graph
+     * made the server hold all of it. A read that would pass the cap fails
+     * instead: it is never truncated, so a read either returns its complete
+     * result or an error, and a read under the cap is unchanged. The refusal
+     * names the cap and says to narrow the specification or read it as a feed,
+     * which is paged.
+     *
+     * The cap governs `POST /read` and nothing else. A distribution rule's
+     * user query and a write rule's tail read the store through the same
+     * method, and capping those would answer 413 to a feed page or a save
+     * because a rule names many users, which no change to the client's
+     * specification could fix.
+     *
+     * Set it to `null` to read without a cap, as releases before this one
+     * did. A value that is neither `null` nor a positive integer denotes no
+     * usable bound, and server creation throws a `RangeError`.
+     */
+    maxReadRows?: number | null,
     /**
      * How a feed read sends its statement to PostgreSQL (#382).
      *
@@ -225,6 +250,10 @@ export class JinagaServer {
         // the limit unenforceable fails at startup rather than on the first
         // graph save. The rule itself lives with the reader that enforces it.
         validateMaxLineBytes(config.maxSaveLineBytes);
+        // Beside it, and for its reason: a cap that is not a count of rows
+        // would leave `POST /read` unbounded, so the server fails at startup
+        // rather than on the read that exhausts it (#236).
+        const maxReadRows = validateMaxReadRows(config.maxReadRows);
         // The rules are built before anything is opened, so that MD-4 can be
         // checked against them while a failure still costs nothing: a throw
         // here leaks no pool and leaves no fork running.
@@ -271,7 +300,7 @@ export class JinagaServer {
         const network = createNetwork(webClient);
         const purgeConditions = createPurgeConditions(config);
         const factManager = new FactManager(fork, source, store, network, purgeConditions);
-        const authorization = createAuthorization(authorizationRules, distributionRules, factManager, store, keystore);
+        const authorization = createAuthorization(authorizationRules, distributionRules, factManager, store, keystore, maxReadRows);
         const contentService = createContentService(
             config, store, pool, schema, authorization, keystore, distributionRules);
         // The limiter is built where it is configured and nowhere else, so the
@@ -538,6 +567,33 @@ function createKeystore(config: JinagaServerConfig, pools: { [uri: string]: Pool
 }
 
 class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements SubscriptionAuthorizer, CreationAuthorizer {
+    // The base class keeps its own store privately, so the store a capped read
+    // reaches is kept here as well. It is the same instance.
+    constructor(
+        private readonly cappedStore: CappedReadStore,
+        private readonly cappedFactManager: FactManager,
+        private readonly maxReadRows: number | null
+    ) {
+        super(cappedFactManager, cappedStore);
+    }
+
+    /**
+     * `POST /read` with no distribution rules configured, carrying the row cap
+     * (#236).
+     *
+     * `AuthorizationNoOp.read` reads through `FactManager.read`, which takes
+     * no cap, so the read is made through {@link readWithRowCap} instead. The
+     * purge-compliance check that `FactManager.read` makes is still made, and
+     * nothing else about the read changes.
+     */
+    async read(
+        _userIdentity: UserIdentity,
+        start: FactReference[],
+        specification: Specification
+    ): Promise<ProjectedResult[]> {
+        return await readWithRowCap(this.cappedFactManager, this.cappedStore, start, specification, this.maxReadRows);
+    }
+
     async decideDistribution(
         _userIdentity: UserIdentity | null,
         _specification: Specification,
@@ -569,13 +625,13 @@ class AuthorizationNoOpWithSubscriptions extends AuthorizationNoOp implements Su
     }
 }
 
-function createAuthorization(authorizationRules: AuthorizationRules | null, distributionRules: DistributionRules | null, factManager: FactManager, store: Storage, keystore: Keystore | null): Authorization & SubscriptionAuthorizer & CreationAuthorizer {
+function createAuthorization(authorizationRules: AuthorizationRules | null, distributionRules: DistributionRules | null, factManager: FactManager, store: CappedReadStore, keystore: Keystore | null, maxReadRows: number | null): Authorization & SubscriptionAuthorizer & CreationAuthorizer {
     if (keystore) {
-        const authorization = new AuthorizationKeystore(factManager, store, keystore, authorizationRules, distributionRules);
+        const authorization = new AuthorizationKeystore(factManager, store, keystore, authorizationRules, distributionRules, maxReadRows);
         return authorization;
     }
     else {
-        return new AuthorizationNoOpWithSubscriptions(factManager, store);
+        return new AuthorizationNoOpWithSubscriptions(store, factManager, maxReadRows);
     }
 }
 
