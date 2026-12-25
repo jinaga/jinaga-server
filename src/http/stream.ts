@@ -7,6 +7,9 @@ import { Trace } from "jinaga";
 // 2.8-million-line production log. Failures still log, because a failed handler
 // is an event an operator cannot reconstruct from the summary.
 export class Stream<T> {
+    // Items fed before a handler was attached, kept only until one is, so that
+    // the handler `getOrStream` attaches after `streamFeed` returns still
+    // receives what the session fed in between.
     private queue: T[] = [];
     private handlers: ((data: T) => void)[] = [];
     private doneHandlers: (() => void)[] = [];
@@ -17,6 +20,12 @@ export class Stream<T> {
         this.streamId = Math.random().toString(36).substring(2, 10);
     }
 
+    // How many items the stream is holding for replay. Derived from the queue
+    // rather than counted alongside it, so there is nothing to keep in step.
+    get bufferedCount(): number {
+        return this.queue.length;
+    }
+
     next(handler: (data: T) => void): Stream<T> {
         if (this.closed) {
             Trace.warn(`[Stream:${this.streamId}] Attempted to add handler to closed stream`);
@@ -25,8 +34,11 @@ export class Stream<T> {
 
         this.handlers.push(handler);
 
-        // Replay queued data to new handler
-        this.queue.forEach((data, index) => {
+        // Replay queued data to new handler, then drop it. The queue is held
+        // for exactly one replay, so nothing is left to accumulate.
+        const replaying = this.queue;
+        this.queue = [];
+        replaying.forEach((data, index) => {
             try {
                 handler(data);
             } catch (error) {
@@ -85,7 +97,12 @@ export class Stream<T> {
 
         const handlerCount = this.handlers.length;
 
-        this.queue.push(data);
+        // Queue only while there is nobody to deliver to. Whether the stream
+        // needs a replay buffer at all is derived from whether it has a
+        // handler, so a stream that has one holds nothing.
+        if (handlerCount === 0) {
+            this.queue.push(data);
+        }
 
         // Notify all handlers
         this.handlers.forEach((handler, index) => {

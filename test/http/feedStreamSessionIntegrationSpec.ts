@@ -175,6 +175,62 @@ describe("HttpRouter streamFeed session integration", () => {
         expect(distinctPosts.size).toBe(1);
     });
 
+    // The router attaches its handler after `streamFeed` has already started
+    // the session, so some frames are replayed out of the buffer and the rest
+    // are delivered directly. This drives that whole path and reads the frames
+    // the client would see, so that emptying the buffer cannot quietly drop,
+    // duplicate or reorder one.
+    it("delivers each frame once, with its posts in the order they were saved, across replay and live frames", async () => {
+        const h = await makeHarness();
+        await h.factManager.save(dehydrateFact(h.author).map(f => ({ fact: f, signatures: [] })));
+
+        const before = ["first", "second", "third"];
+        for (const body of before) {
+            await savePost(h, body);
+        }
+
+        const feedsResponse = await (h.router as any).feeds(h.requestUser, feedInput(h.authorRef.hash));
+        const feedHash: string = feedsResponse.feeds[0];
+
+        const stream: Stream<FeedResponse> = await (h.router as any).streamFeed(
+            h.requestUser, { hash: feedHash }, {});
+
+        const received: FeedResponse[] = [];
+        stream.next(r => received.push(r));
+
+        await waitForMicrotasks();
+
+        const after = ["fourth", "fifth"];
+        for (const body of after) {
+            await savePost(h, body);
+        }
+        await waitForMicrotasks();
+
+        // Nothing is held once the handler is attached, however many frames the
+        // session delivered through it.
+        expect(stream.bufferedCount).toBe(0);
+        stream.close();
+
+        // The position in saving order of every post in each frame, with
+        // repeats kept. `MemoryStore` ignores bookmarks, so each read of the
+        // feed starts from the first post, and each save sends a longer frame.
+        // Frames that carry no post are left out.
+        const savedOrder = [...before, ...after]
+            .map(body => dehydrateFact(new Post(h.author, body))
+                .filter(f => f.type === Post.Type)[0].hash);
+        const frames = received
+            .map(r => r.references
+                .filter(ref => ref.type === Post.Type)
+                .map(ref => savedOrder.indexOf(ref.hash)))
+            .filter(posts => posts.length > 0);
+
+        expect(frames).toEqual([
+            [0, 1, 2],
+            [0, 1, 2, 3],
+            [0, 1, 2, 3, 4]
+        ]);
+    });
+
     it("cleans up listeners on disconnect", async () => {
         const h = await makeHarness();
         await h.factManager.save(dehydrateFact(h.author).map(f => ({ fact: f, signatures: [] })));
