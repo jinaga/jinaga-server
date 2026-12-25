@@ -1,6 +1,6 @@
 {
   "name": "jinaga-server",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Data management for web and mobile applications.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
