@@ -23,9 +23,9 @@ const { ContentReadRule } = require('./jinaga-server/dist/content/content-read-r
 // test/content into the image beside dist, so this run and the Jest run read
 // the same files rather than two copies of them. The replay and the vector
 // policy are written again here because this package is plain JavaScript in
-// its own image and cannot import the TypeScript ones; the set of vectors left
-// out, and the vectors themselves, are read from files rather than written
-// again.
+// its own image and cannot import the TypeScript ones; the vectors themselves
+// are read from files rather than written again, and the step each vector is
+// cut short at is derived from the vector rather than listed.
 //
 // This is also the Postgres coverage of `confirms`, which `policyOf` calls for
 // every read of every vector below. content-confirms.test.js checked it
@@ -56,9 +56,20 @@ function loadContentVectors() {
         .map(file => JSON.parse(readFileSync(join(vectorDirectory, file), 'utf8')));
 }
 
-/** A vector with a hold or a tick, which only a store that holds (RR-6) runs. */
-function holds(vector) {
-    return vector.steps.some(step => 'hold' in step || 'tick' in step);
+/**
+ * The index of the vector's first `hold` or `tick` step, or its step count
+ * where it has none. Holding a read is RR-6, which is #261 Phase 3, so this
+ * run replays each vector up to that step and no further, as the Jest run
+ * does (`firstHeldStep` in test/content/vectors.ts).
+ */
+function firstHeldStep(vector) {
+    const at = vector.steps.findIndex(step => 'hold' in step || 'tick' in step);
+    return at === -1 ? vector.steps.length : at;
+}
+
+/** The steps this run replays: the vector up to its first `hold` or `tick`. */
+function replayedSteps(vector) {
+    return vector.steps.slice(0, firstHeldStep(vector));
 }
 
 /**
@@ -135,7 +146,7 @@ function newReferences(name) {
  */
 function declaredReferences(vector, name) {
     const declared = newReferences(name);
-    for (const step of vector.steps) {
+    for (const step of replayedSteps(vector)) {
         if ('save' in step) {
             declared.declare(step.save);
         }
@@ -157,7 +168,7 @@ function undeclaredFacts(vector, declared) {
         }
         facts.push({ id, type, predecessors: [] });
     }
-    for (const step of vector.steps) {
+    for (const step of replayedSteps(vector)) {
         if ('write' in step) {
             add(step.write.key, undefined, 'write key');
         } else if ('read' in step) {
@@ -298,9 +309,11 @@ function declaredFactIds(vector) {
 describe('content service over PostgresStore', () => {
     let storage;
     let index;
-    const allVectors = loadContentVectors();
-    const vectors = allVectors.filter(vector => !holds(vector));
-    const held = allVectors.filter(holds).map(vector => vector.name).sort();
+    const vectors = loadContentVectors();
+    const cutShort = vectors
+        .filter(vector => firstHeldStep(vector) < vector.steps.length)
+        .map(vector => ({ name: vector.name, firstHeld: firstHeldStep(vector) }))
+        .sort((left, right) => left.name.localeCompare(right.name));
 
     beforeAll(() => {
         storage = new PostgresStore(pool, 'public');
@@ -316,29 +329,34 @@ describe('content service over PostgresStore', () => {
         expect(vectors.some(vector => vector.name === 'no-existence-leak')).toBe(true);
     });
 
-    it('runs every vector that does not ask for a read to be held', () => {
+    it('cuts each vector that asks for a read to be held short at that step', () => {
         // Holding a read is RR-6, which is #261 Phase 3. Until then a store
-        // that answers every read at once skips those cases.
+        // that answers every read at once cannot replay a hold, or the ticks
+        // that answer one, so each of these vectors is replayed up to its
+        // first such step and no further.
         //
-        // Pinning the skipped set is what keeps the Postgres coverage from
-        // shrinking unnoticed, as it does in test/content/contentVectorsSpec.ts.
-        // The guard above only says that something ran, so a broader filter, or
-        // a vector that gains a hold step when the vendored copies are
-        // regenerated, would take cases out of this suite with nothing to show
-        // for it.
-        expect(held).toEqual([
-            'anonymous-not-shared',
-            'hold-admitted-at-once',
-            'hold-membership-arrives',
-            'hold-object-uploaded',
-            'hold-revoked',
-            'hold-times-out',
-            'rules-asked-of-every-feed'
+        // Pinning the cut, and not just the names, is what keeps the Postgres
+        // coverage from shrinking unnoticed, as it does in
+        // test/content/contentVectorsSpec.ts. The guard above only says that
+        // something ran, so a vector whose hold moves earlier when the
+        // vendored copies are regenerated, or a filter that started cutting
+        // more, would take steps or whole cases out of this suite with nothing
+        // to show for it.
+        expect(cutShort).toEqual([
+            { name: 'anonymous-not-shared', firstHeld: 4 },
+            { name: 'hold-admitted-at-once', firstHeld: 3 },
+            { name: 'hold-membership-arrives', firstHeld: 3 },
+            { name: 'hold-object-uploaded', firstHeld: 2 },
+            { name: 'hold-revoked', firstHeld: 3 },
+            { name: 'hold-times-out', firstHeld: 3 },
+            { name: 'rules-asked-of-every-feed', firstHeld: 6 }
         ]);
     });
 
     vectors.forEach(vector => {
-        it(`answers every step of ${vector.name} as the spec does`, async () => {
+        const until = firstHeldStep(vector);
+        const whole = until === vector.steps.length;
+        it(`answers every step of ${vector.name}${whole ? '' : ` before step ${until}`} as the spec does`, async () => {
             const root = mkdtempSync(join(tmpdir(), 'content-vectors-'));
             try {
                 const name = `${vector.name}-${run}`;
@@ -359,7 +377,7 @@ describe('content service over PostgresStore', () => {
                     return result;
                 }
 
-                for (let at = 0; at < vector.steps.length; at++) {
+                for (let at = 0; at < until; at++) {
                     const step = vector.steps[at];
                     if ('save' in step) {
                         // A batch adds exactly the facts its `new` list names,
@@ -413,6 +431,13 @@ describe('content service over PostgresStore', () => {
                 }
 
                 expect(observed).toEqual(expected);
+
+                if (!whole) {
+                    // A vector's expected objects describe its last step, so
+                    // they say nothing about the store as a cut-short replay
+                    // leaves it.
+                    return;
+                }
 
                 // The objects the store holds once the vector has run. The
                 // index must hold exactly the expected keys, each must read

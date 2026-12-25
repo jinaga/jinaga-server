@@ -148,14 +148,20 @@ export interface ReplayedStep {
 /**
  * Replay `vector`'s saves onto `save`, calling `onStep` for every step that is
  * not a save, with the store as it stands at that step.
+ *
+ * @param until The step to stop before, so that a caller which cannot replay a
+ * hold or a tick replays the prefix that asks nothing of them
+ * (`firstHeldStep` in `vectors.ts`). It defaults to the whole vector, for a
+ * caller that answers every step itself.
  */
 export async function replayVector(
     vector: ContentVector,
     save: (envelopes: FactEnvelope[]) => Promise<unknown>,
-    onStep: (replayed: ReplayedStep) => Promise<void>
+    onStep: (replayed: ReplayedStep) => Promise<void>,
+    until: number = vector.steps.length
 ): Promise<void> {
     const replay = new VectorReplay(vector.name);
-    for (let index = 0; index < vector.steps.length; index++) {
+    for (let index = 0; index < until; index++) {
         const step = vector.steps[index];
         if (isSaveStep(step)) {
             if (step.closed && step.idsUnique) {
