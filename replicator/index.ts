@@ -15,13 +15,15 @@ app.set('port', process.env.PORT || 8080);
 // Where this host serves the replicator, named once: the body parsers below
 // derive the paths they must leave alone from it.
 const jinagaPath = '/jinaga';
-// The content routes (#282) read the request body themselves: an upload is
-// streamed into the object store and bounded by the fact's declared
-// `maxBytes`. A body parser in front of one would consume those bytes before
-// the route saw them, and the upload would be refused as a hash mismatch. So
-// mount the parsers everywhere except there, rather than having the route try
-// to recover a body that has already been read. `exceptContentRoutes` knows
-// where the routes sit under the mount point, so this host does not.
+// The content upload (#282) reads the request body itself: it is streamed
+// into the object store and bounded by the fact's declared `maxBytes`. A body
+// parser in front of it would consume those bytes before the route saw them,
+// and the upload would be refused as a hash mismatch. So mount the parsers
+// everywhere except there, rather than having the route try to recover a body
+// that has already been read. The content read (#283) is not excluded: its
+// body is a text proof, which the parsers are what read.
+// `exceptContentRoutes` knows which routes sit where under the mount point,
+// so this host does not.
 app.use(exceptContentRoutes(jinagaPath), express.json());
 app.use(exceptContentRoutes(jinagaPath), express.text());
 
