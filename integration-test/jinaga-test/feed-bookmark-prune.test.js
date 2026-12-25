@@ -604,34 +604,50 @@ describe("Bookmark bound pruned by the fact id order (issue #256)", () => {
         // save holds that lock from its insert to its commit, so a repair
         // started while one is open has to park on the advisory lock, before
         // it asks for any table lock the open save would deadlock against.
-        let release;
-        const gate = new Promise(resolve => { release = resolve; });
-        let holding = false;
-        const heldPool = {
-            connect: async () => {
-                const client = await pool.connect();
-                const query = client.query;
-                const releaseClient = client.release;
-                client.query = async function (text, ...rest) {
-                    if (typeof text === 'string' && text.trim() === 'COMMIT') {
-                        holding = true;
-                        await gate;
-                    }
-                    return query.call(client, text, ...rest);
-                };
-                client.release = function (...args) {
-                    delete client.query;
-                    delete client.release;
-                    return releaseClient.call(client, ...args);
-                };
-                return client;
+        //
+        // The save is held inside PostgreSQL, after it has taken the lock: a
+        // blocker transaction inserts the same fact row first and keeps it
+        // uncommitted, so the save's insert waits on `ux_fact`. Rolling the
+        // blocker back lets the save go on.
+        const heldSite = site(`held-${suffix}.example.com`);
+        const [heldRecord] = envelopesOf([heldSite]).map(envelope => envelope.fact);
+        // The type is committed first, so the save does not wait on the
+        // blocker for it before it reaches the lock.
+        await pool.query(
+            `INSERT INTO public.fact_type (name) VALUES ($1) ON CONFLICT DO NOTHING`, [heldRecord.type]);
+        const blocker = await pool.connect();
+        let blocking = true;
+        const release = async () => {
+            if (blocking) {
+                blocking = false;
+                await blocker.query('ROLLBACK');
+                blocker.release();
             }
         };
-        const heldSite = site(`held-${suffix}.example.com`);
-        const heldSave = new PostgresStore(heldPool, 'public').save(envelopesOf([heldSite]));
+        const { rows: [{ pid: blockerPid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+        await blocker.query('BEGIN');
+        await blocker.query(
+            `INSERT INTO public.fact (hash, fact_type_id, data)
+             SELECT $1, fact_type_id, '{}'::jsonb FROM public.fact_type WHERE name = $2`,
+            [heldRecord.hash, heldRecord.type]);
+        const heldSave = new PostgresStore(pool, 'public').save(envelopesOf([heldSite]));
         let repair;
         try {
-            while (!holding) {
+            // Polls pg_stat_activity, which announces no event, until the
+            // save waits on the blocker. A save that settles first never
+            // waited, and fails the test with what it settled to.
+            let settled = null;
+            heldSave.then(value => { settled = { value }; }, error => { settled = { error }; });
+            for (;;) {
+                const { rows } = await pool.query(
+                    `SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`,
+                    [blockerPid]);
+                if (rows[0].n > 0) {
+                    break;
+                }
+                if (settled) {
+                    throw settled.error ?? new Error(`The save finished without waiting: ${JSON.stringify(settled.value)}`);
+                }
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
             const repairClient = await adminPool.connect();
@@ -655,7 +671,7 @@ describe("Bookmark bound pruned by the fact id order (issue #256)", () => {
             expect(waitingOn).toEqual('advisory');
         }
         finally {
-            release();
+            await release();
             await heldSave;
             if (repair) {
                 await repair;

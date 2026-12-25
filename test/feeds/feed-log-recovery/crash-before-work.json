@@ -1,0 +1,24 @@
+{"steps":
+ [{"issue": {"save": 1}},
+  {"save": {"save": 1, "fact": 1}},
+  {"ret": {"save": 1}},
+  {"crash": {}},
+  {"fence": {}},
+  {"recover": {}},
+  {"generation": {"fact": 1}},
+  {"query": {"fact": 1}},
+  {"remove": {"fact": 1}},
+  {"append": {"fact": 1}},
+  {"advance": {}}],
+ "source": "jinaga-spec FeedLogRecovery.lean",
+ "name": "crash-before-work",
+ "feed": [{"witnesses": [], "facts": [1]}],
+ "expected":
+ {"served": [0],
+  "rows": [{"tuple": 0, "position": 1}],
+  "removed": [],
+  "reader": {"got": [], "bookmark": 0},
+  "high": 1,
+  "facts": [1]},
+ "description":
+ "Fact 1 is saved and its result comes back; the process dies before its log work. Recovery reruns every committed fact above m = 0, so the log gains tuple 0. Without recovery, as jinaga-server is today, the log stays ready without it."}
