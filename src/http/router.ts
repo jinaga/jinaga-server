@@ -38,6 +38,7 @@ import { ContentService, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
+import { holdsLabel } from "../specification/holds-label";
 import { ContentRateLimiter } from "./content-rate-limit";
 import { CsvMetadata } from "./csv-metadata";
 import { validateSpecificationForCsv } from "./csv-validator";
@@ -995,16 +996,6 @@ export class HttpRouter {
             const specification = parser.parseSpecification();
             const start = this.selectStart(specification, declaration);
 
-            // Verify that the number of start facts equals the number of inputs
-            if (start.length !== specification.given.length) {
-                throw new Invalid(`The number of start facts (${start.length}) does not equal the number of inputs (${specification.given.length})`);
-            }
-            // Verify that the input type matches the start fact type
-            for (let i = 0; i < start.length; i++) {
-                if (start[i].type !== specification.given[i].label.type) {
-                    throw new Invalid(`The type of start fact ${i} (${start[i].type}) does not match the type of input ${i} (${specification.given[i].label.type})`);
-                }
-            }
             // Verify that the specification is compliant with purge conditions
             var failures: string[] = this.factManager.testSpecificationForCompliance(specification);
             if (failures.length > 0) {
@@ -1223,6 +1214,25 @@ export class HttpRouter {
         }
     }
 
+    /**
+     * The start facts of a request: the fact its declaration binds to each
+     * given of its specification, in the order the specification declares them.
+     *
+     * One fact per given, found by the given's own name, so a request can
+     * neither miss a start fact nor carry a surplus one. There is no count to
+     * check afterwards, because no declaration can produce a count that differs
+     * (Constitution, Article 3).
+     *
+     * A declaration may name a fact of any type under a given's name, which is
+     * the one thing about the binding a request can get wrong, so it is refused
+     * here — once, for every route that selects a start fact. `/read` had no
+     * such check and passed the mistyped reference to the store, which refuses
+     * it on Postgres with an error the router classifies as neither `Invalid`
+     * nor `Forbidden` and so answers 500, and answers rather than refuses on
+     * `MemoryStore`. `/feeds` compared the types itself. {@link holdsLabel} is
+     * now the one statement of the rule, which the content read asks too
+     * (issue #347).
+     */
     private selectStart(specification: Specification, declaration: Declaration): FactReference[] {
         // Select starting facts that match the inputs
         return specification.given.map(input => {
@@ -1230,7 +1240,11 @@ export class HttpRouter {
             if (!declaredFact) {
                 throw new Invalid(`No fact named ${input.label.name} was declared`);
             }
-            return declaredFact.declared.reference;
+            const reference = declaredFact.declared.reference;
+            if (!holdsLabel(reference, input.label)) {
+                throw new Invalid(`The type of start fact ${input.label.name} (${reference.type}) does not match the type of input ${input.label.name} (${input.label.type})`);
+            }
+            return reference;
         });
     }
 
