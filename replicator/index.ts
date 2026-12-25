@@ -27,13 +27,21 @@ app.use(exceptContentRoutes(jinagaPath), express.text());
 
 const pgConnection = process.env.JINAGA_POSTGRESQL ||
   'postgresql://appuser:apppw@localhost:5432/appdb';
-const { handler } = JinagaServer.create({
+const { handler, ready } = JinagaServer.create({
   pgStore: pgConnection
 });
 
 app.use(jinagaPath, handler);
 
-server.listen(app.get('port'), () => {
-  console.log(`  Replicator is running at http://localhost:${app.get('port')} in ${app.get('env')} mode`);
-  console.log('  Press CTRL-C to stop\n');
+// Accept no traffic until the database has what this version needs. A
+// database that has not run this version's setup.sql and grant.sql stops the
+// replicator here, with what it lacks, rather than failing every save.
+ready().then(() => {
+  server.listen(app.get('port'), () => {
+    console.log(`  Replicator is running at http://localhost:${app.get('port')} in ${app.get('env')} mode`);
+    console.log('  Press CTRL-C to stop\n');
+  });
+}, (error: Error) => {
+  console.error(error.message);
+  process.exit(1);
 });

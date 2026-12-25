@@ -822,7 +822,15 @@ export class HttpRouter {
             const allEnvelopes: FactEnvelope[] = [];
             await graphSource.read(async (envelopes) => {
                 if (!verifyEnvelopes(envelopes)) {
-                    throw new Forbidden("The signatures on the facts are invalid.");
+                    // A signature is part of the content being saved, not a
+                    // credential for the request: whether it verifies depends
+                    // only on the bytes sent, never on who sent them, on the
+                    // rules, or on what the store holds. No token and no
+                    // change of state could make this request succeed, so the
+                    // body is simply wrong and the answer is 400, not the 403
+                    // this server reserves for a fact the authorization rules
+                    // refuse (issue #355).
+                    throw new Invalid("The signatures on the facts are invalid.");
                 }
                 allEnvelopes.push(...envelopes);
             });

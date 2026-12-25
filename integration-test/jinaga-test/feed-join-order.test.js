@@ -215,16 +215,21 @@ describe("Feed join order (issue #325)", () => {
         // feed statement.
         const feedSessions = recorder.sessions.filter(session => session.includes(generated.sql));
         expect(feedSessions.length).toBe(1);
-        const statements = feedSessions[0];
-        expect(statements.length).toBe(5);
-        expect(statements[0]).toBe('BEGIN');
-        expect(statements[1]).toBe('SET LOCAL join_collapse_limit = 1');
-        expect(statements[2]).toBe('SET LOCAL from_collapse_limit = 1');
-        expect(statements[4]).toBe('COMMIT');
 
-        // The fourth statement is the feed read: the generator's own statement,
-        // unchanged by this fix.
-        expect(statements[3]).toBe(generated.sql);
+        // Since #382 the same transaction also asks for the generic plan, so
+        // that the named statement it then sends is planned once per
+        // connection rather than on each of its first five executions. Both
+        // collapse limits still reach the feed statement on this one
+        // connection, which is what this test is about, and the statement
+        // itself is still the generator's own, unchanged by either fix.
+        expect(feedSessions[0]).toEqual([
+            'BEGIN',
+            'SET LOCAL join_collapse_limit = 1',
+            'SET LOCAL from_collapse_limit = 1',
+            'SET LOCAL plan_cache_mode = force_generic_plan',
+            generated.sql,
+            'COMMIT'
+        ]);
     });
 
     it("leaves both collapse limits at the server's defaults for the next user of the connection", async () => {

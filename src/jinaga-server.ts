@@ -17,7 +17,6 @@ import {
     Model,
     Network,
     NetworkNoOp,
-    ObservableSource,
     ObservableSourceImpl,
     PassThroughFork,
     PersistentFork,
@@ -43,15 +42,19 @@ import { DeclaredContentPolicy } from "./content/declared-content-policy";
 import { MemoryContentIndex } from "./content/memory-content-index";
 import { FileSystemObjectStore } from "./content/object-store";
 import { PostgresContentIndex } from "./content/postgres-content-index";
+import { FeedLogConfig, feedLogTrigger } from "./feeds/feed-log/config";
+import { FeedLogTrigger } from "./feeds/feed-log/demand";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
 import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
 import { Keystore } from "./keystore";
+import { NotifyingStore, StoreObservableSource } from "./notifying-store";
+import { FeedLogController } from "./postgres/feed-log";
 import { PostgresKeystore } from "./postgres/postgres-keystore";
 import { PostgresQueue } from "./postgres/postgres-queue";
-import { PostgresStore } from "./postgres/postgres-store";
+import { FeedStatementMode, PostgresStore, validateFeedStatements } from "./postgres/postgres-store";
 
 
 export type JinagaServerConfig = {
@@ -122,7 +125,43 @@ export type JinagaServerConfig = {
      * is not a positive integer within the safe integer range denotes no
      * usable bound, and server creation throws a `RangeError`.
      */
-    maxSaveLineBytes?: number
+    maxSaveLineBytes?: number,
+    /**
+     * How a feed read sends its statement to PostgreSQL (#382).
+     *
+     * `"named"`, the default, names each feed statement after its own text, so
+     * the driver parses it once per connection and the transaction asks
+     * PostgreSQL for a generic plan. A feed's statement text depends on the
+     * feed and on nothing else, so one plan serves every read of it, and
+     * planning stops being paid per read. `"unnamed"` sends the statement
+     * without a name and sets no `plan_cache_mode`, which is what releases
+     * before this one did.
+     *
+     * Set it to `"unnamed"` when the server reaches PostgreSQL through a
+     * transaction-mode pooler that does not track prepared statements: such a
+     * pooler answers a named statement with `prepared statement "feed_..."
+     * does not exist`. Nothing the server can read tells it what it is
+     * connected through, which is why this is a setting and the join order
+     * beside it is not. Set it to `"unnamed"` as well on PostgreSQL 11 or
+     * older, where `plan_cache_mode` does not exist. A value that names
+     * neither behavior denotes no behavior, and server creation throws a
+     * `RangeError`.
+     */
+    feedStatements?: FeedStatementMode,
+    /**
+     * Serve frequently read feed instances from a feed log (jinaga-spec#158)
+     * rather than the feed query. Off unless `enabled` is true; off, the store
+     * runs the same statements it always has. Needs `pgStore`, and the tables
+     * and functions `setup.sql` creates.
+     *
+     * An instance gets a log once the Postgres CPU its reads would save over
+     * `horizonMs`, less what the writes landing in it would cost the log,
+     * exceeds the cost of building it; it loses the log when that saving
+     * turns negative or the budget of logs (`maxLogs`) needs its place (see
+     * `FeedLogConfig`). `JinagaServerInstance.feedLog` changes these at
+     * runtime and pins instances to either path.
+     */
+    feedLog?: FeedLogConfig
 };
 
 export type JinagaServerInstance = {
@@ -130,7 +169,24 @@ export type JinagaServerInstance = {
     j: Jinaga,
     factManager: FactManager,
     withSession: (req: Request, callback: ((j: Jinaga) => Promise<void>)) => Promise<void>,
-    close: () => Promise<void>
+    close: () => Promise<void>,
+    /**
+     * Resolves once the database holds what this server needs, and rejects
+     * with an error naming what it lacks and how to supply it: the functions
+     * `setup.sql` creates, with EXECUTE for the server's role, and, with
+     * `feedLog.enabled`, the feed log's functions and its tables as this
+     * version writes them.
+     * It reads the catalog and changes nothing.
+     *
+     * Await it before accepting traffic, so that a database that has not run
+     * this version's `setup.sql` and `grant.sql` stops the server at startup.
+     * `create` cannot do it itself, because it returns synchronously and opens
+     * no connection. A server that does not await it fails its first save
+     * with the same error. Without `pgStore` it resolves at once.
+     */
+    ready: () => Promise<void>,
+    /** The feed log's controls, when `feedLog.enabled` is set and facts are kept in Postgres. */
+    feedLog?: FeedLogController
 };
 
 const localDeviceIdentity = {
@@ -155,12 +211,25 @@ export class JinagaServer {
         // the server fails to start rather than serving content requests the
         // limit does not govern.
         validateContentRateLimit(config.contentRateLimit);
+        // Beside them, and before the pool: a feed statement mode that names
+        // neither behavior would otherwise reach the store, which would send
+        // its statements named behind a pooler the operator meant to turn
+        // them off for.
+        const feedStatements = validateFeedStatements(config.feedStatements);
+        const feedLog = feedLogTrigger(config.feedLog);
+        if (feedLog !== null && !config.pgStore) {
+            // Only `PostgresStore` keeps a feed log. Without `pgStore` the
+            // facts are kept in memory and the setting would do nothing.
+            throw new RangeError("feedLog.enabled is set, but a feed log is kept in Postgres and this server has no pgStore.");
+        }
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
         const schema = validateSchema(config.pgStoreSchema);
-        const store = createStore(pool, schema);
-        const source = new ObservableSourceImpl(store);
+        const innerStore = createStore(pool, schema, feedStatements, feedLog);
+        const source = new StoreObservableSource(innerStore);
+        // Every save to the store notifies the source once, whatever made it.
+        const store = new NotifyingStore(innerStore, source);
         const webClient = createWebClient(config, syncStatusNotifier);
         const fork = createFork(config, webClient, store, pool, schema);
         const keystore = createKeystore(config, pools);
@@ -187,6 +256,7 @@ export class JinagaServer {
 
         async function close() {
             stopFeedUsageReporting();
+            await store.close();
             for (const pool of Object.values(pools)) {
                 await pool.end();
             }
@@ -198,7 +268,11 @@ export class JinagaServer {
             withSession: (req, callback) => {
                 return withSession(store, keystore, authorizationRules, purgeConditions, req, callback);
             },
-            close
+            close,
+            ready: () => innerStore instanceof PostgresStore ? innerStore.ready() : Promise.resolve(),
+            ...(innerStore instanceof PostgresStore && innerStore.feedLogController
+                ? { feedLog: innerStore.feedLogController }
+                : {})
         }
     }
 }
@@ -358,9 +432,14 @@ function makePool(config: JinagaServerConfig, pools: { [uri: string]: Pool }): P
     }
 }
 
-function createStore(pool: Pool | undefined, schema: string): Storage {
+function createStore(
+    pool: Pool | undefined,
+    schema: string,
+    feedStatements: FeedStatementMode,
+    feedLog: FeedLogTrigger | null
+): Storage {
     if (pool) {
-        return new PostgresStore(pool, schema);
+        return new PostgresStore(pool, schema, feedStatements, feedLog);
     }
     else {
         return new MemoryStore();
@@ -609,6 +688,12 @@ export function tracePool(postgresPool: Pool) {
     }
 }
 
+/**
+ * Run a callback with a fact manager for one request's user. Its source's
+ * listeners are the request's own. Its saves reach the server's observers
+ * and feed streams through the store, which notifies the server's source of
+ * every save.
+ */
 async function withSession(store: Storage, keystore: Keystore | null, authorizationRules: AuthorizationRules | null, purgeConditions: Specification[], req: Request, callback: ((j: Jinaga) => Promise<void>)) {
     const user = <RequestUser>(req as any).user;
     const userIdentity: UserIdentity = {
@@ -618,7 +703,7 @@ async function withSession(store: Storage, keystore: Keystore | null, authorizat
     const authentication = keystore ? new AuthenticationSession(store, keystore, authorizationRules, userIdentity, user.profile.displayName, localDeviceIdentity) : new AuthenticationNoOp();
     const syncStatusNotifier = new SyncStatusNotifier();
     const fork = new PassThroughFork(store);
-    const observableSource = new ObservableSource(store);
+    const observableSource = new ObservableSourceImpl(store);
     const network = new NetworkNoOp();
     const factManager = new FactManager(fork, observableSource, store, network, purgeConditions);
     const j = new Jinaga(authentication, factManager, syncStatusNotifier);

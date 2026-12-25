@@ -1,0 +1,28 @@
+{"steps":
+ [{"issue": {"save": 1}},
+  {"save": {"save": 1, "fact": 1}},
+  {"ret": {"save": 1}},
+  {"issue": {"save": 2}},
+  {"save": {"save": 2, "fact": 2}},
+  {"ret": {"save": 2}},
+  {"generation": {"fact": 1}},
+  {"query": {"fact": 1}},
+  {"remove": {"fact": 1}},
+  {"append": {"fact": 1}},
+  {"crash": {}},
+  {"deploy": {}},
+  {"fence": {}},
+  {"recover": {}},
+  {"advance": {}}],
+ "source": "jinaga-spec FeedLogRecovery.lean",
+ "name": "deploy",
+ "feed": [{"witnesses": [], "facts": [1]}, {"witnesses": [], "facts": [2]}],
+ "expected":
+ {"served": [0, 1],
+  "rows": [{"tuple": 0, "position": 1}, {"tuple": 1, "position": 2}],
+  "removed": [],
+  "reader": {"got": [], "bookmark": 0},
+  "high": 2,
+  "facts": [1, 2]},
+ "description":
+ "Facts 1 and 2 are saved, fact 1's work completes, and the process dies, before m exists. Deployment evicts the log and initializes it again over facts 1 and 2, then sets m = 2; recovery reruns nothing. Setting m without the eviction would leave fact 2's tuple out for good."}

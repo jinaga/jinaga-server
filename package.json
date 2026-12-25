@@ -1,6 +1,6 @@
 {
   "name": "jinaga-server",
-  "version": "4.0.1",
+  "version": "4.1.0",
   "description": "Data management for web and mobile applications.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -58,7 +58,7 @@
   "dependencies": {
     "csv-stringify": "^6.6.0",
     "express": "^4.21.2",
-    "jinaga": "^7.0.0",
+    "jinaga": "^7.0.1",
     "pg": "^8.13.1"
   }
 }
