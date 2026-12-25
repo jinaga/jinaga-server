@@ -694,54 +694,48 @@ export class PostgresStore implements Storage {
             throw new Error('Attempted to stage a fact with no hash or type.');
         }
 
-        return await this.connectionFactory.with(async (connection) => {
-            await connection.query('BEGIN');
-            try {
-                let factTypes = await storeFactTypes(facts, copyFactTypeMap(this.factTypeMap), connection, this.schema);
-                let roleMap = deepCopyRoleMap(this.roleMap);
-                // Only the facts this call inserts are staged. One the store
-                // already held keeps its id, and stays visible everywhere.
-                let stagedFactIds: number[] = [];
-                if (facts.length > 0) {
-                    const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
-                    const newFacts = sortByPredecessor(
-                        facts.filter(f => !hasFact(existingFacts, f.hash, ensureGetFactTypeId(factTypes, f.type))));
-                    if (newFacts.length > 0) {
-                        roleMap = await storeRoles(newFacts, factTypes, roleMap, connection, this.schema);
-                        const allFacts = await insertFactsEdgesAndAncestors(newFacts, factTypes, existingFacts, connection, roleMap, this.schema);
-                        stagedFactIds = newFacts.map(f => {
-                            const factId = getFactId(allFacts, f.hash, ensureGetFactTypeId(factTypes, f.type));
-                            if (factId === undefined) {
-                                throw new Error(`Staged fact ${f.type} ${f.hash} was not inserted.`);
-                            }
-                            return factId;
-                        });
-                    }
+        return await this.connectionFactory.withRolledBackTransaction(async (connection) => {
+            let factTypes = await storeFactTypes(facts, copyFactTypeMap(this.factTypeMap), connection, this.schema);
+            let roleMap = deepCopyRoleMap(this.roleMap);
+            // Only the facts this call inserts are staged. One the store
+            // already held keeps its id, and stays visible everywhere.
+            let stagedFactIds: number[] = [];
+            if (facts.length > 0) {
+                const existingFacts = await findExistingFacts(facts, factTypes, connection, this.schema);
+                const newFacts = sortByPredecessor(
+                    facts.filter(f => !hasFact(existingFacts, f.hash, ensureGetFactTypeId(factTypes, f.type))));
+                if (newFacts.length > 0) {
+                    roleMap = await storeRoles(newFacts, factTypes, roleMap, connection, this.schema);
+                    const allFacts = await insertFactsEdgesAndAncestors(newFacts, factTypes, existingFacts, connection, roleMap, this.schema);
+                    stagedFactIds = newFacts.map(f => {
+                        const factId = getFactId(allFacts, f.hash, ensureGetFactTypeId(factTypes, f.type));
+                        if (factId === undefined) {
+                            throw new Error(`Staged fact ${f.type} ${f.hash} was not inserted.`);
+                        }
+                        return factId;
+                    });
                 }
-
-                factTypes = await resolveFactTypes(getAllFactTypes(specification), factTypes, connection, this.schema);
-                roleMap = await resolveRoles(specification, factTypes, roleMap, connection, this.schema);
-
-                // If any of the start facts are not known types, the specification cannot be satisfied.
-                if (start.filter(f => getFactTypeId(factTypes, f.type) === undefined).length > 0) {
-                    return [];
-                }
-
-                const composer = resultSqlFromSpecification(start, specification, factTypes, roleMap, this.schema, stagedFactIds);
-                if (composer === null) {
-                    return [];
-                }
-
-                const resultSets = await executeQueryTree(composer.getSqlQueries(), connection);
-                const factReferences: FactReference[] = composer.findFactReferences(resultSets);
-                const projectionFactTypes = await resolveFactTypes(
-                    factReferences.map(r => r.type), factTypes, connection, this.schema);
-                const { envelopes } = await loadEnvelopes(factReferences, projectionFactTypes, connection, this.schema);
-                return composer.compose(resultSets, envelopes.map(envelope => envelope.fact));
             }
-            finally {
-                await connection.query('ROLLBACK');
+
+            factTypes = await resolveFactTypes(getAllFactTypes(specification), factTypes, connection, this.schema);
+            roleMap = await resolveRoles(specification, factTypes, roleMap, connection, this.schema);
+
+            // If any of the start facts are not known types, the specification cannot be satisfied.
+            if (start.filter(f => getFactTypeId(factTypes, f.type) === undefined).length > 0) {
+                return [];
             }
+
+            const composer = resultSqlFromSpecification(start, specification, factTypes, roleMap, this.schema, stagedFactIds);
+            if (composer === null) {
+                return [];
+            }
+
+            const resultSets = await executeQueryTree(composer.getSqlQueries(), connection);
+            const factReferences: FactReference[] = composer.findFactReferences(resultSets);
+            const projectionFactTypes = await resolveFactTypes(
+                factReferences.map(r => r.type), factTypes, connection, this.schema);
+            const { envelopes } = await loadEnvelopes(factReferences, projectionFactTypes, connection, this.schema);
+            return composer.compose(resultSets, envelopes.map(envelope => envelope.fact));
         });
     }
 

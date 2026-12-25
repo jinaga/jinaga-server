@@ -21,9 +21,34 @@ export class ConnectionFactory {
                 return result;
             }
             catch (e) {
-                await connection.query('ROLLBACK');
+                await rollbackAfterFailure(connection);
                 throw e;
             }
+        });
+    }
+
+    /**
+     * Run `callback` inside a transaction that is always rolled back, so the
+     * rows it writes are visible to it and to nothing else.
+     *
+     * A `ROLLBACK` that fails after `callback` failed is reported by
+     * `rollbackAfterFailure` rather than thrown. One that fails after
+     * `callback` succeeded is the only thing that went wrong, so the caller
+     * hears it.
+     */
+    withRolledBackTransaction<T>(callback: (connection: PoolClient) => Promise<T>): Promise<T> {
+        return this.with(async connection => {
+            await connection.query('BEGIN');
+            let result: T;
+            try {
+                result = await callback(connection);
+            }
+            catch (e) {
+                await rollbackAfterFailure(connection);
+                throw e;
+            }
+            await connection.query('ROLLBACK');
+            return result;
         });
     }
 
@@ -83,6 +108,29 @@ export class ConnectionFactory {
 
     private createClient() {
         return this.postgresPool.connect();
+    }
+}
+
+/**
+ * End a transaction whose operation has already failed.
+ *
+ * Whatever ended the operation has usually ended the connection as well, and
+ * then `ROLLBACK` fails too, reporting only that the client is no longer
+ * queryable. Throwing that would replace the error that ended the operation,
+ * which is the one the caller needs in order to say what went wrong, so it is
+ * logged instead. The failed statement left no transaction behind to leak: a
+ * connection that cannot run `ROLLBACK` is one the pool discards on release.
+ *
+ * This is the only place that decides what a failed `ROLLBACK` means, so a
+ * rollback after an operation that *succeeded* does not come through here.
+ * There the rollback's own error is the only error there is.
+ */
+export async function rollbackAfterFailure(connection: PoolClient): Promise<void> {
+    try {
+        await connection.query('ROLLBACK');
+    }
+    catch (rollbackError) {
+        Trace.error(rollbackError);
     }
 }
 

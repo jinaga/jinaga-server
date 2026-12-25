@@ -672,6 +672,19 @@ export function tracePool(postgresPool: Pool) {
     });
     postgresPool.on('connect', (client) => {
         Trace.metric('Postgres connected', poolMetrics());
+        // While a client is checked out it carries no listener of the pool's
+        // own: `pg-pool` removes its idle listener on checkout and restores
+        // it on release. `pg` emits `error` on a client whose connection
+        // ends, and an `error` event with no listener reaches the process as
+        // an uncaught exception, so one lost connection ended the process and
+        // every other request and feed stream on it. The pool emits `connect`
+        // once per client, so this is one listener for that client's life,
+        // and it reports the loss on either side of a checkout. The client
+        // itself needs no disposal: `pg-pool` removes one that is no longer
+        // queryable when it is released.
+        client.on('error', (err) => {
+            Trace.error(err);
+        });
     });
     postgresPool.on('remove', (client) => {
         Trace.metric('Postgres disconnected', poolMetrics());
