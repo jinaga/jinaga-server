@@ -1,0 +1,27 @@
+{
+    // The test-only build of the content vector replay, so that the Postgres
+    // run under `integration-test` reads a vector through the same TypeScript
+    // the Jest run does rather than through a second copy of that code written
+    // in JavaScript (#308). `integration-test/run.sh` compiles this and copies
+    // the output into the test image beside `dist`.
+    //
+    // `rootDir` spans the repository because the shared module takes its types
+    // from `src/content`, so the compiler emits those modules here too. Nothing
+    // in `test/content` requires them — they are reached by type-only imports,
+    // which the emit elides — and `run.sh` copies `test/content` alone.
+    //
+    // This output directory is not among package.json's `files`, so none of it
+    // ships in the published package.
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "rootDir": ".",
+        "outDir": "./dist-integration",
+        "declaration": false,
+        "sourceMap": false
+    },
+    "include": [
+        "test/content/replay.ts",
+        "test/content/vectors.ts",
+        "test/content/vector-run.ts"
+    ]
+}

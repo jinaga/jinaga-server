@@ -216,14 +216,26 @@ async function givenBlog(options: { rules?: AuthorizationRules | null } = {}) {
         // `mayCreate` with an empty candidate set. `MemoryKeystore` always
         // writes a key, so the keystore is stubbed to model a replica that
         // holds a user fact without one.
+        //
+        // Both lookups are stubbed, so the double answers the same however the
+        // code under test reaches the keystore. `mayCreate` resolves a caller
+        // through `getOrCreateUserFact` (#357), and stubbing `getUserFact`
+        // alone would leave this user holding the key the stub exists to
+        // withhold.
         givenKeylessUser: async () => {
             const identity: UserIdentity = { provider: "mock", id: "keyless" };
             const userFact = await authorization.getOrCreateUserFact(identity);
+            const keyless = { ...userFact, fields: {} };
             const getUserFact = keystore.getUserFact.bind(keystore);
             keystore.getUserFact = (requested: UserIdentity) =>
                 requested.id === identity.id
-                    ? Promise.resolve({ ...userFact, fields: {} })
+                    ? Promise.resolve(keyless)
                     : getUserFact(requested);
+            const getOrCreateUserFact = keystore.getOrCreateUserFact.bind(keystore);
+            keystore.getOrCreateUserFact = (requested: UserIdentity) =>
+                requested.id === identity.id
+                    ? Promise.resolve(keyless)
+                    : getOrCreateUserFact(requested);
             return identity;
         },
         breakRules: (error: Error) => {

@@ -12,6 +12,8 @@ import {
     reorderInverse
 } from "jinaga";
 
+import { holdsLabel } from "../specification/holds-label";
+
 // The replicator's check that a read's proof yields the content fact (RR-4),
 // ported from jinaga-spec's `Proof.confirms` (`JinagaSpec/Content.lean`;
 // reference port `ports/typescript/content-proof.ts`) at jinaga-spec
@@ -104,23 +106,6 @@ function pinResult(d: Specification, u: Label): Specification {
  */
 export function pinnedSpecification(d: Specification, u: Label): Specification {
     return reorderInverse(pinResult(d, u));
-}
-
-/**
- * Whether `reference` can be the fact a solution binds `label` to: a label
- * holds facts of its declared type and of no other (`Graph.has`).
- *
- * Both of the places a reference meets a label go through this. `givensHeld`
- * asks it of each given, and `bindsResult` asks it of the key before it pins
- * the key under a label, so a mistyped reference answers false by the same
- * rule wherever it arrives. Stating it twice is what let the key through
- * unchecked: `Storage.read` is entitled to refuse a start fact whose type
- * differs from the given it binds, which `PostgresStore` does
- * (`validateGiven`, from both of its query builders) and `MemoryStore` does
- * not, so an unchecked key answered false on one store and threw on the other.
- */
-function holdsLabel(reference: FactReference, label: Label): boolean {
-    return reference.type === label.type;
 }
 
 /**

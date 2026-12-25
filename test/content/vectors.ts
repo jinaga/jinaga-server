@@ -210,10 +210,66 @@ export function isTickStep(step: VectorStep): step is TickStep {
     return "tick" in step;
 }
 
-/** A case with a hold or a tick, which only a store that holds (RR-6) runs. */
-export function holds(vector: ContentVector): boolean {
-    return vector.steps.some(step => isHoldStep(step) || isTickStep(step));
+/**
+ * The index of the vector's first `hold` or `tick` step, or its step count
+ * where it has none.
+ *
+ * Holding a read is RR-6, which is #261 Phase 3, so a store that answers every
+ * read at once can replay neither a hold nor the ticks that answer one. Every
+ * step before the first of those asks nothing of RR-6, so a runner replays the
+ * vector up to this index, and replays whole a vector that has no such step.
+ */
+export function firstHeldStep(vector: ContentVector): number {
+    const at = vector.steps.findIndex(step => isHoldStep(step) || isTickStep(step));
+    return at === -1 ? vector.steps.length : at;
 }
+
+/** A vector the replay cuts short, and the index it is cut short at. */
+export interface CutShortVector {
+    readonly name: string;
+    readonly firstHeld: number;
+}
+
+/**
+ * The vectors a replay cuts short, in name order, derived from the set it is
+ * given.
+ */
+export function cutShortVectors(vectors: ContentVector[]): CutShortVector[] {
+    return vectors
+        .filter(vector => firstHeldStep(vector) < vector.steps.length)
+        .map(vector => ({ name: vector.name, firstHeld: firstHeldStep(vector) }))
+        .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/**
+ * The vectors the replay cuts short at the pin `jinaga-spec.ref` names, and
+ * the step each one is cut short at.
+ *
+ * Holding a read is RR-6, which is #261 Phase 3. Until then a store that
+ * answers every read at once cannot replay a hold, or the ticks that answer
+ * one, so each of these vectors is replayed up to its first such step and no
+ * further.
+ *
+ * Pinning the cut, and not just the names, is what keeps it from quietly
+ * moving. A vector whose hold moves earlier when the vendored copies are
+ * regenerated takes steps out of both runs, and a filter that started cutting
+ * more would take whole vectors out of them; either shows up against this list
+ * rather than as a test that quietly stopped checking what it used to.
+ *
+ * It is pinned here, once, because both runs read it: the Jest run in
+ * `contentVectorsSpec.ts` and the Postgres run in
+ * `integration-test/jinaga-test/content-service.test.js` (#308). A list in
+ * each of them could agree with its own runner and disagree with the other's.
+ */
+export const vectorsCutShort: readonly CutShortVector[] = [
+    { name: "anonymous-not-shared", firstHeld: 4 },
+    { name: "hold-admitted-at-once", firstHeld: 3 },
+    { name: "hold-membership-arrives", firstHeld: 3 },
+    { name: "hold-object-uploaded", firstHeld: 2 },
+    { name: "hold-revoked", firstHeld: 3 },
+    { name: "hold-times-out", firstHeld: 3 },
+    { name: "rules-asked-of-every-feed", firstHeld: 6 }
+];
 
 /**
  * A content hash vector: the content hash of an object, given either inline in

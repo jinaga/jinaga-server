@@ -5,10 +5,12 @@ import {
     AuthorizationRules,
     DistributionDenialCode,
     DistributionEngine,
+    DistributionFailure,
     DistributionRules,
     FactEnvelope,
     FactFeed,
     FactManager,
+    FactRecord,
     FactReference,
     Forbidden,
     ReferencesByName,
@@ -81,6 +83,7 @@ export interface CreationAuthorizer {
 }
 
 import { instanceKey } from "../feeds/feed-identity";
+import { Unauthenticated } from "../http/errors";
 import { Keystore } from "../keystore";
 import { DistributedFactCache } from "./distributed-fact-cache";
 import { projectsOutputs } from "./read-projection";
@@ -162,6 +165,39 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         return userFact;
     }
 
+    /**
+     * The fact that stands for an authenticated caller, creating their key
+     * pair if this server has not issued one yet.
+     *
+     * Every decision below is about a caller the authentication layer has
+     * already accepted, so the fact that stands for them is derived from
+     * that identity wherever it is needed, rather than only on the routes
+     * that happen to create it (Constitution, Article 2). That is what
+     * `GET /login` does, and it is idempotent: the fact is a function of the
+     * key. A caller who never called it is therefore decided as the rules
+     * decide any user no stored fact names, instead of meeting the 500 that
+     * `Keystore.getUserFact` threw on a keystore holding no row for them.
+     *
+     * One place makes that choice for every decision that needs only the
+     * caller's reference, so no route can answer the same caller differently
+     * for having been reached first, and the answer does not depend on the
+     * order the client called routes in (Constitution, Article 8).
+     *
+     * This does not put the fact in the store, and for these decisions that
+     * changes no answer. A rule's user query reaches the caller only by
+     * walking from the given, so naming them takes a stored fact that already
+     * names them, and a stored fact naming them could not have been saved
+     * unless their user fact was already there. A caller no stored fact names
+     * is therefore decided identically whether or not the bare fact is held,
+     * which is the premise #357 rests on.
+     *
+     * {@link save} is the exception and says why. `Keystore.getUserFact`
+     * stays in the exported interface for anyone implementing it (#357).
+     */
+    private readerFact(userIdentity: UserIdentity): Promise<FactRecord> {
+        return this.keystore.getOrCreateUserFact(userIdentity);
+    }
+
     async read(userIdentity: UserIdentity | null, start: FactReference[], specification: Specification) {
         if (this.distributionEngine) {
             // Break the specification into feeds and check distribution.
@@ -186,15 +222,41 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
                 throw new Forbidden("The specification projects a fact that no feed delivers.");
             }
             const userReference: FactReference | null = userIdentity
-                ? await this.keystore.getUserFact(userIdentity)
+                ? await this.readerFact(userIdentity)
                 : null;
             const namedStart = namedStartOf(specification, start);
             const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
             if (canDistribute.type === "failure") {
-                throw new Forbidden(canDistribute.reason);
+                throw this.refusalOf(canDistribute, userReference);
             }
         }
         return await this.factManager.read(start, specification);
+    }
+
+    /**
+     * Which refusal a distribution failure is: one a token would lift, or one
+     * it would not.
+     *
+     * The engine has already decided why this reader was refused, so the status
+     * is derived from the code it reports rather than judged a second time here
+     * (Constitution, Article 2). `not-authenticated` says that a rule's shape
+     * matched the specification and no user is logged in, so what the request
+     * lacks is a token: 401, with the challenge that asks for one. Every other
+     * code refuses the specification's shape, which no token changes, or names
+     * a reader no rule admits, which a different token would not help either:
+     * 403 to every reader, anonymous included.
+     *
+     * The reader is checked as well as the code. The engine reports
+     * `not-authenticated` only for an anonymous reader today, and this is what
+     * keeps a named user's refusal a 403 if that ever stops holding: asking a
+     * client that already sent a token to authenticate tells it nothing it can
+     * act on.
+     */
+    private refusalOf(failure: DistributionFailure, userReference: FactReference | null): Error {
+        if (userReference === null && failure.code === "not-authenticated") {
+            return new Unauthenticated(failure.reason);
+        }
+        return new Forbidden(failure.reason);
     }
 
     async feed(userIdentity: UserIdentity | null, specification: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
@@ -208,7 +270,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
     async feedWithDistribution(userIdentity: UserIdentity | null, specification: Specification, start: FactReference[], bookmark: string): Promise<FeedResult> {
         if (this.distributionEngine) {
             const userReference: FactReference | null = userIdentity
-                ? await this.keystore.getUserFact(userIdentity)
+                ? await this.readerFact(userIdentity)
                 : null;
             const namedStart = namedStartOf(specification, start);
             const canDistribute = await this.distributionEngine.canDistributeToAll([specification], namedStart, userReference);
@@ -254,10 +316,30 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async load(userIdentity: UserIdentity, references: FactReference[]) {
         if (this.distributionEngine) {
-            const userFact = userIdentity ? await this.keystore.getUserFact(userIdentity) : null;
+            const userFact = userIdentity ? await this.readerFact(userIdentity) : null;
             const canDistribute = this.distributedFacts.includesAll(references, userFact);
             if (!canDistribute) {
-                throw new Forbidden("Unauthorized");
+                // 403, not 401: what is missing is a feed page, not a
+                // credential. `DistributedFactCache.includesAll` admits a
+                // batch keyed to this reader, and one keyed to no reader,
+                // which an anonymous feed read records. So this client
+                // authenticating as itself, which is the whole of what 401
+                // asks for, cannot turn this refusal into an answer. (Becoming
+                // a different reader a page *was* served to would, because a
+                // batch keyed to that reader admits only them; that is a
+                // different request, not a response to a challenge.)
+                //
+                // The body therefore states the refusal the status makes.
+                // "Unauthorized" is the reason phrase of 401, and jinaga.js
+                // reports this body as `ForbiddenError`'s `forbiddenReason`,
+                // so that word reached applications as the reason a read was
+                // refused (#356).
+                //
+                // It names no fact. Which references this replica holds, and
+                // which of them a feed served, is what the refusal is about;
+                // repeating one back would answer part of the question the
+                // refusal declines to answer.
+                throw new Forbidden("Not every requested fact was served to this reader by a feed.");
             }
         }
         return await this.factManager.load(references);
@@ -265,7 +347,20 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
 
     async save(userIdentity: UserIdentity | null, envelopes: FactEnvelope[]): Promise<FactEnvelope[]> {
         if (this.authorizationEngine) {
-            const userFact = userIdentity ? await this.keystore.getUserFact(userIdentity) : null;
+            // Through the persisting wrapper, not {@link readerFact}, because
+            // this is the one decision whose answer depends on the fact being
+            // in the store and not merely on the caller's reference: the
+            // engine resolves a batch's predecessors from storage, so a save
+            // of a fact naming the caller's own user fact, with that fact left
+            // out of the batch, fails to resolve it where the same request
+            // after `GET /login` succeeds. `/login` and `getKnownFacts` call
+            // this same wrapper, so the two now answer alike (#357).
+            //
+            // The read, feed, load and content decisions deliberately do not
+            // come through here: none of them needs the stored fact, and a
+            // store write on every feed page is a cost this issue has no
+            // reason to add.
+            const userFact = userIdentity ? await this.getOrCreateUserFact(userIdentity) : null;
             const results = await this.authorizationEngine.authorizeFacts(envelopes, userFact);
             const userKeys : string[] = (userFact && userFact.fields.hasOwnProperty("publicKey"))
                 ? [ userFact.fields.publicKey ]
@@ -352,7 +447,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             // method from being a second, stricter policy.
             return true;
         }
-        const userFact = await this.keystore.getUserFact(userIdentity);
+        const userFact = await this.readerFact(userIdentity);
         const candidateKeys: string[] = userFact.fields.hasOwnProperty("publicKey")
             ? [ userFact.fields.publicKey ]
             : [];
@@ -399,7 +494,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
         }
 
         const userReference: FactReference | null = userIdentity
-            ? await this.keystore.getUserFact(userIdentity)
+            ? await this.readerFact(userIdentity)
             : null;
         const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, userReference);
         if (canDistribute.type === "failure") {
@@ -424,7 +519,7 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
             return { decision: "authorized", reason: "No distribution rules are configured." };
         }
         const userReference: FactReference | null = userIdentity
-            ? await this.keystore.getUserFact(userIdentity)
+            ? await this.readerFact(userIdentity)
             : null;
         const targetFeeds = buildFeeds(specification);
         const canDistribute = await this.distributionEngine.canDistributeToAll(targetFeeds, namedStart, userReference);

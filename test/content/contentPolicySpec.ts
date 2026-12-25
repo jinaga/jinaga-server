@@ -231,6 +231,9 @@ const commentsOfGroup = parse(`
 
 const memberIdentity: UserIdentity = { provider: "test", id: "member" };
 const strangerIdentity: UserIdentity = { provider: "test", id: "stranger" };
+// A caller the authentication layer accepts and the keystore has never seen,
+// because nothing has called `GET /login` for them yet (#357).
+const newcomerIdentity: UserIdentity = { provider: "test", id: "newcomer" };
 
 const planBytes = "the plan";
 const commentBytes = "a note";
@@ -299,6 +302,7 @@ async function givenGroupWithDocuments(
         authorization,
         policy: configured,
         service,
+        keystore,
         directory,
         groupReference: referenceOf(group, Group.Type),
         documentReference: referenceOf(document, Document.Type),
@@ -449,18 +453,43 @@ describe("the content read rule over the configured rules", () => {
             .toEqual({ code: "forbidden", bytes: undefined });
     });
 
-    it("challenges a reader with no identity where a rule with a user query matches", async () => {
-        // A token is the one thing the reader lacks: the rule that matches
-        // names its readers through a user query, so one could name them.
-        const { service, groupReference, documentReference } =
-            await given(documentsSharedWithGroupMembers);
+    // `admits` is the lookup the content read route will use once it exists
+    // (#283), so the fix for #357 is tested on the policy rather than on that
+    // route. A reader who never called `GET /login` has no keystore row, and
+    // the lookup used to throw `Public key not found` rather than answer.
+    describe("a reader who never logged in", () => {
+        /**
+         * Whether the rules admit the newcomer, from a fixture in which the
+         * newcomer's key pair either has or has not been issued already.
+         *
+         * Two fixtures, so the only difference between the legs is the row
+         * that `GET /login` would have created. A leg that throws fails the
+         * comparison rather than passing it.
+         */
+        async function admitsTheNewcomer(loggedIn: boolean): Promise<boolean> {
+            const { policy, keystore, groupReference, documentReference } =
+                await given(documentsSharedWithGroupMembers);
+            if (loggedIn) {
+                await keystore.getOrCreateUserFact(newcomerIdentity);
+            }
+            return await policy.admits(newcomerIdentity, documentReference, {
+                specification: documentsOfGroup,
+                givens: [groupReference]
+            });
+        }
 
-        await service.write(
-            memberIdentity, documentReference, Readable.from([bytesOf(planBytes)]));
+        it("is answered as it is after logging in, rather than throwing", async () => {
+            expect(await admitsTheNewcomer(false)).toBe(await admitsTheNewcomer(true));
+        });
 
-        expect(await read(
-            service, null, documentReference, documentsOfGroup, [groupReference]))
-            .toEqual({ code: "unauthenticated", bytes: undefined });
+        it("is refused, as a reader the rule's user query does not yield", async () => {
+            // The answer the two legs agree on is the rule's own: the
+            // newcomer's fact is named by no membership, so the rule that
+            // shares these documents does not return the key to them. Pinning
+            // it keeps the agreement above from being satisfied by two legs
+            // that both answer wrongly.
+            expect(await admitsTheNewcomer(false)).toBe(false);
+        });
     });
 
     describe("a condition the proof turns into a match", () => {

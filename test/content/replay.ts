@@ -40,10 +40,20 @@ export class VectorReplay {
      * one the keystore answers with. Omitted, a user fact carries the name and
      * the id like every other fact, which is enough to keep the hashes apart
      * where no reader has to be recognized.
+     * @param projectedFields Further fields for a fact, for a runner whose
+     * vectors project a field by name. A vector states the id of the fact a
+     * field is read from and no value for the field itself, so a fact that
+     * carries nothing under that name reads as absent however the field was
+     * projected, and a runner comparing values cannot tell a field read from
+     * the wrong fact, or omitted entirely, from the right answer. A value per
+     * fact closes that. It is not applied to a `Jinaga.User` given a
+     * `userPublicKey`: that fact is the keystore's, and another field would
+     * change its hash and so its identity.
      */
     constructor(
-        private readonly name: string,
-        private readonly userPublicKey?: (id: FactId) => string
+        readonly name: string,
+        private readonly userPublicKey?: (id: FactId) => string,
+        private readonly projectedFields?: (fact: VectorFact) => { [field: string]: any }
     ) { }
 
     /** The fact this vector id names, once a stored batch has carried it. */
@@ -120,7 +130,7 @@ export class VectorReplay {
             ? (this.userPublicKey === undefined
                 ? { vector: this.name, id: fact.id, publicKey: `---PUBLIC KEY ${fact.id}---` }
                 : { publicKey: this.userPublicKey(fact.id) })
-            : { vector: this.name, id: fact.id };
+            : { vector: this.name, id: fact.id, ...this.projectedFields?.(fact) };
         const hash = computeHash(fields, predecessors);
         this.references.set(fact.id, { type: fact.type, hash });
         return { fact: { type: fact.type, hash, predecessors, fields }, signatures: [] };
@@ -138,14 +148,25 @@ export interface ReplayedStep {
 /**
  * Replay `vector`'s saves onto `save`, calling `onStep` for every step that is
  * not a save, with the store as it stands at that step.
+ *
+ * @param until The step to stop before, so that a caller which cannot replay a
+ * hold or a tick replays the prefix that asks nothing of them
+ * (`firstHeldStep` in `vectors.ts`). It defaults to the whole vector, for a
+ * caller that answers every step itself.
+ * @param name The name the replayed facts carry, which defaults to the
+ * vector's own. A runner whose store outlives one run passes a name of its
+ * own, so that a rerun's facts are not the previous run's; it has to be the
+ * name the declaration pass used, or the two passes would name different facts.
  */
 export async function replayVector(
     vector: ContentVector,
     save: (envelopes: FactEnvelope[]) => Promise<unknown>,
-    onStep: (replayed: ReplayedStep) => Promise<void>
+    onStep: (replayed: ReplayedStep) => Promise<void>,
+    until: number = vector.steps.length,
+    name: string = vector.name
 ): Promise<void> {
-    const replay = new VectorReplay(vector.name);
-    for (let index = 0; index < vector.steps.length; index++) {
+    const replay = new VectorReplay(name);
+    for (let index = 0; index < until; index++) {
         const step = vector.steps[index];
         if (isSaveStep(step)) {
             if (step.closed && step.idsUnique) {

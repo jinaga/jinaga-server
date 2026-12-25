@@ -38,10 +38,12 @@ import { ContentService, Proof, RangeRequest, statusOf } from "../content/conten
 import { feedKeys } from "../feeds/feed-identity";
 import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
+import { holdsLabel } from "../specification/holds-label";
 import { ContentRateLimiter } from "./content-rate-limit";
 import { CsvMetadata } from "./csv-metadata";
 import { validateSpecificationForCsv } from "./csv-validator";
-import { PayloadTooLarge } from "./errors";
+import { authenticationChallenge } from "./authentication-challenge";
+import { PayloadTooLarge, Unauthenticated } from "./errors";
 import { createLineReader } from "./line-reader";
 import { outputReadResultsStreaming } from "./output-formatters";
 import { arrayToResultStream, ResultStream } from "./result-stream";
@@ -173,11 +175,54 @@ function getOrStream<U>(
     };
 }
 
+/**
+ * Where the challenge for the response's own server is kept.
+ *
+ * The handler factories in this file are module-level and shared by every
+ * `HttpRouter`, so they hold no configuration of their own. The router carries
+ * its challenge on each response instead, which is what lets one function send
+ * every 401 (Constitution, Article 4) without the challenge being threaded
+ * through each of them.
+ */
+const authenticationChallengeKey = "jinagaAuthenticationChallenge";
+
+/** Carry this router's challenge on every response it answers. */
+function carryAuthenticationChallenge(challenge: string): Handler {
+    return (req, res, next) => {
+        res.locals[authenticationChallengeKey] = challenge;
+        next();
+    };
+}
+
+/**
+ * The one place this server answers 401.
+ *
+ * It sets the status and the `WWW-Authenticate` header together, so no route
+ * can send one without the other: RFC 9110 §15.5.2 requires the header on every
+ * 401, and before #324 no 401 this server sent carried one. The caller sends
+ * the body, which differs by route and which #254 decides.
+ */
+function respondUnauthenticated(res: Response): Response {
+    return res.status(401).set("WWW-Authenticate", challengeOf(res));
+}
+
+function challengeOf(res: Response): string {
+    const challenge = res.locals[authenticationChallengeKey];
+    // Every route of a router sits behind `carryAuthenticationChallenge`, so a
+    // response that reached a handler carries the challenge its server was
+    // configured with. A response that somehow did not is a wiring error, and a
+    // 401 with the default challenge is still a well-formed answer, where a 401
+    // with no challenge at all is the defect this closes.
+    return typeof challenge === "string" ? challenge : authenticationChallenge();
+}
+
 function getAuthenticate<U>(method: ((req: RequestUser, params?: { [key: string]: string }) => Promise<U>)): Handler {
     return (req, res, next) => {
         const user = <RequestUser>(req as any).user;
         if (!user) {
-            res.sendStatus(401);
+            // The body `res.sendStatus(401)` used to send, now sent beside the
+            // challenge that every 401 carries (#324).
+            respondUnauthenticated(res).type("text").send("Unauthorized");
         }
         else {
             method(user, req.params)
@@ -459,7 +504,14 @@ function putContent(service: ContentService): Handler {
                     res.set("Connection", "close");
                 }
                 traceContentWrite(user, key, response.code);
-                res.status(statusOf(response.code)).json({ code: response.code });
+                // `unauthenticated` is the one code that answers 401, and the
+                // status it maps to is what decides the challenge, so the route
+                // reads the status rather than naming the code again (#324).
+                const status = statusOf(response.code);
+                const answer = status === 401
+                    ? respondUnauthenticated(res)
+                    : res.status(status);
+                answer.json({ code: response.code });
                 next();
             })
             .catch(error => {
@@ -627,7 +679,13 @@ function postContentRead(
             const response = await service.read(
                 serializeUserIdentity(requestUser ?? null), key, proof, range);
             if (response.code !== "ok") {
-                res.status(statusOf(response.code)).json({ code: response.code });
+                // As the upload does: the status decides the challenge, so
+                // the one place that sends a 401 sends this one too (#324).
+                const status = statusOf(response.code);
+                const answer = status === 401
+                    ? respondUnauthenticated(res)
+                    : res.status(status);
+                answer.json({ code: response.code });
                 next();
                 return;
             }
@@ -888,10 +946,27 @@ export class HttpRouter {
          *
          * After `contentService`, for the reason stated on it.
          */
-        private contentRateLimiter?: ContentRateLimiter
+        private contentRateLimiter?: ContentRateLimiter,
+        /**
+         * The realm every `WWW-Authenticate` challenge names, defaulting to
+         * `jinaga`, and the URL of this deployment's RFC 9728
+         * protected-resource metadata document, absent by default
+         * (jinaga-spec#205).
+         *
+         * After `contentRateLimiter`, for the reason stated on
+         * `contentService`.
+         */
+        authenticationRealm?: string,
+        resourceMetadataUrl?: string
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
+        // Ahead of every route, so each response carries the challenge that
+        // `respondUnauthenticated` sends. Built here rather than per response,
+        // and a value no quoted-string can hold throws from this constructor
+        // rather than at the first refusal.
+        router.use(carryAuthenticationChallenge(
+            authenticationChallenge(authenticationRealm, resourceMetadataUrl)));
         router.get('/login', applyAllowOrigin, getAuthenticate(user => this.login(user)));
         router.post('/load', applyAllowOrigin, post(
             parseLoadMessage,
@@ -1020,7 +1095,15 @@ export class HttpRouter {
             const allEnvelopes: FactEnvelope[] = [];
             await graphSource.read(async (envelopes) => {
                 if (!verifyEnvelopes(envelopes)) {
-                    throw new Forbidden("The signatures on the facts are invalid.");
+                    // A signature is part of the content being saved, not a
+                    // credential for the request: whether it verifies depends
+                    // only on the bytes sent, never on who sent them, on the
+                    // rules, or on what the store holds. No token and no
+                    // change of state could make this request succeed, so the
+                    // body is simply wrong and the answer is 400, not the 403
+                    // this server reserves for a fact the authorization rules
+                    // refuse (issue #355).
+                    throw new Invalid("The signatures on the facts are invalid.");
                 }
                 allEnvelopes.push(...envelopes);
             });
@@ -1117,16 +1200,6 @@ export class HttpRouter {
             const specification = parser.parseSpecification();
             const start = this.selectStart(specification, declaration);
 
-            // Verify that the number of start facts equals the number of inputs
-            if (start.length !== specification.given.length) {
-                throw new Invalid(`The number of start facts (${start.length}) does not equal the number of inputs (${specification.given.length})`);
-            }
-            // Verify that the input type matches the start fact type
-            for (let i = 0; i < start.length; i++) {
-                if (start[i].type !== specification.given[i].label.type) {
-                    throw new Invalid(`The type of start fact ${i} (${start[i].type}) does not match the type of input ${i} (${specification.given[i].label.type})`);
-                }
-            }
             // Verify that the specification is compliant with purge conditions
             var failures: string[] = this.factManager.testSpecificationForCompliance(specification);
             if (failures.length > 0) {
@@ -1360,7 +1433,9 @@ export class HttpRouter {
      * everything it throws is about the text a reader sent. Whether the proof
      * is one this replicator can reason about is RR-1, and whether the rules
      * return the key through it is RR-3 and RR-4; `ContentService` asks both,
-     * and neither is restated.
+     * and neither is restated. A given bound to a fact of another type is one
+     * of those questions: the store holds no such given, so jinaga-spec answers
+     * it 403 (`given-not-held`), and `bindGivens` does not refuse it here.
      *
      * The whole body has to be the proof. A proof decides what a reader may
      * have, so text after it that nothing reads would let a reader believe
@@ -1377,12 +1452,44 @@ export class HttpRouter {
         parser.expectEnd();
         return {
             specification,
-            givens: this.selectStart(specification, declaration)
+            givens: this.bindGivens(specification, declaration)
         };
     }
 
+    /**
+     * The start facts of a request to `/read` or `/feeds`: the fact its
+     * declaration binds to each given, which has to be of the given's type.
+     *
+     * A declaration may name a fact of any type under a given's name, which is
+     * the one thing about the binding a request can get wrong, so it is refused
+     * here, once for both routes. `/read` had no such check and passed the
+     * mistyped reference to the store, which refuses it on Postgres with an
+     * error the router classifies as neither `Invalid` nor `Forbidden` and so
+     * answers 500, and answers rather than refuses on `MemoryStore`. `/feeds`
+     * compared the types itself. {@link holdsLabel} is now the one statement of
+     * the rule (issue #347). The content read asks it too, in the service,
+     * where the answer is 403 rather than 400.
+     */
     private selectStart(specification: Specification, declaration: Declaration): FactReference[] {
-        // Select starting facts that match the inputs
+        const start = this.bindGivens(specification, declaration);
+        specification.given.forEach(({ label }, i) => {
+            if (!holdsLabel(start[i], label)) {
+                throw new Invalid(`The type of start fact ${label.name} (${start[i].type}) does not match the type of input ${label.name} (${label.type})`);
+            }
+        });
+        return start;
+    }
+
+    /**
+     * The fact a declaration binds to each given of a specification, in the
+     * order the specification declares them.
+     *
+     * One fact per given, found by the given's own name, so a request can
+     * neither miss a start fact nor carry a surplus one. There is no count to
+     * check afterwards, because no declaration can produce a count that differs
+     * (Constitution, Article 3).
+     */
+    private bindGivens(specification: Specification, declaration: Declaration): FactReference[] {
         return specification.given.map(input => {
             const declaredFact = declaration.find(d => d.name === input.label.name);
             if (!declaredFact) {
@@ -1719,6 +1826,13 @@ function handleError(error: any, req: Request, res: Response, next: NextFunction
         Trace.warn(`Feed not found: ${error.feedHash} (Path: ${requestPath})`);
         res.type("text");
         res.status(404).send("feed_not_found");
+    } else if (error instanceof Unauthenticated) {
+        // Refused for want of a token, which is a different answer from
+        // `Forbidden` and the only one that asks the client to authenticate
+        // (#324). No 403 below carries a challenge.
+        Trace.warn(`Unauthenticated: ${error.message} (Path: ${requestPath})`);
+        res.type("text");
+        respondUnauthenticated(res).send(sanitizeErrorBody(error.message));
     } else if (error instanceof Forbidden) {
         Trace.warn(`Forbidden: ${error.message} (Path: ${requestPath})`);
         res.type("text");

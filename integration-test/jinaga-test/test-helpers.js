@@ -38,27 +38,39 @@ async function explainWithWrittenJoinOrder(pool, sql, parameters) {
   }
 }
 
-// A pool that records the SQL text each client is sent, one list per client, so
-// a test can read back what reached PostgreSQL and on which connection.
+// A pool that records what each client is sent, one list per client, so a test
+// can read back what reached PostgreSQL and on which connection.
 // `ConnectionFactory` only ever calls `connect()`, so that is the only method a
 // store needs from what it is given.
+//
+// `calls` holds, per client, one `{ name, text, parameters }` per statement:
+// `name` is the prepared-statement name the driver was given, or `undefined`
+// for a statement sent unnamed (issue #382), and `parameters` the values bound
+// to it, so a test can run again what was sent. `sessions` is the text-only view, derived from
+// `calls` rather than collected beside it, so the two cannot disagree about
+// what was sent.
 //
 // `reset()` drops the recorded sessions, which is how a test skips the
 // connections a warm-up read used and reads only the ones it is measuring.
 function recordingPool(pool) {
-  const sessions = [];
+  const calls = [];
   return {
-    sessions,
+    calls,
+    get sessions() {
+      return calls.map(session => session.map(call => call.text));
+    },
     reset() {
-      sessions.length = 0;
+      calls.length = 0;
     },
     async connect() {
       const client = await pool.connect();
       const statements = [];
-      sessions.push(statements);
+      calls.push(statements);
       return {
         query(sql, parameters) {
-          statements.push(typeof sql === 'string' ? sql : sql.text);
+          statements.push(typeof sql === 'string'
+            ? { name: undefined, text: sql, parameters }
+            : { name: sql.name, text: sql.text, parameters });
           return client.query(sql, parameters);
         },
         release(err) {

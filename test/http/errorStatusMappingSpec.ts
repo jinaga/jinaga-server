@@ -11,13 +11,18 @@ import {
     FactEnvelope,
     FactManager,
     FactReference,
+    FactRecord,
     FeedCache,
+    generateKeyPair,
+    GraphSerializer,
     Invalid,
+    KeyPair,
     MemoryStore,
     NetworkNoOp,
     ObservableSource,
     PassThroughFork,
     PredecessorNotResolvedError,
+    signFacts,
     User
 } from "jinaga";
 
@@ -347,5 +352,140 @@ describe("HTTP status mapping", () => {
         const cacheMiss = await fetch(`${baseUrl}/feeds/unknownhash`);
         expect(cacheMiss.status).toBe(404);
         expect(await cacheMiss.text()).toBe("feed_not_found");
+    });
+});
+
+// Issue #355. A fact's signature is part of the content being saved, not a
+// credential for the request: whether it verifies depends only on the bytes
+// sent, so no token and no change of state could make the request succeed.
+// `save` used to throw `Forbidden` for it, which `handleError` maps to 403 —
+// the same status this server sends when the authorization rules refuse a
+// fact. One status stood for two different refusals (Constitution, Article 4).
+//
+// The adversary here holds everything a real client would: it is authenticated
+// as the owner, it sends a fact type the authorization rules let anyone write,
+// its predecessor chain is closed, and it signs with a key pair it generated
+// itself. The only thing withheld is a signature that verifies over these
+// bytes — the signature it attaches is a genuine RSA signature by its own key,
+// made over a different fact. The second case proves that is the only
+// difference: the same batch, signed over itself by the same key pair, saves.
+describe("POST /save with a fact whose signature does not verify", () => {
+    let server: Server;
+    let baseUrl: string;
+
+    afterEach(async () => {
+        if (server) {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+    });
+
+    async function listenAs(router: HttpRouter, user: RequestUser) {
+        const app = express();
+        app.use((req, _res, next) => {
+            (req as any).user = user;
+            next();
+        });
+        app.use(router.handler);
+        server = app.listen(0);
+        await new Promise<void>(resolve => server.once("listening", () => resolve()));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    function serializeEnvelopes(envelopes: FactEnvelope[]): string {
+        const chunks: string[] = [];
+        new GraphSerializer(chunk => chunks.push(chunk)).serialize(envelopes);
+        return chunks.join("");
+    }
+
+    function postGraph(body: string) {
+        return fetch(`${baseUrl}/save`, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-jinaga-graph-v1" },
+            body
+        });
+    }
+
+    // The batch the client sends: the owner's User fact and a Workspace whose
+    // type the rules let anyone write, with `sign` deciding what the Workspace
+    // envelope's signature is made over.
+    function batch(owner: User, keyPair: KeyPair, signedFact: FactRecord | null) {
+        const records = dehydrateFact(new Workspace(owner, "workspace-1"));
+        const workspace = records.find(fact => fact.type === Workspace.Type)!;
+        const signatures = signedFact === null
+            ? []
+            : signFacts(keyPair, [signedFact])[0].signatures;
+        return {
+            workspace,
+            envelopes: records.map(fact => ({
+                fact,
+                signatures: fact === workspace ? signatures : []
+            }))
+        };
+    }
+
+    it("answers 400 and stores nothing", async () => {
+        const { store, router, owner } = await createHarness();
+        await listenAs(router, requestUser);
+
+        // A real signature by a real key, over a fact other than the one it
+        // travels with. It parses, it decodes, and it does not verify.
+        const otherFact = dehydrateFact(new Workspace(owner, "workspace-2"))
+            .find(fact => fact.type === Workspace.Type)!;
+        const keyPair = generateKeyPair();
+        const { workspace, envelopes } = batch(owner, keyPair, otherFact);
+
+        const response = await postGraph(serializeEnvelopes(envelopes));
+
+        expect(response.status).toBe(400);
+        expect(await response.text()).toBe("The signatures on the facts are invalid.");
+        // Nothing in the batch is stored, the predecessor included.
+        const stored = await store.whichExist(envelopes.map(envelope => ({
+            type: envelope.fact.type,
+            hash: envelope.fact.hash
+        })));
+        expect(stored).toEqual([]);
+        expect(await store.whichExist([{ type: Workspace.Type, hash: workspace.hash }])).toEqual([]);
+    });
+
+    // Criterion 2. The issue reports this as already covered, and at the
+    // router method level it is: `batchSuccessorAuthSpec.ts` asserts the
+    // `Forbidden` the rules produce. Nothing asserted the status line, so
+    // nothing held the two refusals apart where a client sees them — which is
+    // the whole of what this change is for. Same route, same harness, the
+    // other cause.
+    it("still answers 403 for a fact the authorization rules refuse", async () => {
+        const { store, router } = await createHarness();
+        await listenAs(router, requestUser);
+
+        // An Application under a Workspace owned by someone else. The rule for
+        // Application names `workspace.owner`, so the authenticated owner of
+        // this request is not the writer it admits.
+        const stranger = new User("stranger-public-key");
+        const records = dehydrateFact(new Application(new Workspace(stranger, "workspace-3"), "application-1"));
+        const application = records.find(fact => fact.type === Application.Type)!;
+
+        const response = await postGraph(serializeEnvelopes(
+            records.map(fact => ({ fact, signatures: [] }))));
+
+        expect(response.status).toBe(403);
+        // The rules' own refusal, not some other 403 on the way in.
+        expect(await response.text()).toBe(`Rejected 1 fact of type ${Application.Type}.`);
+        expect(await store.whichExist([{ type: Application.Type, hash: application.hash }]))
+            .toEqual([]);
+    });
+
+    it("saves the same batch when the signature verifies", async () => {
+        const { store, router, owner } = await createHarness();
+        await listenAs(router, requestUser);
+
+        const keyPair = generateKeyPair();
+        const unsigned = batch(owner, keyPair, null);
+        const { workspace, envelopes } = batch(owner, keyPair, unsigned.workspace);
+
+        const response = await postGraph(serializeEnvelopes(envelopes));
+
+        expect(response.status).toBe(201);
+        expect(await store.whichExist([{ type: Workspace.Type, hash: workspace.hash }]))
+            .toEqual([{ type: Workspace.Type, hash: workspace.hash }]);
     });
 });

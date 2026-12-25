@@ -541,7 +541,24 @@ describe("POST /content/:factType/:factHash/read", () => {
         const response = await read(plainDocument, documentsOfGroup());
 
         expect(response.status).toBe(401);
+        // Every 401 carries the challenge (#324, RFC 9110 §15.5.2).
+        expect(response.headers.get("www-authenticate")).toBe('Bearer realm="jinaga"');
         expect(await response.json()).toEqual({ code: "unauthenticated" });
+    });
+
+    it("forbids a proof whose given is bound to a fact of another type", async () => {
+        // jinaga-spec's `given-not-held`: the proof is a question with an
+        // answer, and no fact of the given's type is held under it, so the
+        // answer is the rules' refusal. `/read` and `/feeds` answer 400 to the
+        // same declaration (#347), which this route must not pick up from the
+        // parsing they share.
+        const response = await read(
+            plainDocument,
+            proof([{ name: "g", reference: plainDocument }], DOCUMENTS_OF_GROUP));
+
+        expect(response.status).toBe(403);
+        expect(response.headers.get("www-authenticate")).toBeNull();
+        expect(await response.json()).toEqual({ code: "forbidden" });
     });
 
     it("refuses a body that is not a proof", async () => {
