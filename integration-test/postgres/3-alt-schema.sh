@@ -16,7 +16,7 @@ set -e
 #     plan measured would depend on what ran beside it.
 #
 # Every statement that names a table is generated from the catalog, so each
-# schema gets a counterpart to whatever tables `1-setup.sql` leaves in `public`,
+# schema gets a counterpart to whatever tables `setup.sql` leaves in `public`,
 # including ones added after this script was written. This file names none.
 #
 # What a copied table carries:

@@ -1,9 +1,11 @@
 #!/bin/bash
 set -e
 
-# The application user's grants, so the integration database is granted from the
-# real file rather than a copy of its statements. The Dockerfile copies it into
-# the image from this build context, and 2-grant.sh runs it there.
+# The schema and the application user's grants, so the integration database is
+# built and granted from the real files rather than from copies of their
+# statements. The Dockerfile copies them into the image from this build context,
+# and 1-setup.sh and 2-grant.sh run them there.
+cp ../setup.sql ./postgres/setup.sql
 cp ../grant.sql ./postgres/grant.sql
 
 docker build -t jinaga-postgres-fact-keystore ./postgres
