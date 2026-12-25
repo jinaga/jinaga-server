@@ -953,7 +953,8 @@ describe("an upload that does not run to completion", () => {
 // NF-3 (#284). A write's code went to the client and nowhere else, so a
 // refused or failed upload left the operator no record of it, and a caller
 // could send uploads at any rate. These cases cover the write route; the read
-// route's half is #341, which waits on #283.
+// route's half is #341, in `contentReadRouteSpec.ts`, which shares this
+// route's line and its limiter.
 describe("PUT /content/:factType/:factHash logging", () => {
     let server: Server;
     let baseUrl: string;
