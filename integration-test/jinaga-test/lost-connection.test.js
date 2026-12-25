@@ -80,14 +80,32 @@ describe("A connection lost while an operation holds it", () => {
             pgStore: connectionString
         }));
 
-        ({ j: jPurge, close: closePurge } = JinagaServer.create({
-            pgKeystore: purgeConnectionString,
-            pgStore: purgeConnectionString,
-            purgeConditions: p => p
-                .whenExists(model.given(Order).match((order, facts) => facts.ofType(OrderCancelled)
-                    .join(orderCancelled => orderCancelled.order, order)
-                ))
-        }));
+        // A connection this pool cannot make rejects instead of waiting for
+        // ever. `createPool` reads this setting when it builds the pool, and
+        // its default is 0, which means wait with no limit. The run on
+        // 3bd5d0d showed `purge()` pending for twenty seconds having opened
+        // no connection at all, which a limit turns into an error the test
+        // can report.
+        const previousTimeout = process.env.POSTGRES_CONNECTION_TIMEOUT_MILLIS;
+        process.env.POSTGRES_CONNECTION_TIMEOUT_MILLIS = '5000';
+        try {
+            ({ j: jPurge, close: closePurge } = JinagaServer.create({
+                pgKeystore: purgeConnectionString,
+                pgStore: purgeConnectionString,
+                purgeConditions: p => p
+                    .whenExists(model.given(Order).match((order, facts) => facts.ofType(OrderCancelled)
+                        .join(orderCancelled => orderCancelled.order, order)
+                    ))
+            }));
+        }
+        finally {
+            if (previousTimeout === undefined) {
+                delete process.env.POSTGRES_CONNECTION_TIMEOUT_MILLIS;
+            }
+            else {
+                process.env.POSTGRES_CONNECTION_TIMEOUT_MILLIS = previousTimeout;
+            }
+        }
 
         // A connection of the test's own, outside either pool, so the row it
         // holds and the backend it terminates are not a server's to manage.
@@ -116,6 +134,17 @@ describe("A connection lost while an operation holds it", () => {
         const seeded = await blocker.query(
             'SELECT fact_id FROM public.fact WHERE hash = $1', [itemHash]);
         expect(seeded.rows).toHaveLength(1);
+
+        const itemsInOrder = model.given(Order).match(order =>
+            order.successors(Item, item => item.order)
+        );
+
+        // Read through the purge server before anything is held, so its pool
+        // opens its first connection and its fact type and role maps are
+        // loaded here. `purge()` then reaches its DELETE without a round of
+        // first-connection work, and a server that cannot connect at all
+        // fails on this line rather than as a silent wait later.
+        expect(await jPurge.query(itemsInOrder, order)).toHaveLength(1);
 
         // The purge deletes the item, so holding that one row makes the
         // purge's transaction wait with its connection checked out. That is
