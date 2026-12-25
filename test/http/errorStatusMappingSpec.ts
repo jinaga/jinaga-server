@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "crypto";
 import express from "express";
 import { AddressInfo } from "net";
 import { Server } from "http";
@@ -445,6 +446,37 @@ describe("POST /save with a fact whose signature does not verify", () => {
         })));
         expect(stored).toEqual([]);
         expect(await store.whichExist([{ type: Workspace.Type, hash: workspace.hash }])).toEqual([]);
+    });
+
+    // The signature is genuine and made over this very fact, so the batch
+    // differs from the one that saves below only in the public key it names.
+    // A key that cannot be read has signed nothing, and no retry changes that,
+    // so the answer has to be a refusal: a client retries a 5xx.
+    it.each([
+        ["is not PEM", () => "not a pem"],
+        ["is a P-256 key", () => generateKeyPairSync("ec", { namedCurve: "P-256" })
+            .publicKey.export({ type: "spki", format: "pem" }).toString()]
+    ])("answers 400 and stores nothing when the public key %s", async (_description, createPublicKey) => {
+        const { store, router, owner } = await createHarness();
+        await listenAs(router, requestUser);
+
+        const keyPair = generateKeyPair();
+        const unsigned = batch(owner, keyPair, null);
+        const signed = batch(owner, keyPair, unsigned.workspace);
+        const publicKey = createPublicKey();
+        const envelopes = signed.envelopes.map(envelope => ({
+            ...envelope,
+            signatures: envelope.signatures.map(signature => ({ ...signature, publicKey }))
+        }));
+
+        const response = await postGraph(serializeEnvelopes(envelopes));
+
+        expect(response.status).toBe(400);
+        expect(await response.text()).toBe("The signatures on the facts are invalid.");
+        expect(await store.whichExist(envelopes.map(envelope => ({
+            type: envelope.fact.type,
+            hash: envelope.fact.hash
+        })))).toEqual([]);
     });
 
     // Criterion 2. The issue reports this as already covered, and at the
