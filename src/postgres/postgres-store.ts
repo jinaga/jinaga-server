@@ -1317,26 +1317,39 @@ async function loadEnvelopes(references: FactReference[], factTypes: FactTypeMap
 /**
  * Run a result query and its children, holding every row of each in memory.
  *
- * `maxRows`, when given, is how many rows one statement may return before the
- * read is refused. The statement asks for one row more than the cap, so a read
- * that would exceed it is recognized from the rows themselves rather than from
- * a second count, and the database stops reading the moment it has them. The
- * refusal throws, so the children of an over-cap statement are never sent: a
- * read either returns its complete result or an error, and it is never
- * truncated (Constitution, Article 3).
+ * `maxRows`, when given, is how many rows **one statement** may return before
+ * the read is refused. A read composes one statement for its own matches and
+ * one for each projected collection, and each is capped on its own, so a read
+ * that is served can return more rows in total than the cap. The refusal says
+ * which statement passed it, because that is the part of the specification a
+ * client has to narrow.
+ *
+ * The statement asks for one row more than the cap, so a statement that would
+ * exceed it is recognized from the rows themselves rather than from a second
+ * count, and the database stops reading the moment it has them. The refusal
+ * throws, so the children of an over-cap statement are never sent: a read
+ * either returns its complete result or an error, and it is never truncated
+ * (Constitution, Article 3).
  *
  * With no cap the statement is sent exactly as
  * `generateResultSqlQuery` composed it, which is what every read did before
  * the cap existed (#236).
+ *
+ * `path` names the projected collections this statement sits under, outermost
+ * first. It is empty for the read's own matches.
  */
-async function executeQueryTree(sqlQueryTree: SqlQueryTree, connection: PoolClient, maxRows: number | null): Promise<ResultSetTree> {
+async function executeQueryTree(sqlQueryTree: SqlQueryTree, connection: PoolClient, maxRows: number | null, path: string[] = []): Promise<ResultSetTree> {
     const sqlQuery = sqlQueryTree.sqlQuery;
     const sql = maxRows === null ? sqlQuery.sql : `${sqlQuery.sql} LIMIT ${maxRows + 1}`;
     const { rows: dataRows } = await connection.query(sql, sqlQuery.parameters);
     if (maxRows !== null && dataRows.length > maxRows) {
+        const subject = path.length === 0
+            ? "This read's own matches"
+            : `The projected collection ${[...path].reverse().map(name => JSON.stringify(name)).join(" of ")} of this read`;
         throw new PayloadTooLarge(
-            `This read matched more than ${maxRows} rows, which is the most one read of this ` +
-            `server returns. Narrow the specification, or read it as a feed, which is paged.`);
+            `${subject} matched more than ${maxRows} rows, which is the most any one statement ` +
+            `of a read may return; a read's projected collections are each counted against that ` +
+            `cap separately. Narrow the specification, or read it as a feed, which is paged.`);
     }
     const rows: ResultSetRow[] = dataRows.map(dataRow => {
         const row = sqlQuery.labels.reduce((acc, label) => {
@@ -1358,7 +1371,7 @@ async function executeQueryTree(sqlQueryTree: SqlQueryTree, connection: PoolClie
         childResultSets: []
     };
     for (const child of sqlQueryTree.childQueries) {
-        const childResultSet = await executeQueryTree(child, connection, maxRows);
+        const childResultSet = await executeQueryTree(child, connection, maxRows, [...path, child.name]);
         resultSets.childResultSets.push({
             name: child.name,
             ...childResultSet

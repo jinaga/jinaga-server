@@ -211,11 +211,38 @@ describe("The row cap POST /read carries", () => {
         expect(statements[statements.length - 1].sql).toBe("COMMIT");
     });
 
-    it("names the cap and what to do about it", async () => {
+    it("names the cap, the statement that passed it, and what to do about it", async () => {
+        // The cap is per statement, and a read that is served can return more
+        // rows in total than the cap: its own matches and each projected
+        // collection are counted separately. So the refusal says which
+        // statement passed the cap, because that is the part of the
+        // specification a client has to narrow, and it says that the
+        // collections are counted apart, so the number is not read as a bound
+        // on the whole result.
         const { pool } = recordingPool(() => 101);
         const store = new PostgresStore(pool, "public");
 
         await expect(store.read([site], postsOfSite, 100)).rejects.toThrow(
-            /This read matched more than 100 rows.*Narrow the specification, or read it as a feed/s);
+            /This read's own matches matched more than 100 rows, which is the most any one statement of a read may return; a read's projected collections are each counted against that cap separately\. Narrow the specification, or read it as a feed, which is paged\./);
+    });
+
+    it("names the projected collection whose statement passed the cap", async () => {
+        const { pool } = recordingPool(sql => labelCount(sql) === 3 ? 6 : 2);
+        const store = new PostgresStore(pool, "public");
+
+        await expect(store.read([site], postsWithComments, 5)).rejects.toThrow(
+            /The projected collection "comments" of this read matched more than 5 rows/);
+    });
+
+    it("serves a read whose statements each stay under the cap but together pass it", async () => {
+        // The case the refusal's wording has to be true of: five posts and
+        // five comments is ten rows over two statements, and neither statement
+        // passed the cap, so the read is served.
+        const { pool } = recordingPool(() => 5);
+        const store = new PostgresStore(pool, "public");
+
+        const results = await store.read([site], postsWithComments, 5);
+
+        expect(results).toHaveLength(5);
     });
 });

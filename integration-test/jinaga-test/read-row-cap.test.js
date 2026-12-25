@@ -208,7 +208,26 @@ describe('POST /read under a row cap', () => {
 
     expect(response.status).toBe(413);
     expect(response.text).toContain('5');
+    // The cap is per statement, so the refusal names the statement that
+    // passed it rather than the read as a whole.
+    expect(response.text).toContain('"comments"');
     expect(response.text).not.toContain('comment-0');
+  });
+
+  it('serves a read whose statements each stay under the cap but together pass it', async () => {
+    // What the refusal's wording has to be true of: the read's own matches and
+    // each projected collection are counted separately, so a served read can
+    // return more rows in total than the cap. Five posts and five comments is
+    // ten rows over two statements, and neither statement passed the cap.
+    await start({ maxReadRows: 5 });
+    const { siteHash } = await seedSite(withSession, userId, 5, 5);
+
+    const response = await read(app, userId, postsWithCommentsSpec(siteHash));
+
+    expect(response.status).toBe(200);
+    const results = JSON.parse(response.text);
+    expect(results).toHaveLength(5);
+    expect(results.reduce((total, r) => total + r.comments.length, 0)).toBe(5);
   });
 
   it('serves a read with no cap configured', async () => {
