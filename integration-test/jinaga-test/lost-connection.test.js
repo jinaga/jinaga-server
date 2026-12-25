@@ -82,13 +82,20 @@ describe("A connection lost while an operation holds it", () => {
         const item = await j.fact(new Item(order, new Product(store, "product1"), 1));
         await j.fact(new OrderCancelled(order, new Date()));
 
-        // The purge deletes the item, so a row lock on it holds the purge's
-        // transaction open with its connection checked out. That is the state
-        // in which issue #392 measured the process dying three times in three.
+        // The purge deletes the item, so holding that one row makes the
+        // purge's transaction wait with its connection checked out. That is
+        // the state in which issue #392 measured the process dying three
+        // times in three.
+        //
+        // The hold is an uncommitted DELETE of the row rather than
+        // `SELECT ... FOR UPDATE`, because grant.sql gives the application
+        // user SELECT, INSERT and DELETE on public.fact and no UPDATE, and
+        // every locking clause of SELECT needs UPDATE. A DELETE takes the
+        // same row lock, and the rollback in afterEach puts the row back.
         await blocker.query('BEGIN');
-        const locked = await blocker.query(
-            'SELECT fact_id FROM public.fact WHERE hash = $1 FOR UPDATE', [j.hash(item)]);
-        expect(locked.rows).toHaveLength(1);
+        const held = await blocker.query(
+            'DELETE FROM public.fact WHERE hash = $1', [j.hash(item)]);
+        expect(held.rowCount).toBe(1);
 
         // The rejection is attached before the terminate, so it is never an
         // unhandled rejection while the poll below runs.
