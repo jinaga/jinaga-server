@@ -15,6 +15,8 @@ import {
 } from "jinaga";
 
 import { AuthorizationKeystore } from "../../src/authorization/authorization-keystore";
+import { authenticationChallenge, schemeOfChallenge } from "../../src/http/authentication-challenge";
+import { Unauthenticated } from "../../src/http/errors";
 import { MemoryKeystore } from "../../src/memory/memory-keystore";
 import { VectorReplay } from "./replay";
 import {
@@ -83,18 +85,31 @@ function identityOf(user: UserId | null): UserIdentity | null {
 }
 
 /**
- * Answers that wait on #324, which gives an anonymous reader 401 with
- * `WWW-Authenticate: Bearer` where the rules refuse it.
- *
- * `AuthorizationKeystore` refuses every reader alike today, so the replay
- * asserts 403 at each of these. #324 empties this set: each entry becomes the
- * 401 the vector states.
+ * Every answer the vectors state as 401: an anonymous reader that some rule's
+ * shape admits but whose user query never names, which lacks a token rather
+ * than permission (jinaga-spec#118).
  *
  * Each entry is `<vector> step <index>` for a read, and `<vector> step <index>
  * feed <index>` for one feed of that read.
  */
-const awaiting401: string[] = [
+const answers401: string[] = [
     "anonymous-not-shared step 2",
+    "anonymous-not-shared step 2 feed 0",
+    "anonymous-unbound-proof step 2 feed 0",
+    "comments-beside-a-shared-feed step 4 feed 0"
+];
+
+/**
+ * The 401 answers this replay still asserts as the 403 the server gives.
+ *
+ * #324 made `POST /read` answer 401 with the challenge, so the read of
+ * `anonymous-not-shared` is now compared against the 401 its vector states. The
+ * entries that remain are feeds of a read, which this replay answers through
+ * `feedWithDistribution` and maps to 403 itself rather than reading a code
+ * (`feed` in `replicaOf`). #354 carries the feed endpoint's own 401s, on
+ * registration and on a stream, and empties what is left here.
+ */
+const awaiting401: string[] = [
     "anonymous-not-shared step 2 feed 0",
     "anonymous-unbound-proof step 2 feed 0",
     "comments-beside-a-shared-feed step 4 feed 0"
@@ -142,10 +157,11 @@ const diverges: { readonly [name: string]: string } = {
     // inputs"); `read` does not.
     "anonymous-unbound-proof":
         "POST /read does not check that the proof is bound (RR-1). Given more "
-        + "start facts than givens it asks the rules first, so a reader they "
-        + "refuse is answered 403 and one they admit reaches the store read, "
-        + "which fails with an error the router answers 500. The vector says "
-        + "400 to both. The check POST /feeds already makes is missing from read.",
+        + "start facts than givens it asks the rules first, so the anonymous "
+        + "reader is answered 401 with the challenge (#324) and one the rules "
+        + "admit reaches the store read, which fails with an error the router "
+        + "answers 500. The vector says 400 to both. The check POST /feeds "
+        + "already makes is missing from read.",
     // jinaga.js refuses a specification one of whose feeds would be the
     // product of two chains (`DisconnectedSpecificationError`,
     // jinaga-server#250), at parse time and for the whole specification. The
@@ -176,12 +192,12 @@ describe("the read and feed endpoints over jinaga-spec's fact read vectors", () 
         // A pinned entry that names no step would take an answer out of the
         // comparison with nothing to show for it, and a vector renamed or
         // re-stepped upstream would do exactly that.
-        for (const pinned of [...awaiting401, ...loadSteps]) {
+        for (const pinned of [...answers401, ...loadSteps]) {
             expect(stepNames(vectors)).toContain(pinned);
         }
     });
 
-    it("pins every answer that is 401, so #324 cannot land unnoticed", () => {
+    it("pins every answer that is 401, so a new one cannot pass unanswered", () => {
         // Derived from the vectors rather than counted by hand: a vector that
         // gains a 401 shows up here rather than as a comparison that quietly
         // started asserting the wrong status.
@@ -196,7 +212,10 @@ describe("the read and feed endpoints over jinaga-spec's fact read vectors", () 
                     feed.expected.status === 401 ? [`${at} feed ${i}`] : [])
             ];
         }));
-        expect(unauthenticated.sort()).toEqual([...awaiting401].sort());
+        expect(unauthenticated.sort()).toEqual([...answers401].sort());
+        // Everything still answered as a 403 is one of those, so an entry that
+        // leaves the vectors cannot stay behind here as a pin on nothing.
+        expect(answers401).toEqual(expect.arrayContaining(awaiting401));
     });
 
     it("pins every load step, so a new one cannot pass unanswered", () => {
@@ -335,10 +354,14 @@ describe("what this server does with the fact read vectors it diverges from", ()
             const answer = replica.read(identityOf(step.read.user), step.read.givens);
             if (step.read.user === null) {
                 // Nothing checks the proof, so the rules are asked first and
-                // refuse this reader. The answer is 403 rather than the 400 the
-                // vector states, and it is about the reader rather than about
-                // the proof.
-                await expect(answer).resolves.toEqual({ status: 403, code: "forbidden" });
+                // refuse this reader for want of a token (#324). The answer is
+                // 401 rather than the 400 the vector states, and it is about
+                // the reader rather than about the proof.
+                await expect(answer).resolves.toEqual({
+                    status: 401,
+                    code: "unauthenticated",
+                    wwwAuthenticate: schemeOfChallenge(authenticationChallenge())
+                });
             }
             else {
                 // A reader the rules admit reaches the store read, which
@@ -383,6 +406,13 @@ interface Answer {
     /** The facts the read binds to the givens this feed uses. */
     readonly givens?: FactId[];
     /**
+     * The scheme of the challenge a 401 carries, which is what a vector's
+     * `wwwAuthenticate` field names (jinaga-spec#205). The header's parameters
+     * are the deployment's and no vector states them, so the comparison is of
+     * the scheme and not of the whole header.
+     */
+    readonly wwwAuthenticate?: string;
+    /**
      * Whether answering this feed read the store.
      *
      * A refused feed must not: `feedWithDistribution` decides distribution
@@ -409,14 +439,16 @@ type Outcome = Omit<Answer, "at" | "givens">;
  * is how the vectors ask for tuples to be compared.
  */
 function answerOf(response: FactReadResponse, at: string, givens: FactId[] = []): Outcome {
-    // A pinned 401 is asserted as the 403 the server answers until #324 lands.
     const unauthenticated = response.status === 401;
-    if (unauthenticated && !awaiting401.includes(at)) {
+    if (unauthenticated && !answers401.includes(at)) {
         throw new Error(`${at} answers 401, which no pinned entry names.`);
     }
+    // A pinned entry is asserted as the 403 this replay still answers it.
+    const asForbidden = unauthenticated && awaiting401.includes(at);
     return {
-        status: unauthenticated ? 403 : response.status,
-        code: unauthenticated ? "forbidden" : response.code,
+        status: asForbidden ? 403 : response.status,
+        code: asForbidden ? "forbidden" : response.code,
+        wwwAuthenticate: asForbidden ? undefined : response.wwwAuthenticate,
         results: response.results === undefined
             ? undefined
             : asSet(response.results.map(resultKey)),
@@ -601,6 +633,17 @@ async function replicaOf(vector: FactReadVector): Promise<Replica> {
 
 /** The answer a thrown refusal is, as the router reports it. */
 function refusalOf(error: unknown): Outcome {
+    if (error instanceof Unauthenticated) {
+        // `handleError` answers 401 with the challenge this server builds, and
+        // the scheme is read back out of that challenge rather than written
+        // here, so this cannot agree with a vector while the header the server
+        // sends names something else (#324).
+        return {
+            status: 401,
+            code: "unauthenticated",
+            wwwAuthenticate: schemeOfChallenge(authenticationChallenge())
+        };
+    }
     if (error instanceof Forbidden) {
         return { status: 403, code: "forbidden" };
     }

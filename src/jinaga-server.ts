@@ -46,6 +46,7 @@ import { FeedLogConfig, feedLogTrigger } from "./feeds/feed-log/config";
 import { FeedLogTrigger } from "./feeds/feed-log/demand";
 import { FeedStreamSessionConfig } from "./feeds/feed-stream-session";
 import { traceFeedUsage } from "./feeds/feed-usage";
+import { authenticationChallenge } from "./http/authentication-challenge";
 import { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
 import { validateMaxLineBytes } from "./http/line-reader";
 import { HttpRouter, RequestUser } from "./http/router";
@@ -161,7 +162,28 @@ export type JinagaServerConfig = {
      * `FeedLogConfig`). `JinagaServerInstance.feedLog` changes these at
      * runtime and pins instances to either path.
      */
-    feedLog?: FeedLogConfig
+    feedLog?: FeedLogConfig,
+    /**
+     * The realm every `WWW-Authenticate` challenge this server sends names.
+     * Defaults to `jinaga`.
+     *
+     * RFC 9110 §15.5.2 requires the header on every 401 and RFC 6750 §3
+     * requires a Bearer challenge to carry a parameter, so the realm is what
+     * makes the challenge well formed; jinaga-spec#205 decides its form. A
+     * value that cannot appear in an HTTP quoted-string, such as one holding a
+     * control character, denotes no challenge this server could send, and
+     * server creation throws a `RangeError`.
+     */
+    authenticationRealm?: string,
+    /**
+     * The URL of this deployment's RFC 9728 protected-resource metadata
+     * document, which the challenge names as `resource_metadata` so a client
+     * can discover where to get a token. Omit it where the deployment
+     * publishes no such document: the challenge then carries the realm alone.
+     *
+     * Screened as `authenticationRealm` is, for the same reason.
+     */
+    resourceMetadataUrl?: string
 };
 
 export type JinagaServerInstance = {
@@ -222,6 +244,13 @@ export class JinagaServer {
             // facts are kept in memory and the setting would do nothing.
             throw new RangeError("feedLog.enabled is set, but a feed log is kept in Postgres and this server has no pgStore.");
         }
+        // Beside the checks above and for their reason: a realm or a metadata
+        // URL that no quoted-string can hold leaves this server unable to send
+        // the challenge every 401 of it carries, so it fails to start rather
+        // than at the first refusal. The challenge the router goes on to build
+        // comes from `authenticationChallenge` as well, so this screens the
+        // value rather than restating what a valid one is.
+        authenticationChallenge(config.authenticationRealm, config.resourceMetadataUrl);
         const syncStatusNotifier = new SyncStatusNotifier();
         const pools: { [uri: string]: Pool } = {};
         const pool = makePool(config, pools);
@@ -250,7 +279,7 @@ export class JinagaServer {
             : new ContentRateLimiter(config.contentRateLimit.requestsPerMinute);
         // `undefined` for `feedUsage` so its default stays stated in one place,
         // on the constructor.
-        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService, contentRateLimiter);
+        const router = new HttpRouter(factManager, authorization, feedCache, config.origin || '*', config.feedStream || {}, config.maxSaveLineBytes, undefined, contentService, contentRateLimiter, config.authenticationRealm, config.resourceMetadataUrl);
         const stopFeedUsageReporting = traceFeedUsage(router.feedUsage);
         const j: Jinaga = new Jinaga(authentication, factManager, syncStatusNotifier);
 

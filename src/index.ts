@@ -9,8 +9,9 @@ export { formatLogBookmark, parseLogBookmark } from "./feeds/feed-log/log-bookma
 export { FeedLogController, FeedLogStats } from "./postgres/feed-log";
 export { FeedStreamSession, FeedStreamSessionConfig, defaultFeedStreamSessionConfig } from "./feeds/feed-stream-session";
 export { FeedAccounting, FeedUsage, feedUsageWindowMilliseconds, traceFeedUsage } from "./feeds/feed-usage";
+export { authenticationChallenge, defaultAuthenticationRealm, schemeOfChallenge } from "./http/authentication-challenge";
 export { ContentRateLimit, ContentRateLimiter, validateContentRateLimit } from "./http/content-rate-limit";
-export { PayloadTooLarge } from "./http/errors";
+export { PayloadTooLarge, Unauthenticated } from "./http/errors";
 export { createLineReader, LineReaderOptions, validateMaxLineBytes } from "./http/line-reader";
 export { exceptContentRoutes, FeedNotFound, HttpRouter, RequestUser } from "./http/router";
 export { Stream } from "./http/stream";

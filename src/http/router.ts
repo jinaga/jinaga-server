@@ -41,7 +41,8 @@ import { FeedAccounting } from "../feeds/feed-usage";
 import { ContentRateLimiter } from "./content-rate-limit";
 import { CsvMetadata } from "./csv-metadata";
 import { validateSpecificationForCsv } from "./csv-validator";
-import { PayloadTooLarge } from "./errors";
+import { authenticationChallenge } from "./authentication-challenge";
+import { PayloadTooLarge, Unauthenticated } from "./errors";
 import { createLineReader } from "./line-reader";
 import { outputReadResultsStreaming } from "./output-formatters";
 import { arrayToResultStream, ResultStream } from "./result-stream";
@@ -173,11 +174,54 @@ function getOrStream<U>(
     };
 }
 
+/**
+ * Where the challenge for the response's own server is kept.
+ *
+ * The handler factories in this file are module-level and shared by every
+ * `HttpRouter`, so they hold no configuration of their own. The router carries
+ * its challenge on each response instead, which is what lets one function send
+ * every 401 (Constitution, Article 4) without the challenge being threaded
+ * through each of them.
+ */
+const authenticationChallengeKey = "jinagaAuthenticationChallenge";
+
+/** Carry this router's challenge on every response it answers. */
+function carryAuthenticationChallenge(challenge: string): Handler {
+    return (req, res, next) => {
+        res.locals[authenticationChallengeKey] = challenge;
+        next();
+    };
+}
+
+/**
+ * The one place this server answers 401.
+ *
+ * It sets the status and the `WWW-Authenticate` header together, so no route
+ * can send one without the other: RFC 9110 §15.5.2 requires the header on every
+ * 401, and before #324 no 401 this server sent carried one. The caller sends
+ * the body, which differs by route and which #254 decides.
+ */
+function respondUnauthenticated(res: Response): Response {
+    return res.status(401).set("WWW-Authenticate", challengeOf(res));
+}
+
+function challengeOf(res: Response): string {
+    const challenge = res.locals[authenticationChallengeKey];
+    // Every route of a router sits behind `carryAuthenticationChallenge`, so a
+    // response that reached a handler carries the challenge its server was
+    // configured with. A response that somehow did not is a wiring error, and a
+    // 401 with the default challenge is still a well-formed answer, where a 401
+    // with no challenge at all is the defect this closes.
+    return typeof challenge === "string" ? challenge : authenticationChallenge();
+}
+
 function getAuthenticate<U>(method: ((req: RequestUser, params?: { [key: string]: string }) => Promise<U>)): Handler {
     return (req, res, next) => {
         const user = <RequestUser>(req as any).user;
         if (!user) {
-            res.sendStatus(401);
+            // The body `res.sendStatus(401)` used to send, now sent beside the
+            // challenge that every 401 carries (#324).
+            respondUnauthenticated(res).type("text").send("Unauthorized");
         }
         else {
             method(user, req.params)
@@ -429,7 +473,14 @@ function putContent(service: ContentService): Handler {
                     res.set("Connection", "close");
                 }
                 traceContentWrite(user, key, response.code);
-                res.status(statusOf(response.code)).json({ code: response.code });
+                // `unauthenticated` is the one code that answers 401, and the
+                // status it maps to is what decides the challenge, so the route
+                // reads the status rather than naming the code again (#324).
+                const status = statusOf(response.code);
+                const answer = status === 401
+                    ? respondUnauthenticated(res)
+                    : res.status(status);
+                answer.json({ code: response.code });
                 next();
             })
             .catch(error => {
@@ -702,10 +753,27 @@ export class HttpRouter {
          *
          * After `contentService`, for the reason stated on it.
          */
-        private contentRateLimiter?: ContentRateLimiter
+        private contentRateLimiter?: ContentRateLimiter,
+        /**
+         * The realm every `WWW-Authenticate` challenge names, defaulting to
+         * `jinaga`, and the URL of this deployment's RFC 9728
+         * protected-resource metadata document, absent by default
+         * (jinaga-spec#205).
+         *
+         * After `contentRateLimiter`, for the reason stated on
+         * `contentService`.
+         */
+        authenticationRealm?: string,
+        resourceMetadataUrl?: string
     ) {
         const router = Router();
         const applyAllowOrigin = this.applyAllowOrigin.bind(this);
+        // Ahead of every route, so each response carries the challenge that
+        // `respondUnauthenticated` sends. Built here rather than per response,
+        // and a value no quoted-string can hold throws from this constructor
+        // rather than at the first refusal.
+        router.use(carryAuthenticationChallenge(
+            authenticationChallenge(authenticationRealm, resourceMetadataUrl)));
         router.get('/login', applyAllowOrigin, getAuthenticate(user => this.login(user)));
         router.post('/load', applyAllowOrigin, post(
             parseLoadMessage,
@@ -1493,6 +1561,13 @@ function handleError(error: any, req: Request, res: Response, next: NextFunction
         Trace.warn(`Feed not found: ${error.feedHash} (Path: ${requestPath})`);
         res.type("text");
         res.status(404).send("feed_not_found");
+    } else if (error instanceof Unauthenticated) {
+        // Refused for want of a token, which is a different answer from
+        // `Forbidden` and the only one that asks the client to authenticate
+        // (#324). No 403 below carries a challenge.
+        Trace.warn(`Unauthenticated: ${error.message} (Path: ${requestPath})`);
+        res.type("text");
+        respondUnauthenticated(res).send(sanitizeErrorBody(error.message));
     } else if (error instanceof Forbidden) {
         Trace.warn(`Forbidden: ${error.message} (Path: ${requestPath})`);
         res.type("text");
