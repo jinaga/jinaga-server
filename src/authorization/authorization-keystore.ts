@@ -287,9 +287,11 @@ export class AuthorizationKeystore implements Authorization, SubscriptionAuthori
                 return { type: "denied", reason: canDistribute.reason };
             }
             const factFeed = await this.feedOnce(specification, start, bookmark);
+            // Duplicates need no removing: the cache holds one entry per fact
+            // and reader, so adding the same reference twice sets one entry
+            // twice (#402).
             const factReferences = factFeed.tuples
-                .flatMap(tuple => tuple.facts)
-                .filter((value, index, self) => self.findIndex(factReferenceEquals(value)) === index);
+                .flatMap(tuple => tuple.facts);
             this.distributedFacts.add(factReferences, userReference);
             return { type: "success", feed: factFeed };
         }
