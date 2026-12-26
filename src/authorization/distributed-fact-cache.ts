@@ -16,6 +16,14 @@ const lifetimeMilliseconds = 1000 * 60 * 5;
  * deletes a key before setting it again and a `Map` iterates in insertion
  * order. Removing the expired ones therefore stops at the first entry that is
  * still live.
+ *
+ * That order follows the wall clock, so stepping the clock backward between
+ * two `add` calls leaves an entry whose time is earlier than the one before
+ * it. The expiry pass stops at the earlier entry while it is still live and
+ * does not reach the later one, which is then admitted past its five minutes.
+ * It stops being admitted once every entry ahead of it has expired, five
+ * minutes after the newest one served before the step, so the window is
+ * bounded and closes on its own.
  */
 export class DistributedFactCache {
   // Key: `keyOf` of a fact and the reader it was served to, or no reader.
@@ -47,7 +55,8 @@ export class DistributedFactCache {
     const cutoff = Date.now() - lifetimeMilliseconds;
     for (const [key, servedAt] of this.servedAt) {
       if (servedAt > cutoff) {
-        // Everything after this was served later still.
+        // Everything after this was served later still, barring a clock
+        // stepped backward; see the note on the class.
         break;
       }
       this.servedAt.delete(key);
