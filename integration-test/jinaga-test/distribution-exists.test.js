@@ -8,12 +8,15 @@ const { createSubscriptionApp, asUser, randomSuffix } = require('./subscription-
 // Both paths must give the same verdict, against a real PostgreSQL, for a rule
 // whose user query carries a negative condition.
 //
-// Each reader is checked twice. The first check of the process is what loads
-// the types and roles, so it is answered inside `read`'s snapshot; every check
-// after it is answered by the one statement. So the first request below runs
-// the `read` path and the rest run the `exists` path, and each reader's two
-// requests must agree with each other and with what this test states the
-// answer is.
+// Each test writes its facts through one server and reads through another. A
+// save fills the caches of the store it goes through, so a server that also
+// wrote the facts could answer its first check by the one statement. The
+// reading server has saved none of the rule's types but the user, so `read`
+// answers its first check and fills its caches, and the one statement answers
+// every check after that.
+//
+// That needs every type the rule names to be stored, because a type no fact
+// has had is never cached. So each group starts with one removed member.
 //
 // The expected verdict is stated here rather than compared with `read`: a
 // comparison would pass if both paths were wrong the same way.
@@ -103,12 +106,15 @@ function contentSpecText(groupHash) {
 }
 
 describe('A distribution check answered by exists and by read', () => {
-  let app, withSession, close;
+  let app, withSession, close, closeWriter;
   let groupValue, groupHash, contentHash;
   let creatorId;
 
   beforeEach(async () => {
-    ({ app, withSession, close } = await createSubscriptionApp({
+    ({ withSession, close: closeWriter } = await createSubscriptionApp({
+      model, authorization, distribution
+    }));
+    ({ app, close } = await createSubscriptionApp({
       model, authorization, distribution
     }));
 
@@ -118,6 +124,8 @@ describe('A distribution check answered by exists and by read', () => {
       const group = await creatorJ.fact(new Group(creatorFact, 'g-' + randomSuffix()));
       groupValue = group;
       const content = await creatorJ.fact(new Content(group, 'shared body'));
+      // A removed member, so that every type the rule names is stored.
+      await creatorJ.fact(new MemberRemoved(await creatorJ.fact(new Member(group, creatorFact))));
       return {
         groupHash: creatorJ.hash(group),
         contentHash: creatorJ.hash(content)
@@ -127,6 +135,7 @@ describe('A distribution check answered by exists and by read', () => {
 
   afterEach(async () => {
     if (close) await close();
+    if (closeWriter) await closeWriter();
   });
 
   async function login(userId) {
@@ -209,10 +218,9 @@ describe('A distribution check answered by exists and by read', () => {
   });
 
   it('admits a member and refuses a removed one in the same run', async () => {
-    // The three cases above each start a fresh server, so each of them has one
-    // check on the `read` path and the rest on the `exists` path. This one
-    // puts an admission and a refusal in one process, after the types are
-    // loaded, so both verdicts come from the one statement.
+    // Each case above has one reader. This one puts an admission and a refusal
+    // on one server, after its caches are filled, so both verdicts come from
+    // the one statement.
     const memberId = 'dist-exists-both-member-' + randomSuffix();
     const removedId = 'dist-exists-both-removed-' + randomSuffix();
     const memberFact = await login(memberId);
