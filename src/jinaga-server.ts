@@ -119,7 +119,11 @@ export type JinagaServerConfig = {
     /**
      * Tuning for the per-connection feed streaming session
      * (/feeds/:hash with Accept: application/x-jinaga-feed-stream).
-     * See FeedStreamSessionConfig for the available limits and defaults.
+     * See FeedStreamSessionConfig for the available limits and defaults,
+     * including how long a stream may stay open (`streamTimeoutMs`) and how
+     * often it writes to an idle reader (`heartbeatIntervalMs`), which is what
+     * a deployment behind an ingress that swallows the client's disconnect
+     * shortens.
      */
     feedStream?: Partial<FeedStreamSessionConfig>,
     /**
