@@ -322,11 +322,28 @@ describe("feed stream heartbeat", () => {
         expect(driven.capture.endLine).toContain("client disconnect");
     });
 
-    // Issue #85 acceptance 4, for each of the three ways a stream ends.
+    // Issue #85 acceptance 4, for every way a stream ends, because the clause
+    // is "for any reason". The write-failure cases put the response back in
+    // working order once the stream has ended, so that a heartbeat the handler
+    // failed to clear would be recorded rather than swallowed by the very
+    // failure that ended the stream.
     it.each([
         ["the feed itself", (stream: Stream<FeedResponse>, _driven: Driven) => stream.close()],
         ["the client", (_stream: Stream<FeedResponse>, driven: Driven) => driven.req.emit("close")],
-        ["the timeout", (_stream: Stream<FeedResponse>, _driven: Driven) => jest.advanceTimersByTime(500)]
+        ["the timeout", (_stream: Stream<FeedResponse>, _driven: Driven) => jest.advanceTimersByTime(500)],
+        ["the response closing", (_stream: Stream<FeedResponse>, driven: Driven) => driven.res.emit("close")],
+        ["the response erroring", (_stream: Stream<FeedResponse>, driven: Driven) =>
+            driven.res.emit("error", new Error("socket hang up"))],
+        ["a heartbeat write that throws", (_stream: Stream<FeedResponse>, driven: Driven) => {
+            driven.res.failWrites = "throw";
+            jest.advanceTimersByTime(100);
+            driven.res.failWrites = "no";
+        }],
+        ["a heartbeat write that reports an error", (_stream: Stream<FeedResponse>, driven: Driven) => {
+            driven.res.failWrites = "callback";
+            jest.advanceTimersByTime(100);
+            driven.res.failWrites = "no";
+        }]
     ])("writes no heartbeat after %s ends the stream", async (_name, end) => {
         useFakeTimers();
         const stream = new Stream<FeedResponse>();
