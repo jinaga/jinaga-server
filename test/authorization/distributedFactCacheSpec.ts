@@ -183,5 +183,23 @@ describe("DistributedFactCache", () => {
             expect(cache.includesAll([plan], alice)).toBe(false);
             expect(cache.includesAll([memo], alice)).toBe(true);
         });
+
+        it("expires a page served after the clock was stepped backward", () => {
+            // `memo` is served before the step, so its time stays ahead of the
+            // clock and it is still live when `plan`, behind it, expires.
+            const cache = new DistributedFactCache();
+            const plan = document("plan");
+            const memo = document("memo");
+
+            cache.add([memo], alice);
+            jest.setSystemTime(new Date("2026-12-25T22:00:00Z"));
+            cache.add([plan], alice);
+
+            jest.advanceTimersByTime(oneMinute * 4);
+            expect(cache.includesAll([plan], alice)).toBe(true);
+
+            jest.advanceTimersByTime(oneMinute * 2);
+            expect(cache.includesAll([plan], alice)).toBe(false);
+        });
     });
 });
