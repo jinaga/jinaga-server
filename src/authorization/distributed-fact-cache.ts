@@ -1,35 +1,70 @@
-import { FactReference, factReferenceEquals } from "jinaga";
+import { FactReference } from "jinaga";
 
-interface Batch {
-  factReferences: FactReference[];
-  userReference: FactReference | null;
-  createdAt: Date;
-}
+// How long a served fact keeps admitting the reader it was served to.
+const lifetimeMilliseconds = 1000 * 60 * 5;
 
+/**
+ * Records which facts a feed page served, and to whom, so that `POST /load`
+ * can answer only what a feed already delivered.
+ *
+ * The record is one entry per (fact, reader) pair rather than one per page.
+ * A fact served to a reader is one thing however many pages carried it, so
+ * `includesAll` reaches its answer by key instead of searching every page
+ * served to everyone in the last five minutes (#402).
+ *
+ * Entries stay ordered by the time they were last served, because `add`
+ * deletes a key before setting it again and a `Map` iterates in insertion
+ * order. Removing the expired ones therefore stops at the first entry that is
+ * still live.
+ */
 export class DistributedFactCache {
-  private batches: Batch[] = [];
+  // Key: `keyOf` of a fact and the reader it was served to, or no reader.
+  // Value: the time it was last served, in milliseconds.
+  private servedAt: Map<string, number> = new Map<string, number>();
 
   add(factReferences: FactReference[], userReference: FactReference | null): void {
-    this.removeOldBatches();
-    this.batches.push({
-      factReferences,
-      userReference,
-      createdAt: new Date()
-    });
+    this.removeExpired();
+    const now = Date.now();
+    for (const reference of factReferences) {
+      const key = keyOf(reference, userReference);
+      // Delete before setting, so that a fact served again moves to the end
+      // and the map stays in order of time.
+      this.servedAt.delete(key);
+      this.servedAt.set(key, now);
+    }
   }
 
   includesAll(references: FactReference[], userFact: FactReference | null): boolean {
-    const isUser = userFact === null ? () => false : factReferenceEquals(userFact);
-    this.removeOldBatches();
+    this.removeExpired();
     return references.every(reference =>
-      this.batches.some(batch =>
-        batch.factReferences.some(factReferenceEquals(reference)) &&
-        (batch.userReference === null || isUser(batch.userReference))));
+      // A page served to no reader admits everyone, an anonymous caller
+      // included; a page served to a reader admits that reader alone.
+      this.servedAt.has(keyOf(reference, null)) ||
+      (userFact !== null && this.servedAt.has(keyOf(reference, userFact))));
   }
 
-  removeOldBatches() {
-    const cutoff = new Date().getTime() - 1000 * 60 * 5;
-    this.batches = this.batches.filter(batch =>
-      batch.createdAt.getTime() > cutoff);
+  private removeExpired(): void {
+    const cutoff = Date.now() - lifetimeMilliseconds;
+    for (const [key, servedAt] of this.servedAt) {
+      if (servedAt > cutoff) {
+        // Everything after this was served later still.
+        break;
+      }
+      this.servedAt.delete(key);
+    }
   }
+}
+
+/**
+ * Spells a fact and the reader it was served to as one key.
+ *
+ * A type name is any string, so the parts are not joined with a separator:
+ * `JSON.stringify` of an array of them cannot spell two different pairs the
+ * same way. A pair with no reader is a shorter array than one with a reader,
+ * so the two can never collide either.
+ */
+function keyOf(reference: FactReference, userReference: FactReference | null): string {
+  return JSON.stringify(userReference === null
+    ? [reference.type, reference.hash]
+    : [reference.type, reference.hash, userReference.type, userReference.hash]);
 }
