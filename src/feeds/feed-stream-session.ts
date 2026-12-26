@@ -31,13 +31,35 @@ export interface FeedStreamSessionConfig {
     pageDelayEvery: number;
     /** Length of the delay inserted by {@link pageDelayEvery}, in milliseconds. */
     pageDelayMs: number;
+    /**
+     * How long a streaming response may stay open before the server ends it,
+     * in milliseconds. It is the bound that holds however the deployment's
+     * ingress behaves: behind one that does not pass the client's disconnect
+     * upstream, this timer is the only thing that notices the reader has gone
+     * (issue #85). An operator behind such an ingress sets it shorter than the
+     * default.
+     */
+    streamTimeoutMs: number;
+    /**
+     * How often a streaming response writes a blank line to a reader that the
+     * feed itself has nothing to tell, in milliseconds. A write is the only
+     * thing that discovers a socket whose far end has gone, and an idle feed
+     * supplies none, so the heartbeat supplies them instead (issue #85). Zero
+     * writes no heartbeat at all, leaving {@link streamTimeoutMs} as the only
+     * bound.
+     */
+    heartbeatIntervalMs: number;
 }
 
 export const defaultFeedStreamSessionConfig: FeedStreamSessionConfig = {
     maxInitialPages: 1000,
     waitlistCap: 50000,
     pageDelayEvery: 10,
-    pageDelayMs: 10
+    pageDelayMs: 10,
+    // Five minutes, the value the stream handler held as a literal before this
+    // was configurable, so a deployment that sets neither behaves as it did.
+    streamTimeoutMs: 5 * 60 * 1000,
+    heartbeatIntervalMs: 30 * 1000
 };
 
 interface FeedStreamSessionTelemetry {

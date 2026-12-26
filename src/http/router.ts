@@ -36,7 +36,7 @@ import {
 import { CreationAuthorizer, FeedResult, SubscriptionAuthorizer } from "../authorization/authorization-keystore";
 import { ContentService, Proof, RangeRequest, statusOf } from "../content/content-service";
 import { feedKeys } from "../feeds/feed-identity";
-import { FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
+import { defaultFeedStreamSessionConfig, FeedStreamSession, FeedStreamSessionConfig } from "../feeds/feed-stream-session";
 import { FeedAccounting } from "../feeds/feed-usage";
 import { holdsLabel } from "../specification/holds-label";
 import { ContentRateLimiter } from "./content-rate-limit";
@@ -58,7 +58,13 @@ import { Stream } from "./stream";
 // Trace.dependency already records it. Failures still log.
 function getOrStream<U>(
     getMethod: ((req: RequestUser, params: { [key: string]: string }, query: qs.ParsedQs) => Promise<U | null>),
-    streamMethod: ((req: RequestUser, params: { [key: string]: string }, query: qs.ParsedQs) => Promise<Stream<U> | null>)
+    streamMethod: ((req: RequestUser, params: { [key: string]: string }, query: qs.ParsedQs) => Promise<Stream<U> | null>),
+    // How long a stream may stay open, and how often it writes to a reader the
+    // feed has nothing to tell. Both come from the deployment's `feedStream`
+    // configuration rather than from a literal here, because the right bound
+    // depends on the ingress a deployment sits behind and not on this code
+    // (issue #85; Constitution, Article 5).
+    streamConfig: Pick<FeedStreamSessionConfig, "streamTimeoutMs" | "heartbeatIntervalMs">
 ): Handler {
     return (req, res, next) => {
         const connectionId = Math.random().toString(36).substring(2, 10);
@@ -90,24 +96,76 @@ function getOrStream<U>(
                         // exactly once and only the first cause is the reason.
                         let closedBy: "client disconnect" | "timeout" | null = null;
 
+                        // The one way this handler ends a stream. Five things
+                        // can discover that it should end — the request
+                        // closing, the response closing or erroring, a
+                        // heartbeat write that fails, and the timeout — and
+                        // each of them records the first reason and closes
+                        // once. A function rather than the guard repeated at
+                        // each site, so a cause added later cannot close a
+                        // stream twice or overwrite the reason it ended.
+                        const endStream = (reason: "client disconnect" | "timeout") => {
+                            if (streamClosed) {
+                                return;
+                            }
+                            closedBy = reason;
+                            streamClosed = true;
+                            response.close();
+                        };
+
                         // Client disconnect handler
                         req.on("close", () => {
                             clientDisconnected = true;
-                            if (!streamClosed) {
-                                closedBy = "client disconnect";
-                                streamClosed = true;
-                                response.close();
-                            }
+                            endStream("client disconnect");
+                        });
+
+                        // The response's own end of the socket. Behind a
+                        // TLS-terminating ingress that does not pass the
+                        // client's disconnect upstream, `req` never closes
+                        // (issue #85), and these are the other two ways the
+                        // departure can surface. Each is reported as a client
+                        // disconnect because that is what it is: the reader
+                        // went, and the stream outlived it.
+                        res.on("close", () => {
+                            clientDisconnected = true;
+                            endStream("client disconnect");
+                        });
+                        res.on("error", () => {
+                            clientDisconnected = true;
+                            endStream("client disconnect");
                         });
 
                         // Timeout handler
-                        const timeout = setTimeout(() => {
-                            if (!streamClosed) {
-                                closedBy = "timeout";
-                                streamClosed = true;
-                                response.close();
-                            }
-                        }, 5 * 60 * 1000);
+                        const timeout = setTimeout(
+                            () => endStream("timeout"),
+                            streamConfig.streamTimeoutMs);
+
+                        // A write is the only thing that discovers a socket
+                        // whose far end has gone, and a feed with nothing to
+                        // say supplies none, so an abandoned stream can sit
+                        // idle for the whole timeout. The heartbeat supplies
+                        // the writes. A blank line is what the jinaga.js
+                        // reader skips ("Skip blank lines",
+                        // jinaga/dist/http/fetch.js), so a client sees the
+                        // same messages whether or not heartbeats are on.
+                        const heartbeat = streamConfig.heartbeatIntervalMs > 0
+                            ? setInterval(() => {
+                                if (streamClosed) {
+                                    return;
+                                }
+                                try {
+                                    res.write("\n", error => {
+                                        if (error) {
+                                            clientDisconnected = true;
+                                            endStream("client disconnect");
+                                        }
+                                    });
+                                } catch (error) {
+                                    clientDisconnected = true;
+                                    endStream("client disconnect");
+                                }
+                            }, streamConfig.heartbeatIntervalMs)
+                            : null;
 
                         let messageCount = 0;
 
@@ -135,6 +193,9 @@ function getOrStream<U>(
                             })
                             .done(() => {
                                 clearTimeout(timeout);
+                                if (heartbeat) {
+                                    clearInterval(heartbeat);
+                                }
                                 streamClosed = true;
 
                                 Trace.info(`[HttpConnection:${connectionId}] Stream ended - Messages sent: ${messageCount}, Duration: ${Date.now() - openedAt}ms, Reason: ${closedBy ?? "done"}`);
@@ -1063,7 +1124,12 @@ export class HttpRouter {
         ));
         router.get('/feeds/:hash', applyAllowOrigin, getOrStream<FeedResponse>(
             (user, params, query) => this.feed(user, params, query),
-            (user, params, query) => this.streamFeed(user, params, query)));
+            (user, params, query) => this.streamFeed(user, params, query),
+            // Resolved here rather than in the handler, so the defaults a
+            // deployment does not override are read from the one place that
+            // states them, `defaultFeedStreamSessionConfig`, exactly as the
+            // session reads the limits it takes from the same object.
+            { ...defaultFeedStreamSessionConfig, ...this.feedStreamConfig }));
         // Mounted only where this server holds objects. A server configured
         // without them answers exactly as it did before (#282), and #283
         // mounts its read route on the same service.
