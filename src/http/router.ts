@@ -1272,6 +1272,15 @@ export class HttpRouter {
             parser.skipWhitespace();
             const declaration = parser.parseDeclaration(knownFacts);
             const specification = parser.parseSpecification();
+            // The whole body is the request. Text after the specification used
+            // to be ignored here, so a body carrying two specifications
+            // registered the feeds of the first and reported nothing, while
+            // `/read`, `/write` and the content read route all refused the
+            // same body. One body, one meaning (Constitution, Article 4), and
+            // the refusal is the parser's own, as on those routes. Trailing
+            // whitespace is not text: `expectEnd()` skips it, so a client that
+            // ends its body with a newline is unaffected (issue #322).
+            parser.expectEnd();
             const start = this.selectStart(specification, declaration);
 
             // Verify that the specification is compliant with purge conditions
@@ -1514,9 +1523,10 @@ export class HttpRouter {
      * The whole body has to be the proof. A proof decides what a reader may
      * have, so text after it that nothing reads would let a reader believe
      * they had narrowed what they asked for while the specification that ran
-     * was the one before it. `/read` and `/write` end their input the same
-     * way; `POST /feeds` does not, which is a leniency of that route rather
-     * than a property of the format.
+     * was the one before it. `/read`, `/write` and `POST /feeds` all end their
+     * input the same way; `POST /feeds` was the one route that did not, which
+     * was a leniency of that route rather than a property of the format, and
+     * issue #322 removed it.
      */
     private proofOf(knownFacts: Declaration, input: string): Proof {
         const parser = new SpecificationParser(input);
