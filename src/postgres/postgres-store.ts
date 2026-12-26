@@ -636,6 +636,63 @@ export class PostgresStore implements Storage {
         return results;
     }
 
+    /**
+     * Whether `read` would return any result.
+     *
+     * A distribution check needs one bit: whether a rule's user query names the
+     * reader. `read` answers it with a `REPEATABLE READ` transaction, the query,
+     * a load of the facts the query projects when there are any, and a
+     * `COMMIT`. The check runs for each rule asked, on every `POST /feeds`,
+     * every feed page and every `/read`, so those statements are most of what a
+     * crowd opening at once sends PostgreSQL (#403).
+     *
+     * When this store's caches already hold every fact type and role the
+     * specification names, and the type of every start fact, the answer takes
+     * one statement outside a transaction: `SELECT EXISTS` over the query
+     * `read` would have sent. One statement reads one graph on its own, so the
+     * snapshot a transaction would take buys nothing.
+     *
+     * When any of those names is unknown, the answer comes from `read`, inside
+     * its snapshot, and no `SELECT EXISTS` is sent. Looking the ids up first
+     * and then sending the statement would read two graphs: the builder leaves
+     * out a negative condition on a type the store has never seen, so a save
+     * that commits between the lookup and the statement, adding both the fact
+     * that admits a user and the first fact of the type that excludes them,
+     * would be seen in part, and the user admitted when neither graph admits
+     * them. `read` holds both in one snapshot, and it adds every type and role
+     * it finds to the caches, so once they are all stored the next check takes
+     * the one statement.
+     *
+     * A type no fact has ever had is never cached, because the lookup returns
+     * only rows that exist. A rule that names one -- excluding removed members
+     * before anyone has been removed, say -- is therefore decided by `read`
+     * every time until the first such fact is saved. Absence is not remembered:
+     * the next save can add it.
+     */
+    async exists(start: FactReference[], specification: Specification): Promise<boolean> {
+        // One read of each cache, so the statement is built from the same maps
+        // the check was made against.
+        const factTypes = this.factTypeMap;
+        const roleMap = this.roleMap;
+        if (!namesAreKnown(start, specification, factTypes, roleMap)) {
+            return (await this.read(start, specification)).length > 0;
+        }
+
+        const composer = resultSqlFromSpecification(start, specification, factTypes, roleMap, this.schema);
+        if (composer === null) {
+            return false;
+        }
+
+        // Only the root query decides this. `read` composes one result per row
+        // of the root query, and a child query projects into those results
+        // rather than adding or removing any, so the root query matching
+        // nothing is exactly `read` returning nothing.
+        const { sqlQuery } = composer.getSqlQueries();
+        const { rows } = await this.connectionFactory.with(connection =>
+            connection.query(`SELECT EXISTS (${sqlQuery.sql}) AS answer`, sqlQuery.parameters));
+        return rows.length > 0 && rows[0].answer === true;
+    }
+
     private async readInSnapshot(start: FactReference[], specification: Specification, connection: PoolClient, maxRows: number | null): Promise<{
         results: ProjectedResult[];
         factTypes: FactTypeMap;
@@ -1423,6 +1480,27 @@ async function loadFactTypes(factTypeNames: string[], connection: PoolClient, sc
         emptyFactTypeMap()
     );
     return factTypeIds;
+}
+
+/**
+ * Whether the maps given already name everything the query would otherwise
+ * have to look up: every fact type and role the specification names, and the
+ * type of every start fact.
+ *
+ * It reads no cache of its own, so the caller decides which state of the maps
+ * the answer is about, and can build the statement from that same state.
+ */
+function namesAreKnown(start: FactReference[], specification: Specification, factTypes: FactTypeMap, roleMap: RoleMap): boolean {
+    if (getAllFactTypes(specification).some(factType => !factTypes.has(factType))) {
+        return false;
+    }
+    if (start.some(f => getFactTypeId(factTypes, f.type) === undefined)) {
+        return false;
+    }
+    return getAllRoles(specification).every(role => {
+        const successorTypeId = getFactTypeId(factTypes, role.successorType);
+        return successorTypeId !== undefined && hasRole(roleMap, successorTypeId, role.name);
+    });
 }
 
 // Resolve fact type names on the given connection, merging into the map
