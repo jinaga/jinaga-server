@@ -261,9 +261,30 @@ export function chooseNewestFirst(newestFirst: { sql: string; bound: number } | 
  * PostgreSQL 10. So `jit` is set through `pg_settings`: where the server has
  * no such parameter the subquery finds no row and sets nothing.
  */
-export const NEWEST_FIRST_SETTINGS =
-    "SELECT set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true), " +
+const NEWEST_FIRST_CONFIG =
+    "set_config('enable_hashjoin', 'off', true), set_config('enable_mergejoin', 'off', true), " +
     "(SELECT set_config(name, 'off', true) FROM pg_settings WHERE name = 'jit')";
+export const NEWEST_FIRST_SETTINGS = `SELECT ${NEWEST_FIRST_CONFIG}`;
+
+/**
+ * Every planner setting of one feed read, as one statement.
+ *
+ * Each statement is a round trip to PostgreSQL, and a read waits for each one
+ * in turn, so settings sent one at a time cost more than the read itself where
+ * the database is across a network. `set_config(..., true)` is `SET LOCAL`,
+ * and a `SELECT` carries as many of them as the read needs.
+ *
+ * `plan_cache_mode` is named only for a named statement: PostgreSQL 11 does
+ * not have the parameter, and refuses a statement that mentions it.
+ */
+export function feedReadSettings(newestFirst: boolean, feedStatements: FeedStatementMode): string {
+    return "SELECT " + [
+        "set_config('join_collapse_limit', '1', true)",
+        "set_config('from_collapse_limit', '1', true)",
+        ...(newestFirst ? [NEWEST_FIRST_CONFIG] : []),
+        ...(feedStatements === "named" ? ["set_config('plan_cache_mode', 'force_generic_plan', true)"] : [])
+    ].join(", ");
+}
 
 /**
  * The first key of the advisory lock that serializes the saves which insert
@@ -313,7 +334,7 @@ const saveFactsLockKey = 1263186513;
  * setting beside them.
  *
  * `"named"` needs PostgreSQL 12 or later, which is where `plan_cache_mode`
- * was introduced. On an older server the `SET LOCAL` fails before the feed
+ * was introduced. On an older server setting it fails before the feed
  * statement runs, so a deployment on one sets `"unnamed"`.
  */
 export type FeedStatementMode = "named" | "unnamed";
@@ -869,8 +890,8 @@ export class PostgresStore implements Storage {
      * an idle deployment pays it continuously.
      *
      * Collapsing both limits to 1 makes the planner follow the order already
-     * in the statement. `SET LOCAL` ends with the transaction, so the setting
-     * reaches this statement and nothing else that uses the pooled connection
+     * in the statement. The settings end with the transaction, so they
+     * reach this statement and nothing else that uses the pooled connection
      * afterward. The alternative, an `ALTER DATABASE` setting an operator
      * applies, is a second holder of the generator's decision that lives in
      * the data volume and is absent from a new one.
@@ -896,14 +917,14 @@ export class PostgresStore implements Storage {
      * production deployment, the generic plan of each feed statement had an
      * identical node count and executed in 0.82 to 0.98 of the time.
      *
-     * `plan_cache_mode` is `SET LOCAL` beside the two collapse limits, so it
+     * `plan_cache_mode` is set beside the two collapse limits, so it
      * reaches this statement and nothing else that uses the pooled connection
      * afterward. Unlike the collapse limits this one does have a setting, for
      * the one thing the server cannot read off its own connection: behind a
      * transaction-mode pooler that does not track prepared statements, a named
      * statement fails with `prepared statement "feed_..." does not exist`.
-     * `feedStatements: "unnamed"` restores exactly what earlier releases sent,
-     * and it is also what a server on PostgreSQL 11 or older needs, since
+     * `feedStatements: "unnamed"` sends the statement without a name, and
+     * it is also what a server on PostgreSQL 11 or older needs, since
      * `plan_cache_mode` arrived in 12.
      */
     async feed(feed: Specification, start: FactReference[], bookmark: string): Promise<FactFeed> {
@@ -951,15 +972,10 @@ export class PostgresStore implements Storage {
         const newestFirst = chooseNewestFirst(sql.newestFirst, highWaterMark);
         const text = newestFirst ?? sql.sql;
         const { rows } = await this.connectionFactory.withTransaction(async (connection) => {
-            await connection.query('SET LOCAL join_collapse_limit = 1');
-            await connection.query('SET LOCAL from_collapse_limit = 1');
-            if (newestFirst) {
-                await connection.query(NEWEST_FIRST_SETTINGS);
-            }
+            await connection.query(feedReadSettings(newestFirst !== undefined, this.feedStatements));
             if (this.feedStatements === "unnamed") {
                 return await connection.query(text, sql.parameters);
             }
-            await connection.query('SET LOCAL plan_cache_mode = force_generic_plan');
             return await connection.query(
                 { name: feedStatementName(text), text },
                 sql.parameters);
