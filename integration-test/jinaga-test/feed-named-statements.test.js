@@ -236,7 +236,7 @@ describe("Feed named statements (issue #382)", () => {
         await pool.end();
     });
 
-    it("sends the feed statement named after its own text, after the three SET LOCAL statements", async () => {
+    it("sends the feed statement named after its own text, after one statement of settings", async () => {
         // Acceptance criterion 1.
         //
         // The first feed read also loads fact types, roles and the id-order
@@ -253,9 +253,8 @@ describe("Feed named statements (issue #382)", () => {
         const statements = feedSession(recorder, generated.sql);
         expect(statements.map(call => call.text)).toEqual([
             'BEGIN',
-            'SET LOCAL join_collapse_limit = 1',
-            'SET LOCAL from_collapse_limit = 1',
-            'SET LOCAL plan_cache_mode = force_generic_plan',
+            "SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true), " +
+                "set_config('plan_cache_mode', 'force_generic_plan', true)",
             generated.sql,
             'COMMIT'
         ]);
@@ -263,7 +262,7 @@ describe("Feed named statements (issue #382)", () => {
         // The statement itself carries the name; the settings around it carry
         // none. On the old behavior the feed statement was sent as a bare
         // string, so its recorded name was `undefined` and this fails.
-        const feedCall = statements[4];
+        const feedCall = statements[2];
         expect(feedCall.name).toBe(expectedName(generated.sql));
         expect(statements.filter(call => call.name !== undefined).length).toBe(1);
 
@@ -325,8 +324,7 @@ describe("Feed named statements (issue #382)", () => {
             const statements = feedSession(unnamedRecorder, generated.sql);
             expect(statements.map(call => call.text)).toEqual([
                 'BEGIN',
-                'SET LOCAL join_collapse_limit = 1',
-                'SET LOCAL from_collapse_limit = 1',
+                "SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true)",
                 generated.sql,
                 'COMMIT'
             ]);

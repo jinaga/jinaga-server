@@ -122,7 +122,7 @@ a connection the server can keep a prepared statement on. Set
   answers a named statement with `prepared statement "feed_..." does not exist`.
 - The server is PostgreSQL 11 or older, which has no `plan_cache_mode`.
 
-`"unnamed"` sends exactly what releases before this setting existed sent.
+`"unnamed"` sends each feed read without a name and asks for no generic plan.
 Nothing the server can read off its own connection tells it either of these, so
 it cannot choose for you. A value other than `"named"` or `"unnamed"` makes
 `JinagaServer.create` throw, naming the setting.

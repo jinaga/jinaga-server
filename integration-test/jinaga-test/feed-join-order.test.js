@@ -224,9 +224,8 @@ describe("Feed join order (issue #325)", () => {
         // itself is still the generator's own, unchanged by either fix.
         expect(feedSessions[0]).toEqual([
             'BEGIN',
-            'SET LOCAL join_collapse_limit = 1',
-            'SET LOCAL from_collapse_limit = 1',
-            'SET LOCAL plan_cache_mode = force_generic_plan',
+            "SELECT set_config('join_collapse_limit', '1', true), set_config('from_collapse_limit', '1', true), " +
+                "set_config('plan_cache_mode', 'force_generic_plan', true)",
             generated.sql,
             'COMMIT'
         ]);

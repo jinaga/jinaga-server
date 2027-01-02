@@ -395,6 +395,10 @@ describe("Feed read newest first", () => {
             recording.reset();
             const page = await store.feed(completions, start, bookmark);
             expect(page.tuples).toEqual([]);
+            // The transaction, one statement of settings, and the read. Every
+            // statement is a round trip that the reader waits for.
+            const [feedSession] = recording.sessions.filter(session => session[0] === 'BEGIN');
+            expect(feedSession.length).toBe(4);
             return await replayFeedStatement();
         }
 
